@@ -363,6 +363,9 @@ fn with_owner(scope: &AppScope, show: fn(&AppScope, &Window) -> Result<()>) {
         #[cfg(target_os = "macos")]
         let result = owner.is_visible().and_then(|visible| {
             if !visible {
+                if let Some(canvas) = crate::ui::canvas() {
+                    canvas.restore();
+                }
                 owner.show()?;
             }
             show(scope, &owner)

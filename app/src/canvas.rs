@@ -142,6 +142,22 @@ pub fn with_display<R>(f: impl FnOnce(&Pixmap) -> R) -> Option<R> {
     EDITOR.lock().as_ref().map(|e| f(e.display()))
 }
 
+/// Frees the display raster while the editor is hidden; see
+/// [`Editor::release_display`].
+pub fn release_display() {
+    if let Some(editor) = EDITOR.lock().as_mut() {
+        editor.release_display();
+    }
+}
+
+/// Brings a released display raster back, wholly re-rendered on the next
+/// flush.
+pub fn restore_display() {
+    if let Some(editor) = EDITOR.lock().as_mut() {
+        editor.restore_display();
+    }
+}
+
 /// The selection overlay as it is now.
 pub fn overlay() -> Overlay {
     let _t = crate::trace::span("overlay");

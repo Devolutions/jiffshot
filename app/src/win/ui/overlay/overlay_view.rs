@@ -69,8 +69,9 @@ pub struct MonitorWindow {
     snapshot: PixelSurface,
     pub input: PixelSurface,
     decor: Decor,
-    /// This monitor's part of the screenshot (BGRA, opaque): kept between
-    /// captures, and the magnifier's source.
+    /// This monitor's part of the screenshot (BGRA, opaque) and the
+    /// magnifier's source, only while a session shows: a whole screen's
+    /// pixels per monitor are too much to keep while Jiffshot idles.
     pixels: Vec<u8>,
     /// The scaling the window last reported (to notice a change).
     pub reported_scaling: f64,
@@ -120,7 +121,7 @@ impl MonitorWindow {
         #[cfg(target_os = "macos")]
         scope.set_transparent(&window, true)?;
         scope.set_topmost(&window, true)?;
-        let mut this = MonitorWindow {
+        Ok(MonitorWindow {
             id,
             rect: monitor.rect,
             scale: monitor.scale,
@@ -133,17 +134,7 @@ impl MonitorWindow {
             decor,
             pixels: Vec::new(),
             reported_scaling: 0.0,
-        };
-        this.reserve()?;
-        Ok(this)
-    }
-
-    /// Allocates the screenshot for this monitor ahead of a capture.
-    fn reserve(&mut self) -> Result<()> {
-        let (w, h) = self.pixel_size;
-        self.pixels.resize(w as usize * h as usize * 4, 0);
-        self.snapshot.set_layer(0, w, h, PixelFormat::Bgra8)?;
-        self.snapshot.place_layer(0, self.viewport.placement(), Interpolation::None, 0.0)
+        })
     }
 
     /// Desktop-coordinate pixels per DIP.
@@ -191,11 +182,13 @@ impl MonitorWindow {
         Ok(true)
     }
 
-    /// Lets go of the session and hides the allocated screenshot.
+    /// Lets go of the session and frees its screenshot, here and in the
+    /// surfaces, so a hidden window holds no pixels between captures.
     pub fn unload(&mut self) -> Result<()> {
+        self.pixels = Vec::new();
         self.decor.canvas.set_visible(false)?;
-        self.input.place_layer(0, Placement::Fill, Interpolation::None, 0.0)?;
-        self.snapshot.place_layer(0, self.viewport.placement(), Interpolation::None, 0.0)
+        self.input.set_layer(0, 0, 0, PixelFormat::Bgra8)?;
+        self.snapshot.set_layer(0, 0, 0, PixelFormat::Bgra8)
     }
 
     /// Draws `scene` over the screenshot.

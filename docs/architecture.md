@@ -84,7 +84,14 @@ points out, and the snapshot copied straight into each window's pixel
 surface. One window per monitor (`app/src/win/ui/overlay.rs`) is made at startup
 and only hidden natively between captures; a capture loads the new
 screenshot, waits about a frame, then shows the windows natively in physical
-pixels.
+pixels. The screenshot is allocated per capture and freed (in Rust and in the
+window's surfaces) as soon as the overlay comes down, so idle windows hold no
+full-screen pixel buffers.
+
+Closing the editor to the tray likewise frees its rendered copies of the
+document (the editor's display raster and the canvas's document and overlay
+bitmaps, `CanvasView::release`); the document, its undo history and the view
+stay, and `App::show_editor` re-renders them (`CanvasView::restore`).
 
 Screen Draw's marks live in Rust and render to one image: its window shows
 it (left out of captures) and the recorder blends it into every frame.

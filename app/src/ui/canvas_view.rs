@@ -161,6 +161,11 @@ struct State {
     /// Damage of drag moves not yet shown, and whether showing it is posted.
     pending: Option<Damage>,
     present_posted: bool,
+    /// The editor is hidden: the document and overlay rasters are freed and
+    /// nothing is drawn until [`CanvasView::restore`].
+    released: bool,
+    /// The document layer's bitmap must be made again (after a release).
+    reallocate: bool,
 }
 
 impl State {
@@ -306,6 +311,8 @@ impl CanvasView {
                 cursor: Cursor::Inherit,
                 pending: None,
                 present_posted: false,
+                released: false,
+                reallocate: false,
             }),
             handlers: Handlers::default(),
         });
@@ -327,6 +334,40 @@ impl CanvasView {
             let full = !st.has_image();
             let damage = inner.take_pending(st, canvas::flush());
             inner.present(st, damage, full)
+        });
+        self.inner.notify(notice);
+    }
+
+    /// Frees the canvas's rasters (the editor's rendered document and this
+    /// view's document and overlay bitmaps) while the editor is hidden. The
+    /// document, its history and the zoom stay; [`CanvasView::restore`]
+    /// brings the pixels back.
+    pub fn release(&self) {
+        let notice = self.inner.with_state("release", |inner, st| {
+            if st.released {
+                return Ok(Notice::default());
+            }
+            canvas::release_display();
+            st.released = true;
+            st.pending = None;
+            inner.surface.set_layer(DOCUMENT_LAYER, 0, 0, PixelFormat::Rgba8)?;
+            st.layer.release(&inner.surface, OVERLAY_LAYER)?;
+            Ok(Notice::default())
+        });
+        self.inner.notify(notice);
+    }
+
+    /// Re-renders and shows the document after [`CanvasView::release`].
+    pub fn restore(&self) {
+        let notice = self.inner.with_state("restore", |inner, st| {
+            if !st.released {
+                return Ok(Notice::default());
+            }
+            st.released = false;
+            st.reallocate = true;
+            canvas::restore_display();
+            let damage = inner.take_pending(st, canvas::flush());
+            inner.present(st, damage, true)
         });
         self.inner.notify(notice);
     }
@@ -555,15 +596,25 @@ impl Inner {
     /// changed), then updates the view and the overlay.
     fn present(&self, st: &mut State, damage: Damage, full: bool) -> Result<Notice> {
         let _t = crate::trace::span("canvas present");
+        if st.released {
+            // Hidden: the next restore shows the document as it is then.
+            return Ok(Notice {
+                changed: damage.flags,
+                ..Notice::default()
+            });
+        }
         let surface = &self.surface;
         let copied = canvas::with_display(|display| -> Result<()> {
             let (width, height) = (display.width(), display.height());
             let mut full = full || damage.flags & FLAG_FULL != 0;
-            if st.image != (width, height) {
+            if st.image != (width, height) || st.reallocate {
                 surface.set_layer(DOCUMENT_LAYER, width, height, PixelFormat::Rgba8)?;
-                st.image = (width, height);
+                if st.image != (width, height) {
+                    st.image = (width, height);
+                    st.fit_pending = true;
+                }
+                st.reallocate = false;
                 st.placed = None;
-                st.fit_pending = true;
                 full = true;
             }
             let bounds = IRect::of_size(width, height);
@@ -601,6 +652,12 @@ impl Inner {
     /// Fits if pending, places the document layer and redraws the overlay.
     fn update_view(&self, st: &mut State) -> Result<Notice> {
         let zoom = st.fit_pending && st.fit();
+        if st.released {
+            return Ok(Notice {
+                zoom,
+                ..Notice::default()
+            });
+        }
         if st.has_image() {
             let (w, h) = (st.image.0 as f64, st.image.1 as f64);
             let placement = Placement::Rect {
@@ -642,6 +699,11 @@ impl Inner {
     }
 
     fn on_input(self: &Rc<Self>, input: &SurfaceInput) -> Result<bool> {
+        // A shown editor is restored by whatever shows it; should one be
+        // missed, using the canvas brings the document back.
+        if matches!(input, SurfaceInput::Pointer(_)) && self.state.try_borrow().is_ok_and(|st| st.released) {
+            CanvasView { inner: self.clone() }.restore();
+        }
         match input {
             SurfaceInput::Pointer(p) => self.on_pointer(p),
             SurfaceInput::Key {
@@ -873,6 +935,8 @@ mod tests {
             cursor: Cursor::Inherit,
             pending: None,
             present_posted: false,
+            released: false,
+            reallocate: false,
         }
     }
 

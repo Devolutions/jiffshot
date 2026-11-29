@@ -83,6 +83,13 @@ pub struct OverlayLayer {
 }
 
 impl OverlayLayer {
+    /// Frees the pixmap and `layer`'s bitmap; the next present makes both
+    /// again.
+    pub fn release(&mut self, surface: &PixelSurface, layer: usize) -> Result<()> {
+        *self = OverlayLayer::default();
+        surface.set_layer(layer, 0, 0, PixelFormat::Rgba8)
+    }
+
     /// Redraws `scene` into `layer` of `surface` unless it is what the layer
     /// already shows.
     pub fn present(&mut self, scene: &Scene, surface: &PixelSurface, layer: usize) -> Result<()> {
