@@ -234,6 +234,42 @@ fn load_file(name: &str) -> Option<FontArc> {
     })
 }
 
+/// Faces handed over by the host, for platforms with no font directory to
+/// read (the browser build). Any family without its own files uses them.
+#[cfg(not(target_os = "macos"))]
+type Registered = Mutex<Vec<((bool, bool), FontArc)>>;
+
+#[cfg(not(target_os = "macos"))]
+fn registered() -> &'static Registered {
+    static REGISTERED: OnceLock<Registered> = OnceLock::new();
+    REGISTERED.get_or_init(Default::default)
+}
+
+/// Adds a face (TrueType or OpenType bytes) used for families whose files
+/// cannot be loaded. Returns `false` when the bytes are not a usable font.
+#[cfg(not(target_os = "macos"))]
+pub fn register_font(bold: bool, italic: bool, bytes: Vec<u8>) -> bool {
+    let Ok(font) = FontArc::try_from_vec(bytes) else {
+        return false;
+    };
+    registered().lock().unwrap().push(((bold, italic), font));
+    // Lookups made before this face existed may have cached a miss.
+    cache().lock().unwrap().clear();
+    true
+}
+
+/// The registered face closest to the requested weight and slant.
+#[cfg(not(target_os = "macos"))]
+fn registered_face(bold: bool, italic: bool) -> Option<FontArc> {
+    let faces = registered().lock().unwrap();
+    faces
+        .iter()
+        .find(|(style, _)| *style == (bold, italic))
+        .or_else(|| faces.iter().find(|((b, _), _)| *b == bold))
+        .or_else(|| faces.first())
+        .map(|(_, font)| font.clone())
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct ResolvedFont {
@@ -271,6 +307,7 @@ pub fn font(family: &str, bold: bool, italic: bool) -> Option<FontArc> {
                     .then(|| font(DEFAULT_FAMILY, bold, italic))
                     .flatten()
             })
+            .or_else(|| registered_face(bold, italic))
             .or_else(|| font_from_list(&["DejaVuSans.ttf", "arial.ttf"]))
             .or_else(|| fallbacks().first().cloned())
     };

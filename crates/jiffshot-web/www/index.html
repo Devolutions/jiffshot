@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jiffshot Web</title>
+  <link rel="icon" href="jiffshot.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><img src="jiffshot.svg" alt=""><span>Jiffshot</span><em>web</em></div>
+    <div class="group">
+      <button data-cmd="new" title="New blank canvas">New</button>
+      <button data-cmd="open" title="Open an image or .jsd document (Ctrl+O)">Open</button>
+      <button data-cmd="capture" title="Capture a screen, window or tab">Capture</button>
+      <button data-cmd="insert" title="Insert an image as an object">Insert image</button>
+    </div>
+    <div class="group">
+      <button data-cmd="undo" class="icon" title="Undo (Ctrl+Z)"><svg viewBox="0 0 20 20"><path d="M7 4L3 8l4 4M3 8h9a5 5 0 010 10h-3"/></svg></button>
+      <button data-cmd="redo" class="icon" title="Redo (Ctrl+Y)"><svg viewBox="0 0 20 20"><path d="M13 4l4 4-4 4M17 8H8a5 5 0 000 10h3"/></svg></button>
+    </div>
+    <div class="group">
+      <button data-menu="image" title="Rotate, flip, flatten">Image ▾</button>
+      <button data-menu="effects" title="Whole-image effects">Effects ▾</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group zoom">
+      <button data-cmd="zoom-out" class="icon" title="Zoom out (Ctrl+-)">−</button>
+      <button data-cmd="fit" id="zoom-label" title="Fit to window (Ctrl+0)">100%</button>
+      <button data-cmd="zoom-in" class="icon" title="Zoom in (Ctrl+=)">+</button>
+    </div>
+    <div class="group">
+      <button data-cmd="copy" title="Copy the image (Ctrl+C)">Copy</button>
+      <button data-menu="save" class="primary" title="Download the image or document">Save ▾</button>
+    </div>
+  </header>
+
+  <main>
+    <nav id="tools" class="tools" aria-label="Tools"></nav>
+    <section id="stage" class="stage">
+      <canvas id="view"></canvas>
+      <textarea id="text-editor" class="text-editor" spellcheck="false" hidden></textarea>
+      <div id="drop" class="drop" hidden><div>Drop an image or .jsd document</div></div>
+      <div id="loading" class="loading">Loading…</div>
+    </section>
+    <aside id="panel" class="panel">
+      <h2 id="panel-title">Arrow</h2>
+      <div class="row" data-show="variant">
+        <label for="variant">Type</label>
+        <select id="variant"></select>
+      </div>
+      <div class="row" data-show="amount">
+        <label for="amount" id="amount-label">Amount</label>
+        <input id="amount" type="range" min="1" max="40" step="1">
+        <output id="amount-out"></output>
+      </div>
+      <div class="row" data-show="stroke">
+        <label for="stroke">Line</label>
+        <input id="stroke" type="color">
+        <label class="check"><input type="checkbox" id="stroke-on"> On</label>
+      </div>
+      <div class="row" data-show="fill">
+        <label for="fill">Fill</label>
+        <input id="fill" type="color">
+        <label class="check"><input type="checkbox" id="fill-on"> On</label>
+      </div>
+      <div class="row" data-show="width">
+        <label for="width">Width</label>
+        <input id="width" type="range" min="0" max="60" step="1">
+        <output id="width-out"></output>
+      </div>
+      <div class="row" data-show="caps">
+        <label for="start-cap">Start</label>
+        <select id="start-cap" data-caps></select>
+      </div>
+      <div class="row" data-show="caps">
+        <label for="end-cap">End</label>
+        <select id="end-cap" data-caps></select>
+      </div>
+      <div class="row" data-show="dash">
+        <label for="dash">Dash</label>
+        <select id="dash"><option>Solid</option><option>Dash</option><option>Dot</option></select>
+      </div>
+      <div class="row" data-show="text">
+        <label for="text-color">Text</label>
+        <input id="text-color" type="color">
+        <input id="font-size" type="number" min="4" max="400" step="1" title="Font size">
+      </div>
+      <div class="row toggles" data-show="text">
+        <label class="check"><input type="checkbox" id="bold"> <b>Bold</b></label>
+        <label class="check"><input type="checkbox" id="italic"> <i>Italic</i></label>
+      </div>
+      <div class="row" data-show="opacity">
+        <label for="opacity">Opacity</label>
+        <input id="opacity" type="range" min="5" max="100" step="1">
+        <output id="opacity-out"></output>
+      </div>
+      <div class="row toggles" data-show="shadow">
+        <label class="check"><input type="checkbox" id="shadow"> Shadow</label>
+      </div>
+      <div class="row buttons" data-show="selection">
+        <button data-cmd="edit-text" data-show="selected-text">Edit text</button>
+        <button data-cmd="duplicate" title="Ctrl+D">Duplicate</button>
+        <button data-cmd="delete" title="Delete">Delete</button>
+      </div>
+      <div class="row buttons" data-show="selection">
+        <button data-cmd="front" title="Bring to front">To front</button>
+        <button data-cmd="back" title="Send to back">To back</button>
+      </div>
+      <p class="hint" id="hint"></p>
+      <div class="doc-info">
+        <div><span>Canvas</span><strong id="doc-size"></strong></div>
+        <div><span>Objects</span><strong id="doc-objects"></strong></div>
+      </div>
+      <p class="note">Runs locally in your browser: images never leave this page. Screen
+        and video recording, the library, scrolling capture and OCR tools are only in the
+        desktop app.</p>
+    </aside>
+  </main>
+
+  <footer class="status">
+    <span id="status">Ready</span>
+    <span class="spacer"></span>
+    <span id="pos"></span>
+  </footer>
+
+  <div id="menu" class="menu" hidden></div>
+  <input id="file-open" type="file" accept=".jsd,image/png,image/jpeg,image/gif,image/bmp,image/webp" hidden>
+  <input id="file-insert" type="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp" hidden>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

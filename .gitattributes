@@ -6,3 +6,5 @@
 *.ico binary
 *.png binary
 package/linux/* text eol=lf
+*.ttf binary
+*.wasm binary

@@ -5,3 +5,6 @@
 /package/bin/
 /package/obj/
 /package/out/
+
+# Browser build output (crates/jiffshot-web/build.ps1)
+/crates/jiffshot-web/www/pkg/

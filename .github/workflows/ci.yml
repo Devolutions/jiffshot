@@ -228,6 +228,56 @@ jobs:
           path: jiffshot-${{ matrix.rid }}-symbols
           if-no-files-found: error
 
+  web:
+    name: web
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustup target add wasm32-unknown-unknown
+          rustup component add clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/wasm-bindgen
+            target
+          key: ubuntu2404-web-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ubuntu2404-web-
+
+      - name: Test the browser editor
+        run: cargo test --locked -p jiffshot-web
+
+      - name: Lint the browser editor
+        run: cargo clippy --locked --no-deps -p jiffshot-web --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Install wasm-bindgen
+        run: |
+          # The CLI must match the wasm-bindgen crate in Cargo.lock.
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
+            cargo install wasm-bindgen-cli --version "$version" --locked --force
+          fi
+
+      - name: Build the browser editor
+        run: pwsh -NoLogo -NoProfile -File crates/jiffshot-web/build.ps1
+
+      - name: Upload the browser editor
+        uses: actions/upload-artifact@v7
+        with:
+          name: jiffshot-web
+          path: crates/jiffshot-web/www
+          if-no-files-found: error
+
   linux:
     name: linux-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
