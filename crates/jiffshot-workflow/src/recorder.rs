@@ -905,6 +905,70 @@ fn follow_webcam(webcam: &mut Option<Webcam>, control: &Control) {
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+struct LiveWebcam {
+    window: Option<crate::webcam_preview::WebcamPreview>,
+    shown: Option<Instant>,
+}
+
+/// Mirrors the webcam on screen where the recording puts it (`rect` is the
+/// recorded area: frame pixels are desktop pixels there), so the person
+/// recording can see how they are framed.
+#[cfg(windows)]
+fn follow_live_webcam(
+    live: &mut LiveWebcam,
+    webcam: &Option<Webcam>,
+    control: &Control,
+    options: &Options,
+    rect: Rect,
+) {
+    let Some(cam) = webcam else {
+        if let Some(window) = &live.window {
+            window.hide();
+        }
+        live.shown = None;
+        return;
+    };
+    if live
+        .shown
+        .is_some_and(|at| at.elapsed() < Duration::from_millis(33))
+    {
+        return;
+    }
+    let picture = {
+        let latest = cam.latest.lock().unwrap();
+        let Some((w, h, bgra)) = latest.as_ref() else {
+            return;
+        };
+        let corner = control.webcam_corner.lock().unwrap().clone();
+        vfx::pip_picture(
+            (rect.width as u32, rect.height as u32),
+            bgra,
+            (*w, *h),
+            &corner,
+            options.webcam_size,
+            control.on(&control.webcam_circle),
+        )
+    };
+    live.shown = Some(Instant::now());
+    let window = live
+        .window
+        .get_or_insert_with(crate::webcam_preview::WebcamPreview::start);
+    match picture {
+        Some((place, pixels)) => window.show(
+            Rect::new(
+                rect.x + place.x,
+                rect.y + place.y,
+                place.width,
+                place.height,
+            ),
+            pixels,
+        ),
+        None => window.hide(),
+    }
+}
+
+#[cfg(windows)]
 fn start_audio(microphone: bool, control: &Control) -> Option<AudioCapture> {
     let source = if microphone {
         SourceKind::Microphone
@@ -1617,6 +1681,8 @@ fn record_inner(
     #[cfg(target_os = "macos")]
     let audio_spec = DEFAULT_AUDIO;
     let mut webcam: Option<Webcam> = None;
+    #[cfg(windows)]
+    let mut live_webcam = LiveWebcam::default();
     #[cfg(target_os = "macos")]
     let mut grabber = layout
         .grabber_for_mapping(mapping)
@@ -1768,6 +1834,8 @@ fn record_inner(
             _ => {}
         }
         follow_webcam(&mut webcam, control);
+        #[cfg(windows)]
+        follow_live_webcam(&mut live_webcam, &webcam, control, options, rect);
         if paused {
             #[cfg(target_os = "macos")]
             grabber
@@ -2015,6 +2083,8 @@ fn record_inner(
         write_timed_audio(&mut mixer, &mut writer, target, audio_spec.sample_rate)?;
     }
     drop(fine_timer);
+    #[cfg(windows)]
+    drop(live_webcam);
     drop(webcam);
     drop(system);
     drop(microphone);
