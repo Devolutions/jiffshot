@@ -366,11 +366,22 @@ impl Zone {
 pub fn fresh_key(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let t = std::time::SystemTime::now()
+    let t = now_micros();
+    format!("{prefix}-{t:x}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn now_micros() -> u128 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_micros())
-        .unwrap_or(0);
-    format!("{prefix}-{t:x}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+        .unwrap_or(0)
+}
+
+/// The browser has no `SystemTime`; it panics there, so ask JavaScript.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn now_micros() -> u128 {
+    (js_sys::Date::now() * 1000.0) as u128
 }
 
 /// Rotates `p` by `degrees` (clockwise on screen) about `c`.

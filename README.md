@@ -451,6 +451,7 @@ Jiffshot is written in Rust with its UI built on [Rustolonia](https://github.com
 | `crates/jiffshot-workflow/` | The capture side: tray, hotkeys, selection overlay, recording, capture panels, post-capture workflow, command-line modes, the control server for `jiffshot-cli` |
 | `crates/jiffshot-control/` | The local control protocol: JSON requests over a per-user named pipe |
 | `crates/jiffshot-cli/` | Windows `jiffshot-cli.exe`: the command-line client for scripts and AI agents |
+| `crates/jiffshot-web/` | The image editor in the browser: `jiffshot-doc` compiled to WebAssembly, with a static page in `www/` (see its [README](crates/jiffshot-web/README.md)) |
 | `app/` | Windows and Linux application entry points, editors, platform integrations, and UI |
 | `package/` | Windows MSI/MSIX packaging and Linux tar.gz, DEB, and RPM package builders |
 
@@ -605,6 +606,18 @@ While hidden, capture and recording results, scheduled-capture problems, and sho
 - [x] Unified Preferences window (Capture, Editor, Library, Hotkeys) in the shared UI; global shortcuts bind at startup.
 - [ ] Template drag-and-drop and richer library organization.
 - [ ] Verify native desktop consent and global shortcut activation, and test physical audio and camera devices.
+
+### Browser build (WebAssembly)
+
+A feature-limited Jiffshot runs in the browser: the image editor (annotation tools, effects, undo, PNG/JPEG/WebP/PDF and `.jsd` saving) with images from files, the clipboard or the browser's screen-sharing picker. Capture overlays, recording, the library and OCR stay desktop-only. Build and serve it with:
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+pwsh crates/jiffshot-web/build.ps1 -Serve
+```
+
+See [crates/jiffshot-web/README.md](crates/jiffshot-web/README.md) for details.
 
 ### macOS builds
 

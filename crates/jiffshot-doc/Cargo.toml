@@ -16,3 +16,7 @@ zip.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fontdb = "0.23"
+
+# The browser build: `SystemTime` is unavailable there.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "0.3"

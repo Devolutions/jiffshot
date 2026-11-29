@@ -1,0 +1,18 @@
+[package]
+name = "jiffshot-web"
+description = "Jiffshot in the browser: the image editor compiled to WebAssembly"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+# cdylib for wasm-bindgen; rlib so `cargo test --workspace` runs the tests
+# natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jiffshot-doc = { path = "../jiffshot-doc" }
+serde_json.workspace = true
+tiny-skia.workspace = true
+wasm-bindgen = "=0.2.130"

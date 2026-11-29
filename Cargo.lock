@@ -1475,6 +1475,7 @@ dependencies = [
  "ab_glyph",
  "fontdb",
  "image",
+ "js-sys",
  "serde",
  "serde_json",
  "tiny-skia",
@@ -1491,6 +1492,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "jiffshot-web"
+version = "0.9.0"
+dependencies = [
+ "jiffshot-doc",
+ "serde_json",
+ "tiny-skia",
+ "wasm-bindgen",
 ]
 
 [[package]]
