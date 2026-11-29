@@ -85,7 +85,6 @@ pub struct OverlayLayer {
 impl OverlayLayer {
     /// Frees the pixmap and `layer`'s bitmap; the next present makes both
     /// again.
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn release(&mut self, surface: &PixelSurface, layer: usize) -> Result<()> {
         *self = OverlayLayer::default();
         surface.set_layer(layer, 0, 0, PixelFormat::Rgba8)

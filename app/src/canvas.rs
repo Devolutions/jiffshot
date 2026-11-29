@@ -144,7 +144,6 @@ pub fn with_display<R>(f: impl FnOnce(&Pixmap) -> R) -> Option<R> {
 
 /// Frees the display raster while the editor is hidden; see
 /// [`Editor::release_display`].
-#[cfg(any(windows, target_os = "macos"))]
 pub fn release_display() {
     if let Some(editor) = EDITOR.lock().as_mut() {
         editor.release_display();
@@ -153,7 +152,6 @@ pub fn release_display() {
 
 /// Brings a released display raster back, wholly re-rendered on the next
 /// flush.
-#[cfg(any(windows, target_os = "macos"))]
 pub fn restore_display() {
     if let Some(editor) = EDITOR.lock().as_mut() {
         editor.restore_display();

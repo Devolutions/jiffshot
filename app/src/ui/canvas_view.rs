@@ -342,7 +342,6 @@ impl CanvasView {
     /// view's document and overlay bitmaps) while the editor is hidden. The
     /// document, its history and the zoom stay; [`CanvasView::restore`]
     /// brings the pixels back.
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn release(&self) {
         let notice = self.inner.with_state("release", |inner, st| {
             if st.released {
@@ -359,7 +358,6 @@ impl CanvasView {
     }
 
     /// Re-renders and shows the document after [`CanvasView::release`].
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn restore(&self) {
         let notice = self.inner.with_state("restore", |inner, st| {
             if !st.released {
@@ -703,7 +701,6 @@ impl Inner {
     fn on_input(self: &Rc<Self>, input: &SurfaceInput) -> Result<bool> {
         // A shown editor is restored by whatever shows it; should one be
         // missed, using the canvas brings the document back.
-        #[cfg(any(windows, target_os = "macos"))]
         if matches!(input, SurfaceInput::Pointer(_)) && self.state.try_borrow().is_ok_and(|st| st.released) {
             CanvasView { inner: self.clone() }.restore();
         }
