@@ -588,6 +588,27 @@ fn canvas_handle_script() -> Script {
                 "a successful resize must replace the error status"
             );
             test.line("canvas handles: successful resize replaces the error status");
+            100
+        })
+        .step(|test| {
+            // Closing the editor to the tray frees its rendered copies; showing
+            // it again re-renders them without changing the document or view.
+            let view = super::canvas().expect("the canvas is unavailable");
+            let zoom = view.zoom();
+            view.release();
+            let released = || crate::canvas::with_editor(|editor| editor.display_released()).expect("the editor is unavailable");
+            assert!(released(), "the editor display was not released");
+            view.refresh();
+            assert!(released(), "a refresh while hidden restored the display");
+            view.restore();
+            assert!(!released(), "the editor display was not restored");
+            assert_eq!(view.document_size(), (375, 302), "restoring changed the document");
+            assert_eq!(view.zoom(), zoom, "restoring changed the zoom");
+            let display = crate::canvas::with_display(|display| (display.width(), display.height()));
+            assert_eq!(display, Some((375, 302)), "the restored display has the wrong size");
+            check_canvas_handle_cursors(&view);
+            test.shot("canvas-restored.png");
+            test.line("canvas release: hidden rasters are freed and restored with the same document and zoom");
             0
         });
     s

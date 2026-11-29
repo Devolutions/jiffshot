@@ -429,6 +429,9 @@ pub struct Editor {
     drag: Option<Drag>,
     marquee: Option<Box2>,
     display: Pixmap,
+    /// While the display is released (a stand-in 1×1 pixmap), the size it
+    /// stands for: the document's, kept current by [`Editor::refresh_all`].
+    released: Option<(u32, u32)>,
     dirty: Option<IRect>,
     events: u32,
     modified: bool,
@@ -565,6 +568,7 @@ impl Editor {
             drag: None,
             marquee: None,
             display,
+            released: None,
             dirty: None,
             events: 0,
             modified: false,
@@ -583,8 +587,37 @@ impl Editor {
         &self.doc
     }
 
+    /// The rendered document; a 1×1 stand-in while released.
     pub fn display(&self) -> &Pixmap {
         &self.display
+    }
+
+    /// Frees the display raster (a whole rendered copy of the document)
+    /// while nothing shows it. Editing goes on; [`Editor::take_damage`]
+    /// reports nothing until [`Editor::restore_display`].
+    pub fn release_display(&mut self) {
+        if self.released.is_none() {
+            self.released = Some(self.display_size());
+            self.display = Pixmap::new(1, 1).expect("non-zero size");
+            self.dirty = None;
+        }
+    }
+
+    /// Allocates and wholly re-renders a released display.
+    pub fn restore_display(&mut self) {
+        if self.released.take().is_some() {
+            self.display = Pixmap::new(self.doc.width(), self.doc.height()).expect("non-zero document");
+            self.invalidate(self.doc.bounds());
+        }
+    }
+
+    pub fn display_released(&self) -> bool {
+        self.released.is_some()
+    }
+
+    /// The size the display has, or stands for while released.
+    fn display_size(&self) -> (u32, u32) {
+        self.released.unwrap_or((self.display.width(), self.display.height()))
     }
 
     pub fn is_modified(&self) -> bool {
@@ -1228,9 +1261,12 @@ impl Editor {
     /// Re-renders everything, reallocating the display if the canvas size
     /// changed.
     pub fn refresh_all(&mut self) {
-        if (self.display.width(), self.display.height()) != self.doc.size() {
-            self.display =
-                Pixmap::new(self.doc.width(), self.doc.height()).expect("non-zero document");
+        let size = self.doc.size();
+        if self.display_size() != size {
+            match &mut self.released {
+                Some(released) => *released = size,
+                None => self.display = Pixmap::new(size.0, size.1).expect("non-zero document"),
+            }
             self.events |= EVENT_RESIZED;
         }
         self.invalidate(self.doc.bounds());
@@ -1238,6 +1274,10 @@ impl Editor {
 
     /// Brings the display up to date; returns the area that changed.
     pub fn take_damage(&mut self) -> Option<IRect> {
+        if self.released.is_some() {
+            self.dirty = None;
+            return None;
+        }
         let area = self.dirty.take()?;
         self.doc.render_into(&mut self.display, area, true)
     }
@@ -1296,10 +1336,11 @@ impl Editor {
         self.events |= EVENT_DOCUMENT | EVENT_SELECTION;
         if let Some(display) = display {
             // The replacement display bypasses refresh_all's size-change detection.
-            if (self.display.width(), self.display.height()) != self.doc.size() {
+            if self.display_size() != self.doc.size() {
                 self.events |= EVENT_RESIZED;
             }
             self.display = display;
+            self.released = None;
         }
         self.refresh_all();
         true
@@ -5027,6 +5068,41 @@ mod tests {
         assert!(!e.is_modified());
         assert_eq!(e.undo_label(), None);
         assert!(e.take_damage().is_none());
+    }
+
+    #[test]
+    fn a_released_display_keeps_editing_and_restores_the_whole_document() {
+        let mut e = editor();
+        e.release_display();
+        assert!(e.display_released());
+        assert_eq!((e.display().width(), e.display().height()), (1, 1));
+        let (kind, style) = square(10.0, Rgba::RED);
+        e.add_object("Add", kind, style);
+        assert!(e.take_damage().is_none(), "a released display renders nothing");
+        assert!(e.undo_label().is_some(), "editing goes on while released");
+
+        e.restore_display();
+        assert!(!e.display_released());
+        assert_eq!(e.take_damage(), Some(e.document().bounds()));
+        let (_, expected) = e.document().render_area(e.document().bounds(), true).unwrap();
+        assert_eq!(e.display().data(), expected.data());
+        e.restore_display();
+        assert!(e.take_damage().is_none(), "restoring twice re-renders nothing");
+    }
+
+    #[test]
+    fn a_released_display_reports_size_changes_without_allocating() {
+        let mut e = editor();
+        e.take_events();
+        e.release_display();
+        e.release_display();
+        assert_eq!(e.take_events() & EVENT_RESIZED, 0);
+        e.load(Document::blank(120, 80, Rgba::WHITE));
+        assert_ne!(e.take_events() & EVENT_RESIZED, 0, "a new size is reported while released");
+        assert_eq!((e.display().width(), e.display().height()), (1, 1));
+        e.restore_display();
+        assert_eq!((e.display().width(), e.display().height()), (120, 80));
+        assert_eq!(e.take_events() & EVENT_RESIZED, 0, "restoring is not a size change");
     }
 
     #[test]

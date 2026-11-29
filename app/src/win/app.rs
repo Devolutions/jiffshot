@@ -2885,6 +2885,11 @@ impl App {
         } else {
             self.stop_video();
         }
+        // Closed to the tray: the rendered copies of the document go until
+        // show_editor brings them back.
+        if let Some(canvas) = crate::ui::canvas() {
+            canvas.release();
+        }
     }
 
     /// Shows a notice from the capture side as a toast (the `toast` signal).
@@ -3033,6 +3038,9 @@ impl App {
         }
         #[cfg(windows)]
         self.restore_startup_ui();
+        if let Some(canvas) = crate::ui::canvas() {
+            canvas.restore();
+        }
         if let Some(window) = self.scope.main_window() {
             crate::ui::before_show(&self.scope, &window);
             let _ = window.show();
