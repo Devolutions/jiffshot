@@ -63,6 +63,8 @@ mod sys;
 mod tray;
 pub mod ui_api;
 mod vfx;
+#[cfg(windows)]
+mod webcam_preview;
 mod workflow;
 
 #[cfg(target_os = "macos")]

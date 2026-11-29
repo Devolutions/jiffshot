@@ -104,6 +104,53 @@ impl Clicks {
     }
 }
 
+/// Where the webcam goes in a frame, in frame pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Where [`picture_in_picture`] puts a `cw` x `ch` camera picture in a
+/// `fw` x `fh` frame; `None` without a picture.
+pub fn pip_place(
+    (fw, fh): (u32, u32),
+    (cw, ch): (u32, u32),
+    corner: &str,
+    size: f32,
+    circle: bool,
+) -> Option<PipPlace> {
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    let (fw, fh) = (fw as i32, fh as i32);
+    let h = ((fh as f32 * size.clamp(0.1, 0.6)) as i32).max(32);
+    let w = if circle {
+        h
+    } else {
+        (h as f32 * cw as f32 / ch as f32) as i32
+    };
+    let margin = 16;
+    let x = if corner.ends_with("left") {
+        margin
+    } else {
+        fw - w - margin
+    };
+    let y = if corner.starts_with("top") {
+        margin
+    } else {
+        fh - h - margin
+    };
+    Some(PipPlace {
+        x,
+        y,
+        width: w,
+        height: h,
+    })
+}
+
 /// Puts `cam` (BGRA, `cw` x `ch`) into a corner of `frame`: `size` is the
 /// share of the frame's height, `corner` is "top-left", "top-right",
 /// "bottom-left" or "bottom-right", and `circle` crops it round.
@@ -115,27 +162,65 @@ pub fn picture_in_picture(
     size: f32,
     circle: bool,
 ) {
-    if cw == 0 || ch == 0 {
+    let (fw, fh) = (frame.width as i32, frame.height as i32);
+    let Some(place) = pip_place((frame.width, frame.height), (cw, ch), corner, size, circle) else {
+        return;
+    };
+    let stride = frame.stride();
+    pip_paint(place, cam, (cw, ch), circle, |x, y, color, cover| {
+        let (fx, fy) = (place.x + x, place.y + y);
+        if fx < 0 || fx >= fw || fy < 0 || fy >= fh {
+            return;
+        }
+        let i = fy as usize * stride + fx as usize * 4;
+        blend(&mut frame.pixels[i..i + 4], color, cover);
+    });
+}
+
+/// The webcam as [`picture_in_picture`] draws it into a `fw` x `fh` frame,
+/// by itself: its place and its picture, premultiplied BGRA of the place's
+/// size, transparent around a circle and outside the frame.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pip_picture(
+    (fw, fh): (u32, u32),
+    cam: &[u8],
+    (cw, ch): (u32, u32),
+    corner: &str,
+    size: f32,
+    circle: bool,
+) -> Option<(PipPlace, Vec<u8>)> {
+    let place = pip_place((fw, fh), (cw, ch), corner, size, circle)?;
+    if place.width <= 0 || place.height <= 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; place.width as usize * place.height as usize * 4];
+    pip_paint(place, cam, (cw, ch), circle, |x, y, color, cover| {
+        let (fx, fy) = (place.x + x, place.y + y);
+        if fx < 0 || fx >= fw as i32 || fy < 0 || fy >= fh as i32 {
+            return;
+        }
+        let i = (y as usize * place.width as usize + x as usize) * 4;
+        for c in 0..3 {
+            pixels[i + c] = (color[c] as f32 * cover).round() as u8;
+        }
+        pixels[i + 3] = (255.0 * cover).round() as u8;
+    });
+    Some((place, pixels))
+}
+
+/// Calls `put(x, y, color, cover)` for each pixel of the webcam picture at
+/// `place` (`x` and `y` from its top-left corner, `color` BGR).
+fn pip_paint(
+    place: PipPlace,
+    cam: &[u8],
+    (cw, ch): (u32, u32),
+    circle: bool,
+    mut put: impl FnMut(i32, i32, [u8; 3], f32),
+) {
+    let (w, h) = (place.width, place.height);
+    if w <= 0 || h <= 0 || cw == 0 || ch == 0 {
         return;
     }
-    let (fw, fh) = (frame.width as i32, frame.height as i32);
-    let h = ((fh as f32 * size.clamp(0.1, 0.6)) as i32).max(32);
-    let w = if circle {
-        h
-    } else {
-        (h as f32 * cw as f32 / ch as f32) as i32
-    };
-    let margin = 16;
-    let x0 = if corner.ends_with("left") {
-        margin
-    } else {
-        fw - w - margin
-    };
-    let y0 = if corner.starts_with("top") {
-        margin
-    } else {
-        fh - h - margin
-    };
     // Circles show the middle square of the camera picture.
     let (sx0, sy0, sw, sh) = if circle {
         let square = cw.min(ch);
@@ -144,18 +229,9 @@ pub fn picture_in_picture(
         (0, 0, cw, ch)
     };
     let (cx, cy, radius) = (w as f32 / 2.0, h as f32 / 2.0, w.min(h) as f32 / 2.0);
-    let stride = frame.stride();
     for y in 0..h {
-        let fy = y0 + y;
-        if fy < 0 || fy >= fh {
-            continue;
-        }
         let sy = sy0 + (y as u32 * sh / h as u32).min(sh - 1);
         for x in 0..w {
-            let fx = x0 + x;
-            if fx < 0 || fx >= fw {
-                continue;
-            }
             let mut cover = 1.0;
             let mut border = 0.0;
             if circle {
@@ -170,14 +246,12 @@ pub fn picture_in_picture(
             }
             let sx = sx0 + (x as u32 * sw / w as u32).min(sw - 1);
             let s = (sy * cw + sx) as usize * 4;
-            let i = fy as usize * stride + fx as usize * 4;
-            let src = [cam[s], cam[s + 1], cam[s + 2]];
             let color = if border > 0.0 {
                 [0xFF, 0xFF, 0xFF]
             } else {
-                src
+                [cam[s], cam[s + 1], cam[s + 2]]
             };
-            blend(&mut frame.pixels[i..i + 4], color, cover);
+            put(x, y, color, cover);
         }
     }
 }
@@ -363,5 +437,44 @@ mod tests {
         let pixel = |x: usize, y: usize| frame.pixels[(y * 120 + x) * 4];
         assert_eq!(pixel(16 + 25, 16 + 5), 40);
         assert_eq!(pixel(16 + 25, 16 + 44), 110);
+    }
+
+    #[test]
+    fn webcam_preview_matches_the_recorded_picture() {
+        let cam: Vec<u8> = (0..64 * 48 * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let mut frame = Frame::new(400, 300);
+        picture_in_picture(&mut frame, &cam, (64, 48), "top-right", 0.3, true);
+        let (place, pixels) =
+            pip_picture((400, 300), &cam, (64, 48), "top-right", 0.3, true).unwrap();
+        assert_eq!(
+            place,
+            PipPlace {
+                x: 400 - 90 - 16,
+                y: 16,
+                width: 90,
+                height: 90
+            }
+        );
+        let at = |x: i32, y: i32| (y * place.width + x) as usize * 4;
+        // Fully covered pixels (the centre and the white rim) are the recorded ones.
+        for (x, y) in [(45, 45), (45, 1), (20, 60)] {
+            let i = at(x, y);
+            let f = ((place.y + y) as usize * 400 + (place.x + x) as usize) * 4;
+            assert_eq!(pixels[i + 3], 255);
+            assert_eq!(&pixels[i..i + 3], &frame.pixels[f..f + 3]);
+        }
+        // Outside the circle is see-through.
+        assert_eq!(&pixels[at(0, 0)..at(0, 0) + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn webcam_preview_is_clipped_to_the_frame() {
+        let cam = vec![0xFFu8; 16 * 16 * 4];
+        let (place, pixels) =
+            pip_picture((40, 40), &cam, (16, 16), "bottom-right", 0.5, false).unwrap();
+        assert!(place.x < 0, "{place:?}");
+        assert_eq!(pixels[3], 0, "the part outside the frame is transparent");
+        let inside = ((-place.y + 20) * place.width + (-place.x + 20)) as usize * 4;
+        assert_eq!(pixels[inside + 3], 255);
     }
 }
