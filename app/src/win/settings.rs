@@ -7,7 +7,7 @@ use jiffshot_doc::editor::{default_style, Tool};
 use jiffshot_doc::object::{Cap, Dash, Style};
 use jiffshot_doc::Rgba;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +34,9 @@ pub struct Settings {
     pub layout: Layout,
     /// The extension Export used last.
     pub export_format: Option<String>,
+    /// The folder of the file saved or exported last; save dialogs start
+    /// there (in Pictures when unset or gone).
+    pub last_save_folder: Option<PathBuf>,
     pub template: TemplatePrefs,
     /// The tools shown in the toolbar, in order (all, in the usual order,
     /// when empty).
@@ -265,6 +268,25 @@ impl Settings {
         self.library = Some(folder);
     }
 
+    /// The folder save dialogs start in: the one saved to last, while it
+    /// still exists.
+    pub fn save_folder(&self) -> Option<&Path> {
+        self.last_save_folder.as_deref().filter(|folder| folder.is_dir())
+    }
+
+    /// Remembers the folder of a file just picked in a save dialog.
+    /// Returns whether it changed (and so needs saving).
+    pub fn remember_save_folder(&mut self, file: &Path) -> bool {
+        let Some(folder) = file.parent().filter(|f| !f.as_os_str().is_empty()) else {
+            return false;
+        };
+        if self.last_save_folder.as_deref() == Some(folder) {
+            return false;
+        }
+        self.last_save_folder = Some(folder.to_path_buf());
+        true
+    }
+
     /// The tool's quick styles in order: an edited list, or the built-in
     /// styles followed by the user's own.
     pub fn quick_styles(&self, tool: Tool) -> Vec<Style> {
@@ -372,6 +394,24 @@ mod tests {
         assert_eq!(clamp_side_bar_width(900.0), SIDE_BAR_MAX_WIDTH);
         assert_eq!(clamp_side_bar_width(f64::NAN), SIDE_BAR_DEFAULT_WIDTH);
         assert_eq!(clamp_side_bar_width(360.0), 360.0);
+    }
+
+    #[test]
+    fn save_folder_is_remembered_and_falls_back_when_gone() {
+        let mut s = Settings::default();
+        assert_eq!(s.save_folder(), None);
+        let here = std::env::temp_dir();
+        assert!(s.remember_save_folder(&here.join("capture.png")));
+        assert_eq!(s.save_folder(), Some(here.as_path()));
+        assert!(!s.remember_save_folder(&here.join("other.jiff")), "same folder is no change");
+        assert!(!s.remember_save_folder(Path::new("bare.png")), "a bare name has no folder");
+        assert_eq!(s.save_folder(), Some(here.as_path()));
+        let gone = here.join("jiffshot-no-such-folder-119");
+        assert!(s.remember_save_folder(&gone.join("capture.png")));
+        assert_eq!(s.save_folder(), None, "a folder that no longer exists is skipped");
+        let json = serde_json::to_value(&s).unwrap();
+        let back: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.last_save_folder, Some(gone));
     }
 
     #[test]

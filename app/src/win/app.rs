@@ -1952,11 +1952,16 @@ impl App {
         then: impl FnOnce(&mut App, PathBuf) + Send + 'static,
     ) {
         let Some(window) = self.window() else { return };
-        let mut options = SaveFilePickerOptions::new()
+        let options = SaveFilePickerOptions::new()
             .title(title)
             .suggested_file_name(name)
-            .show_overwrite_prompt(true)
-            .start_in(WellKnownFolder::Pictures);
+            .show_overwrite_prompt(true);
+        // Start where the last file was saved, so saving several files to
+        // the same folder doesn't mean browsing back there each time.
+        let mut options = match self.settings.save_folder() {
+            Some(folder) => options.start_in(folder),
+            None => options.start_in(WellKnownFolder::Pictures),
+        };
         for (label, ext) in kinds {
             options = options.file_type(FileTypeFilter::new(*label).with_extension(ext));
         }
@@ -1973,7 +1978,12 @@ impl App {
                     .first()
                     .and_then(|i| i.local_path().map(Path::to_path_buf))
                 {
-                    post(move |app| then(app, path));
+                    post(move |app| {
+                        if app.settings.remember_save_folder(&path) {
+                            app.settings.save();
+                        }
+                        then(app, path);
+                    });
                 }
             }
         });
