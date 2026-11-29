@@ -258,6 +258,13 @@ pub fn register_font(bold: bool, italic: bool, bytes: Vec<u8>) -> bool {
     true
 }
 
+/// Core Text resolves every family from the system on macOS, so host faces
+/// are not used there; this always returns `false`.
+#[cfg(target_os = "macos")]
+pub fn register_font(_bold: bool, _italic: bool, _bytes: Vec<u8>) -> bool {
+    false
+}
+
 /// The registered face closest to the requested weight and slant.
 #[cfg(not(target_os = "macos"))]
 fn registered_face(bold: bool, italic: bool) -> Option<FontArc> {
