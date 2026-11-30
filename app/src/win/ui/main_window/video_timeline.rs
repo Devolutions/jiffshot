@@ -140,6 +140,14 @@ impl TimelineView {
     }
 
     fn draw(&self) -> Result<()> {
+        let video_mode = self.sink.mode.with(|m| m == "Video");
+        if !video_mode {
+            if self.layer.get() != (0, 0) {
+                self.surface.set_layer(0, 0, 0, PixelFormat::Rgba8)?;
+                self.layer.set((0, 0));
+            }
+            return Ok(());
+        }
         let duration = self.sink.video_duration.get();
         let position = self.sink.video_position.get();
         let (start, end) = (self.sink.trim_start.get(), self.sink.trim_end.get());
@@ -151,6 +159,10 @@ impl TimelineView {
             (metrics.height * metrics.scaling).ceil() as u32,
         );
         if width == 0 || height == 0 {
+            if self.layer.get() != (0, 0) {
+                self.surface.set_layer(0, 0, 0, PixelFormat::Rgba8)?;
+                self.layer.set((0, 0));
+            }
             return Ok(());
         }
         let Some(mut image) = tiny_skia::Pixmap::new(width, height) else {

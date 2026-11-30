@@ -14,6 +14,7 @@ struct Request {
 #[derive(Default)]
 struct Pending {
     request: Option<Request>,
+    release_reader: bool,
     closed: bool,
 }
 
@@ -28,12 +29,22 @@ pub(super) struct Preview {
     state: Arc<State>,
 }
 
+enum WorkerAction {
+    Decode(Request),
+    ReleaseReader,
+    Exit,
+}
+
 impl Preview {
     pub fn new(path: &Path) -> Result<Self, String> {
         let path = path.to_path_buf();
         let mut reader = None;
         Self::spawn(
             move |time, current| {
+                let Some(time) = time else {
+                    reader = None;
+                    return Ok(None);
+                };
                 if reader.is_none() {
                     reader = Some(Reader::open(&path)?);
                 }
@@ -85,7 +96,7 @@ impl Preview {
     }
 
     fn spawn(
-        mut decode: impl FnMut(i64, &dyn Fn() -> bool) -> Result<Option<Pixmap>, String>
+        mut decode: impl FnMut(Option<i64>, &dyn Fn() -> bool) -> Result<Option<Pixmap>, String>
             + Send
             + 'static,
         publish: impl Fn(Arc<State>, u64, Result<Option<Pixmap>, String>) + Send + 'static,
@@ -95,7 +106,7 @@ impl Preview {
         std::thread::Builder::new()
             .name("video-preview".into())
             .spawn(move || loop {
-                let request = {
+                let action = {
                     let pending = worker
                         .pending
                         .lock()
@@ -103,24 +114,37 @@ impl Preview {
                     let mut pending = worker
                         .wake
                         .wait_while(pending, |pending| {
-                            pending.request.is_none() && !pending.closed
+                            pending.request.is_none()
+                                && !pending.release_reader
+                                && !pending.closed
                         })
                         .expect("preview request lock poisoned");
                     if pending.closed {
-                        break;
+                        WorkerAction::Exit
+                    } else if let Some(request) = pending.request.take() {
+                        pending.release_reader = false;
+                        WorkerAction::Decode(request)
+                    } else {
+                        pending.release_reader = false;
+                        WorkerAction::ReleaseReader
                     }
-                    pending
-                        .request
-                        .take()
-                        .expect("the preview request is ready")
                 };
-                let current = || worker.revision.load(Ordering::Acquire) == request.revision;
-                if !current() {
-                    continue;
-                }
-                let result = decode(request.time, &current);
-                if current() {
-                    publish(worker.clone(), request.revision, result);
+                match action {
+                    WorkerAction::Exit => break,
+                    WorkerAction::ReleaseReader => {
+                        let _ = decode(None, &|| false);
+                    }
+                    WorkerAction::Decode(request) => {
+                        let current =
+                            || worker.revision.load(Ordering::Acquire) == request.revision;
+                        if !current() {
+                            continue;
+                        }
+                        let result = decode(Some(request.time), &current);
+                        if current() {
+                            publish(worker.clone(), request.revision, result);
+                        }
+                    }
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -134,6 +158,7 @@ impl Preview {
             .lock()
             .expect("preview request lock poisoned");
         let revision = self.state.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        pending.release_reader = false;
         pending.request = Some(Request { time, revision });
         self.state.wake.notify_one();
     }
@@ -146,6 +171,20 @@ impl Preview {
             .expect("preview request lock poisoned");
         self.state.revision.fetch_add(1, Ordering::AcqRel);
         pending.request = None;
+    }
+
+    /// Drops the background decoder's open media reader while the editor is
+    /// hidden; the next [`Preview::request`] reopens it lazily.
+    pub fn release_reader(&self) {
+        let mut pending = self
+            .state
+            .pending
+            .lock()
+            .expect("preview request lock poisoned");
+        self.state.revision.fetch_add(1, Ordering::AcqRel);
+        pending.request = None;
+        pending.release_reader = true;
+        self.state.wake.notify_one();
     }
 }
 
@@ -175,6 +214,7 @@ mod tests {
         let (published, result) = mpsc::channel();
         let preview = Preview::spawn(
             move |time, current| {
+                let time = time.expect("decode request");
                 started.send(time).unwrap();
                 if time == 0 {
                     blocked.recv().unwrap();
@@ -215,7 +255,8 @@ mod tests {
             let (finished, done) = mpsc::channel();
             let (published, result) = mpsc::channel();
             let preview = Preview::spawn(
-                move |_, current| {
+                move |time, current| {
+                    assert!(time.is_some());
                     started.send(()).unwrap();
                     blocked.recv().unwrap();
                     assert!(!current(), "a stopped preview must cancel its decoder");
@@ -239,5 +280,26 @@ mod tests {
                 "cancelled frames must not replace the current editor frame"
             );
         }
+    }
+
+    #[test]
+    fn release_reader_drops_decoder_and_allows_subsequent_requests() {
+        let (released_tx, released_rx) = mpsc::channel();
+        let (published_tx, published_rx) = mpsc::channel();
+        let preview = Preview::spawn(
+            move |time, _| match time {
+                None => {
+                    released_tx.send(()).unwrap();
+                    Ok(None)
+                }
+                Some(t) => Ok(Pixmap::new(u32::try_from(t).unwrap() + 1, 1)),
+            },
+            move |_, _, frame| published_tx.send(frame.unwrap().unwrap().width()).unwrap(),
+        )
+        .unwrap();
+        preview.release_reader();
+        released_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        preview.request(5);
+        assert_eq!(published_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 6);
     }
 }

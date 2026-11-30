@@ -242,21 +242,9 @@ pub fn value_label(value: Signal<f64>) -> El<TextBlock> {
         .dock_panel_dock(rustolonia::Dock::Right)
 }
 
-/// Gives the control a context menu of `items`.
-pub fn with_context_menu<T>(el: El<T>, items: Vec<AnyEl>) -> El<T>
-where
-    T: Upcast<Control> + 'static,
-{
-    el.with_op(move |scope, control| {
-        let menu = ContextMenu::el().items_iter(items).build(scope)?;
-        Upcast::<Control>::upcast_ref(control).set_context_menu(Some(&menu))
-    })
-}
-
 /// Keeps event subscriptions alive only for the current [`ReactiveScope`].
 /// Unlike `El::on_*` helpers (which retain subscriptions in `AppScope` for the
 /// life of the process), these unsubscribe when a dynamic list item is removed.
-#[cfg(windows)]
 pub fn retain_in_scope(subs: Vec<EventSubscription>) -> Result<()> {
     Effect::new(move || {
         let _keep = &subs;

@@ -997,26 +997,55 @@ pub struct App {
 #[derive(Clone)]
 struct ObjectClipboard {
     objects: Vec<Object>,
-    frame: jiffshot_capture::Frame,
+    width: u32,
+    height: u32,
+    byte_len: usize,
+    /// 128-bit digest of the RGBA pixels placed on the OS clipboard, so we can
+    /// detect whether the clipboard still holds our copied annotations without
+    /// pinning a full uncompressed pixel buffer in memory.
+    digest: [u64; 2],
 }
 
 impl ObjectClipboard {
+    fn digest_rgba(pixels: impl Iterator<Item = [u8; 4]>) -> [u64; 2] {
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        for pixel in pixels {
+            let word = u32::from_le_bytes(pixel) as u64;
+            h1 = (h1 ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = (h2.rotate_left(13) ^ word.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+        [h1, h2]
+    }
+
+    fn from_frame(objects: Vec<Object>, frame: &jiffshot_capture::Frame) -> Self {
+        let alpha = frame.alpha;
+        let (chunks, _) = frame.pixels.as_chunks::<4>();
+        let digest = Self::digest_rgba(chunks.iter().map(|expected| {
+            [
+                expected[2],
+                expected[1],
+                expected[0],
+                if alpha { expected[3] } else { 255 },
+            ]
+        }));
+        Self {
+            objects,
+            width: frame.width,
+            height: frame.height,
+            byte_len: frame.pixels.len(),
+            digest,
+        }
+    }
+
     fn matches_image(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
-        self.frame.width == width
-            && self.frame.height == height
-            && rgba.len() == self.frame.pixels.len()
-            && rgba
-                .chunks_exact(4)
-                .zip(self.frame.pixels.chunks_exact(4))
-                .all(|(actual, expected)| {
-                    actual
-                        == [
-                            expected[2],
-                            expected[1],
-                            expected[0],
-                            if self.frame.alpha { expected[3] } else { 255 },
-                        ]
-                })
+        if self.width != width || self.height != height || rgba.len() != self.byte_len {
+            return false;
+        }
+        let (chunks, _) = rgba.as_chunks::<4>();
+        let digest = Self::digest_rgba(chunks.iter().copied());
+        self.digest == digest
     }
 }
 
@@ -1194,30 +1223,6 @@ impl App {
             sink.add_template_themes(t.name)?;
         }
         self.sink = Some(sink);
-        if let Some(window) = self.scope.main_window() {
-            use rustolonia::storage::{DragDropEffects, FileDropEvent};
-            let _ =
-                self.scope
-                    .on_file_drop(&window, DragDropEffects::COPY, |event| {
-                        if let FileDropEvent::Drop { items, .. } = event {
-                            let paths: Vec<PathBuf> = items
-                                .iter()
-                                .filter_map(|i| i.local_path().map(Path::to_path_buf))
-                                .collect();
-                            post(move |app| {
-                                // Files dropped on the canvas were placed there.
-                                if app.canvas_drop.is_some_and(|t| {
-                                    t.elapsed() < std::time::Duration::from_secs(2)
-                                }) {
-                                    return;
-                                }
-                                if let Some(first) = paths.first() {
-                                    app.open_path(first);
-                                }
-                            });
-                        }
-                    });
-        }
         if let Some(path) = self.opening.take() {
             self.open_path(&path);
         } else {
@@ -1226,9 +1231,36 @@ impl App {
             );
         }
         self.refresh_library();
-        self.load_stamps();
+        if !self.editor_hidden {
+            self.load_stamps();
+        }
         schedule_sync();
         Ok(())
+    }
+
+    /// Attaches file-drop handling to the editor window once it is built.
+    pub(crate) fn install_window_file_drop(scope: &AppScope, window: &rustolonia::Window) {
+        use rustolonia::storage::{DragDropEffects, FileDropEvent};
+        let _ = scope.on_file_drop(window, DragDropEffects::COPY, |event| {
+            if let FileDropEvent::Drop { items, .. } = event {
+                let paths: Vec<PathBuf> = items
+                    .iter()
+                    .filter_map(|i| i.local_path().map(Path::to_path_buf))
+                    .collect();
+                post(move |app| {
+                    // Files dropped on the canvas were placed there.
+                    if app
+                        .canvas_drop
+                        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+                    {
+                        return;
+                    }
+                    if let Some(first) = paths.first() {
+                        app.open_path(first);
+                    }
+                });
+            }
+        });
     }
 
     pub fn detach(&mut self) {
@@ -1903,7 +1935,9 @@ impl App {
     }
 
     fn window(&self) -> Option<rustolonia::Window> {
-        self.scope.main_window()
+        self.scope
+            .main_window()
+            .or_else(crate::ui::ensure_main_window)
     }
 
     /// Runs a file picker and hands the chosen paths to `then` on the UI
@@ -2219,7 +2253,7 @@ impl App {
             } else {
                 format!("Copied {} annotations", objects.len())
             });
-            self.object_clipboard = Some(ObjectClipboard { objects, frame });
+            self.object_clipboard = Some(ObjectClipboard::from_frame(objects, &frame));
             return true;
         }
         self.copy_image_with(copy)
@@ -2895,18 +2929,48 @@ impl App {
             .as_ref()
             .is_some_and(|v| v.is_dirty() || v.is_saving())
         {
-            crate::video::pause(self);
+            crate::video::release_for_idle(self);
             self.cancel_narration();
         } else {
             self.stop_video();
         }
-        // Closed to the tray: the rendered copies of the document and the
-        // library tile controls go until show_editor brings them back.
+        // Closed to the tray: free rendered copies, library tiles, quick
+        // styles, decoded custom stamps, and cached font buffers until
+        // show_editor brings them back.
         self.editor_hidden = true;
         self.clear_library_ui();
+        if let Some(sink) = &self.sink {
+            let _ = sink.clear_quick_styles();
+        }
+        self.last_tool = None;
+        self.last_kind = None;
+        for key in ["Overlay", "ScreenDraw", "Hud", "Prefs", "GrabText", "Toast"] {
+            self.shown.strings.remove(key);
+        }
+        with_editor(|e| e.custom_stamps = Vec::new());
+        jiffshot_doc::text::clear_caches();
         if let Some(canvas) = crate::ui::canvas() {
             canvas.release();
         }
+        #[cfg(windows)]
+        {
+            let scope = self.scope.clone();
+            let waiter = scope.clone();
+            let _ = scope.spawn(async move {
+                if let Ok(delay) = waiter.delay(std::time::Duration::from_millis(250)) {
+                    let _ = delay.await;
+                }
+                if with(|app| app.is_editor_hidden()).unwrap_or(false) {
+                    winutil::trim_working_set();
+                }
+            });
+        }
+    }
+
+    /// Whether the editor window is currently hidden in the tray.
+    #[cfg(windows)]
+    pub(crate) fn is_editor_hidden(&self) -> bool {
+        self.editor_hidden
     }
 
     /// Marks whether the editor window is hidden before it is mounted, so
@@ -2918,8 +2982,8 @@ impl App {
     /// Clears the library's UI tiles and cached metadata while the editor is
     /// hidden in the tray.
     fn clear_library_ui(&mut self) {
-        self.library_items.clear();
-        self.library_entries.clear();
+        self.library_items = Vec::new();
+        self.library_entries = Vec::new();
         #[cfg(target_os = "macos")]
         crate::file_drag_macos::retain_tiles(&std::collections::HashSet::new());
         if let Some(sink) = &self.sink {
@@ -2933,6 +2997,9 @@ impl App {
     pub fn restore_editor_ui(&mut self) {
         if std::mem::replace(&mut self.editor_hidden, false) {
             self.refresh_library();
+            self.load_stamps();
+            self.last_kind = Some("refresh".into());
+            schedule_sync();
         }
     }
 
@@ -3083,10 +3150,11 @@ impl App {
         #[cfg(windows)]
         self.restore_startup_ui();
         self.editor_hidden = false;
+        let window = crate::ui::ensure_main_window().or_else(|| self.scope.main_window());
         if let Some(canvas) = crate::ui::canvas() {
             canvas.restore();
         }
-        if let Some(window) = self.scope.main_window() {
+        if let Some(window) = window {
             crate::ui::before_show(&self.scope, &window);
             let _ = window.show();
             #[cfg(windows)]
@@ -3096,6 +3164,9 @@ impl App {
         }
         winutil::bring_to_front();
         self.refresh_library();
+        self.load_stamps();
+        self.last_kind = Some("refresh".into());
+        schedule_sync();
     }
 
     pub fn save_quick_style(&mut self) {
@@ -3115,6 +3186,12 @@ impl App {
 
     fn publish_quick_styles(&mut self, kind: &str) {
         let _t = crate::trace::span("publish_quick_styles");
+        if self.editor_hidden {
+            if let Some(sink) = &self.sink {
+                let _ = sink.clear_quick_styles();
+            }
+            return;
+        }
         let tool = Tool::from_name(kind).unwrap_or(Tool::Select);
         let styles = self.settings.quick_styles(tool);
         // Favorites first, each group in the list's order.
@@ -5773,6 +5850,29 @@ mod tests {
             "file:///C:/Users/me/Pictures/Jiffshot/2026-10/a%20capture%20%231%20100%25.png"
         );
         assert_eq!(path_of_uri(&uri).unwrap(), path);
+    }
+
+    #[test]
+    fn object_clipboard_matches_by_digest_without_retaining_pixels() {
+        let frame = jiffshot_capture::Frame {
+            width: 2,
+            height: 1,
+            // BGRA pixels: (R=10, G=20, B=30, A=255) and (R=40, G=50, B=60, A=128)
+            pixels: vec![30, 20, 10, 255, 60, 50, 40, 128],
+            alpha: true,
+        };
+        let clip = ObjectClipboard::from_frame(Vec::new(), &frame);
+        assert!(clip.matches_image(2, 1, &[10, 20, 30, 255, 40, 50, 60, 128]));
+        assert!(!clip.matches_image(2, 1, &[10, 20, 30, 255, 40, 50, 61, 128]));
+        assert!(!clip.matches_image(1, 2, &[10, 20, 30, 255, 40, 50, 60, 128]));
+
+        let opaque = jiffshot_capture::Frame {
+            alpha: false,
+            ..frame
+        };
+        let opaque_clip = ObjectClipboard::from_frame(Vec::new(), &opaque);
+        assert!(opaque_clip.matches_image(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]));
+        assert!(!opaque_clip.matches_image(2, 1, &[10, 20, 30, 255, 40, 50, 60, 128]));
     }
 
     #[cfg(target_os = "macos")]

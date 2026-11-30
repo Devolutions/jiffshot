@@ -245,13 +245,18 @@ pub struct Element<F: 'static, M: ?Sized> {
     /// Stable for the element's life: a key for list views.
     pub key: u64,
     detach: Box<dyn Fn(&mut M) -> Result<()>>,
+    reset: fn(Published<F>),
 }
 
 impl<F: 'static, M: ?Sized> Drop for Element<F, M> {
     fn drop(&mut self) {
         let detach = &self.detach;
         let _ = self.model.call(|m| detach(m));
-        recycle(self.fields, self.key);
+        if recycle(self.fields, self.key) && SIGNALS.try_with(|_| ()).is_ok() {
+            // Clear recycled signal payloads immediately (e.g., 600 hidden
+            // library tiles) rather than holding their heap allocations until reuse.
+            (self.reset)(self.fields);
+        }
     }
 }
 
@@ -318,17 +323,23 @@ fn owner_of<F: 'static>(fields: Published<F>) -> Option<u64> {
     with_slots(|slots: &mut Vec<(Published<F>, u64)>| slots.iter().find(|(s, _)| *s == fields).map(|(_, k)| *k))
 }
 
-fn recycle<F: 'static>(fields: Published<F>, key: u64) {
+fn recycle<F: 'static>(fields: Published<F>, key: u64) -> bool {
     // At native process exit, the slot cache may already have been dropped.
-    let _ = SLOTS.try_with(|slots| {
-        let mut slots = slots.borrow_mut();
-        if let Some(entries) = slots.get_mut(&std::any::TypeId::of::<F>()) {
-            let entries = entries.downcast_mut::<Vec<(Published<F>, u64)>>().expect("slot type");
-            if let Some(slot) = entries.iter_mut().find(|(s, k)| *s == fields && *k == key) {
-                slot.1 = 0;
+    SLOTS
+        .try_with(|slots| {
+            let mut slots = slots.borrow_mut();
+            if let Some(entries) = slots.get_mut(&std::any::TypeId::of::<F>()) {
+                let entries = entries
+                    .downcast_mut::<Vec<(Published<F>, u64)>>()
+                    .expect("slot type");
+                if let Some(slot) = entries.iter_mut().find(|(s, k)| *s == fields && *k == key) {
+                    slot.1 = 0;
+                    return true;
+                }
             }
-        }
-    });
+            false
+        })
+        .unwrap_or(false)
 }
 
 fn fresh<F: Default + 'static>() -> (Published<F>, u64) {
@@ -548,6 +559,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn recycling_element_clears_signal_payload_immediately() {
+        struct Dummy;
+        let list = Published::new(Vec::<Rc<Element<String, Dummy>>>::new());
+        Element::replace_on_ui(
+            list,
+            vec!["a large library metadata payload".to_owned()],
+            |_| None,
+            |_| Box::new(Dummy),
+            |_model, sink| {
+                sink.fields.set("a large library metadata payload".to_owned());
+                Ok(())
+            },
+            |_| Ok(()),
+        );
+        let signal = list.get_untracked()[0].fields;
+        assert!(!signal.get_untracked().is_empty());
+        Element::replace_on_ui(
+            list,
+            Vec::<String>::new(),
+            |_| None,
+            |_| Box::new(Dummy),
+            |_, _| Ok(()),
+            |_| Ok(()),
+        );
+        assert!(
+            signal.get_untracked().is_empty(),
+            "recycled signal payload must be cleared when dropped"
+        );
+    }
 }
 
 impl<F: Clone + Default + PartialEq + 'static, M: ?Sized + 'static> Element<F, M> {
@@ -567,6 +609,7 @@ impl<F: Clone + Default + PartialEq + 'static, M: ?Sized + 'static> Element<F, M
             model,
             key,
             detach: Box::new(detach),
+            reset: |fields| as_publisher(|| fields.set(F::default())),
         })
     }
 

@@ -2,13 +2,16 @@
 //! order, then More with the rest; right-click a tool to move or hide it)
 //! and the Effects panel.
 
-use super::main_common::{act, action, brand_accent, brand_text, chip, note, run, section, solid, with_context_menu, Ctx, Tone, TRANSPARENT, WHITE};
+use super::main_common::{act, action, brand_accent, brand_text, chip, note, retain_in_scope, run, section, solid, with_lazy_context_menu, Ctx, Tone, TRANSPARENT, WHITE};
 use super::super::icons::vector as vicons;
+use crate::ui::UiOnly;
 use crate::vm::MainViewModelSink;
 use rustolonia::{
-    AnyEl, AppScope, Border, Button, Dock, DockPanel, Effect, El, FontWeight, HorizontalAlignment, MenuFlyout, MenuItem, MenuItemToggleType, Orientation, Panel, Path, ScrollBarVisibility, ScrollViewer, Separator, Signal, StackPanel, TextBlock,
+    AnyEl, AppScope, Border, Button, Dock, DockPanel, Effect, El, EventSubscription, FontWeight, HorizontalAlignment, MenuFlyout, MenuItem, MenuItemToggleType, Orientation, Panel, Path, ReactiveScope, ScrollBarVisibility, ScrollViewer, Separator, Signal, StackPanel, TextBlock,
     VerticalAlignment, WrapPanel,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// A palette tool: its view-model name, crisp vector path, caption, and tooltip summary.
 pub struct ToolDef {
@@ -282,8 +285,7 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
         })
         .content(tool_content(sink, theme, def.path, def.caption, active))
         .command(action(format!("tool:{name}")));
-    with_context_menu(
-        button,
+    with_lazy_context_menu(button, move || {
         vec![
             MenuItem::el().header("Move left").command(action(format!("toolbar:up:{name}"))).into(),
             MenuItem::el().header("Move right").command(action(format!("toolbar:down:{name}"))).into(),
@@ -293,8 +295,8 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
             labels_item(sink, false),
             Separator::el().into(),
             MenuItem::el().header("Show all tools").command(action("toolbar:reset")).into(),
-        ],
-    )
+        ]
+    })
     .into()
 }
 
@@ -306,14 +308,77 @@ fn more_button(scope: AppScope, sink: MainViewModelSink, theme: super::main_comm
         .border_brush(solid(TRANSPARENT))
         .content(tool_content(sink, theme, vicons::MORE, "More", || false))
         .with_op(move |_, button| {
+            struct OpenFlyout {
+                reactive: ReactiveScope,
+                _closed: EventSubscription,
+            }
+            let active = Rc::new(RefCell::new(None::<OpenFlyout>));
             let target = button.clone();
-            button.clone().on_click(&scope.clone(), move |_| {
+            let click_scope = scope.clone();
+            let active_click = UiOnly::new(active.clone());
+            let sub = button.subscribe_click(move |_| {
                 let Slot::More(more) = slot.get_untracked() else { return };
-                if let Err(error) = more_menu(sink, theme, &more, extra).build(&scope).and_then(|flyout| flyout.show_at_with_control(&target)) {
-                    eprintln!("could not show More tools: {error}");
+                if let Some(previous) = active_click.get().borrow_mut().take() {
+                    previous.reactive.dispose();
+                }
+                let reactive = ReactiveScope::new();
+                let built = reactive.run(|| more_menu(sink, theme, &more, extra).build(&click_scope));
+                match built {
+                    Ok(flyout) => {
+                        let cleanup_scope = click_scope.clone();
+                        let cleanup_active = active_click.clone();
+                        let closed = flyout.subscribe_closed(move |_| {
+                            let active = cleanup_active.clone();
+                            let _ = cleanup_scope.post(move || {
+                                if let Some(open) = active.get().borrow_mut().take() {
+                                    open.reactive.dispose();
+                                }
+                            });
+                        });
+                        match closed {
+                            Ok(closed) => {
+                                *active_click.get().borrow_mut() = Some(OpenFlyout { reactive, _closed: closed });
+                                if let Err(error) = flyout.show_at_with_control(&target) {
+                                    eprintln!("could not show More tools: {error}");
+                                    if let Some(open) = active_click.get().borrow_mut().take() {
+                                        open.reactive.dispose();
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                reactive.dispose();
+                                eprintln!("could not track More tools menu: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        reactive.dispose();
+                        eprintln!("could not show More tools: {error}");
+                    }
                 }
             })?;
-            Ok(())
+            struct ActiveCleanup {
+                scope: AppScope,
+                active: Rc<RefCell<Option<OpenFlyout>>>,
+            }
+            impl Drop for ActiveCleanup {
+                fn drop(&mut self) {
+                    if let Some(open) = self.active.borrow_mut().take() {
+                        let pending = UiOnly::new(std::cell::Cell::new(Some(open)));
+                        let _ = self.scope.post(move || {
+                            if let Some(open) = pending.get().take() {
+                                open.reactive.dispose();
+                            }
+                        });
+                    }
+                }
+            }
+            let cleanup = ActiveCleanup { scope: scope.clone(), active };
+            Effect::new(move || {
+                let _keep = &cleanup;
+                Ok(())
+            })?;
+            retain_in_scope(vec![sub])
         })
         .into()
 }

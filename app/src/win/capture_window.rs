@@ -28,6 +28,7 @@ struct State {
     capture_key: String,
     timelapse: bool,
     window: Option<rustolonia::Window>,
+    scope: Option<AppScope>,
     serial: u64,
     /// The options panel to open again when the window is next shown
     /// (after Select region on screen…).
@@ -35,8 +36,6 @@ struct State {
     reopen_panel: Option<&'static str>,
     #[cfg(windows)]
     startup_initial: Option<bool>,
-    #[cfg(target_os = "macos")]
-    scope: Option<AppScope>,
     #[cfg(target_os = "macos")]
     pending: Option<PendingEdit>,
     #[cfg(target_os = "macos")]
@@ -82,13 +81,12 @@ thread_local! {
         capture_key: jiffshot_workflow::keys::CAPTURE.2.into(),
         timelapse: false,
         window: None,
+        scope: None,
         serial: 0,
         #[cfg(windows)]
         reopen_panel: None,
         #[cfg(windows)]
         startup_initial: None,
-        #[cfg(target_os = "macos")]
-        scope: None,
         #[cfg(target_os = "macos")]
         pending: None,
         #[cfg(target_os = "macos")]
@@ -102,40 +100,64 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// Stores the application scope so the Capture window can be mounted lazily
+/// on first open.
+pub fn init(scope: &AppScope) {
+    with(|s| s.scope = Some(scope.clone()));
+}
+
 /// Remembers the window mounted for this model (hidden until shown).
 pub fn set_window(window: rustolonia::Window, scope: &AppScope) {
     with(|s| {
         s.window = Some(window);
-        #[cfg(target_os = "macos")]
-        {
-            s.scope = Some(scope.clone());
-        }
+        s.scope = Some(scope.clone());
     });
-    #[cfg(windows)]
-    let _ = scope;
+}
+
+fn ensure_mounted(scope: &AppScope) -> Option<rustolonia::Window> {
+    if let Some(window) = with(|s| s.window.clone()) {
+        return Some(window);
+    }
+    match crate::ui::mount_capture_window(scope, CaptureModel) {
+        Ok(window) => {
+            set_window(window.clone(), scope);
+            Some(window)
+        }
+        Err(error) => {
+            eprintln!("Could not build the Capture window: {error:?}");
+            None
+        }
+    }
 }
 
 pub(crate) fn window() -> Option<rustolonia::Window> {
-    with(|s| s.window.clone())
+    if let Some(window) = with(|s| s.window.clone()) {
+        return Some(window);
+    }
+    if std::env::var_os("JIFFSHOT_UITEST").is_some()
+        && std::env::var_os("JIFFSHOT_UITEST_IDLE").is_none()
+    {
+        let scope = with(|s| s.scope.clone())?;
+        return ensure_mounted(&scope);
+    }
+    None
 }
 
 /// Shows the window with the capture side's current settings, in front.
 pub fn show(scope: &AppScope) {
     with(|s| {
+        s.scope = Some(scope.clone());
         #[cfg(target_os = "macos")]
-        {
-            s.scope = Some(scope.clone());
-            if s.pending.is_none() {
-                s.settings = jiffshot_workflow::settings_snapshot();
-            }
+        if s.pending.is_none() {
+            s.settings = jiffshot_workflow::settings_snapshot();
         }
         #[cfg(windows)]
         {
             s.settings = jiffshot_workflow::settings_snapshot();
         }
     });
+    let Some(window) = ensure_mounted(scope) else { return };
     publish_view();
-    let Some(window) = window() else { return };
     let _ = window.show();
     if let Ok(hwnd) = scope.platform_handle(&window) {
         crate::winutil::bring_forward(hwnd);
@@ -154,6 +176,18 @@ fn hide() {
     }
 }
 
+fn publish_view_if_visible() {
+    let should_publish = with(|s| match &s.window {
+        Some(window) => {
+            window.is_visible().unwrap_or(false) || std::env::var_os("JIFFSHOT_UITEST").is_some()
+        }
+        None => false,
+    });
+    if should_publish {
+        publish_view();
+    }
+}
+
 /// The capture side changed something: show it.
 #[cfg(windows)]
 pub fn refresh(state: &TrayState) {
@@ -166,12 +200,12 @@ pub fn refresh(state: &TrayState) {
     // The tab is this window's; the capture side may not have it yet.
     settings.capture_window.tab = tab;
     with(|s| s.settings = settings);
-    publish_view();
+    publish_view_if_visible();
 }
 
 /// Updates the main Capture button when a recording starts or finishes.
 pub fn recording_changed() {
-    publish_view();
+    publish_view_if_visible();
 }
 
 /// Shows a consistent pair of settings and tray metadata from the capture side.
@@ -186,7 +220,7 @@ pub fn refresh(state: &TrayState, settings: jiffshot_workflow::settings::Setting
         return;
     }
     with(|s| s.settings = settings);
-    publish_view();
+    publish_view_if_visible();
 }
 
 fn publish_view() {

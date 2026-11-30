@@ -89,12 +89,23 @@ window (`IDLE_CLOSE_AFTER`) idle overlay windows are closed so their
 full-screen GPU swapchains are released while Jiffshot sits in the tray.
 
 Closing the editor to the tray (or starting in `--background` mode) likewise
-frees its rendered copies of the document (the editor's display raster and the
-canvas's document and overlay bitmaps, `CanvasView::release`, also released on
-Windows minimize) and clears the library's UI tile controls until
-`App::show_editor` restores them (`CanvasView::restore` and `refresh_library`).
-Library tile context menus are built lazily while open, and text fallback fonts
-are loaded per missing glyph rather than eagerly pinning all CJK/emoji fonts.
+frees idle memory across both Rust and Avalonia:
+- On hidden/`--background` startup, neither the Editor window nor the Capture
+  window is built until first opened, and the initial `Editor` (like headless
+  CLI document sessions) starts with a 1×1 released display stand-in.
+- Closing the editor to the tray frees its rendered copies of the document
+  (`CanvasView::release`, also released on Windows minimize), clears library
+  tiles and shrinks their metadata buffers, resets recycled `vm_support`
+  element signals, clears Quick Styles, evicts decoded custom stamps and
+  cached primary/fallback font buffers (`jiffshot_doc::text::clear_caches`),
+  and pauses/releases idle video preview decoders (`video::release_for_idle`)
+  until `App::show_editor` restores them.
+- Context menus on library tiles, toolbar buttons and Quick Styles are built
+  lazily while open; Preferences and modal dialogs run inside scoped
+  `ReactiveScope`s and release their `Window` subscriptions on close; and
+  Grab Text, idle Toasts, and disabled Capture Widget windows close to release
+  their GPU surfaces. On Windows, idle transitions also compact the process
+  heap and trim the working set (`winutil::trim_working_set`).
 
 Screen Draw's marks live in Rust and render to one image: its window shows
 it (left out of captures) and the recorder blends it into every frame.

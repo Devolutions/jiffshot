@@ -87,6 +87,7 @@ thread_local! {
     static MAIN: RefCell<Option<MainBinding>> = const { RefCell::new(None) };
     static CAPTURE: RefCell<Option<CaptureBinding>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<TrayBinding>> = const { RefCell::new(None) };
+    static MAIN_SCOPE: RefCell<Option<AppScope>> = const { RefCell::new(None) };
     static MAIN_WINDOW: RefCell<Option<(AppScope, Window)>> = const { RefCell::new(None) };
     static CANVAS: RefCell<Option<canvas_view::CanvasView>> = const { RefCell::new(None) };
 }
@@ -97,7 +98,9 @@ fn main_window() -> Option<Window> {
 }
 
 fn scope() -> Option<AppScope> {
-    MAIN_WINDOW.with(|m| m.borrow().as_ref().map(|(s, _)| s.clone()))
+    MAIN_WINDOW
+        .with(|m| m.borrow().as_ref().map(|(s, _)| s.clone()))
+        .or_else(|| MAIN_SCOPE.with(|s| s.borrow().clone()))
 }
 
 /// The editor window's native handle (0 until first shown).
@@ -192,31 +195,78 @@ pub(crate) fn recent_file_name(uri: &str) -> String {
     }
 }
 
-/// Mounts the editor window, shown or hidden. It is the application's main
-/// window, so it must be mounted first.
-pub fn mount_main_window(
-    scope: &AppScope,
-    model: impl MainViewModel,
-    show: bool,
-) -> Result<()> {
-    if !show {
-        crate::app::with(|app| app.set_editor_hidden(true));
-    }
-    let binding = MainBinding::new(model)?;
-    MAIN.with(|m| *m.borrow_mut() = Some(binding.clone()));
-    let window = main_window::build(scope, &binding)?;
+fn mount_editor_window(scope: &AppScope, binding: &MainBinding, show: bool) -> Result<Window> {
+    let window = main_window::build(scope, binding)?;
     #[cfg(windows)]
     if std::env::var_os("JIFFSHOT_UITEST").is_some() {
         window.set_show_activated(false)?;
     }
     MAIN_WINDOW.with(|m| *m.borrow_mut() = Some((scope.clone(), window.clone())));
     if show {
-        scope.mount(window)?;
+        scope.mount(window.clone())?;
     } else {
-        scope.mount_hidden(window)?;
+        scope.mount_hidden(window.clone())?;
         if let Some(canvas) = canvas() {
             canvas.release();
         }
+    }
+    #[cfg(windows)]
+    {
+        crate::winutil::set_main_hwnd(scope.platform_handle(&window).unwrap_or(0));
+        crate::drag_out::install(crate::winutil::main_hwnd());
+    }
+    crate::app::App::install_window_file_drop(scope, &window);
+    Ok(window)
+}
+
+/// Builds and mounts the editor window lazily on first open when Jiffshot
+/// started hidden in the tray.
+pub(crate) fn ensure_main_window() -> Option<Window> {
+    if let Some(window) = main_window() {
+        return Some(window);
+    }
+    let scope = MAIN_SCOPE.with(|s| s.borrow().clone())?;
+    let binding = MAIN.with(|m| m.borrow().clone())?;
+    match mount_editor_window(&scope, &binding, false) {
+        Ok(window) => Some(window),
+        Err(error) => {
+            eprintln!("could not build the editor window: {error:?}");
+            None
+        }
+    }
+}
+
+/// Mounts the editor window, shown or hidden. It is the application's main
+/// window, so it must be mounted first. When `show` is false in normal tray
+/// operation, building the Avalonia editor window is deferred until first open.
+pub fn mount_main_window(
+    scope: &AppScope,
+    model: impl MainViewModel,
+    show: bool,
+) -> Result<()> {
+    MAIN_SCOPE.with(|s| *s.borrow_mut() = Some(scope.clone()));
+    if !show {
+        crate::app::with(|app| app.set_editor_hidden(true));
+    }
+    let binding = MainBinding::new(model)?;
+    MAIN.with(|m| *m.borrow_mut() = Some(binding.clone()));
+    // Keep the application theme synced even while the editor window is deferred.
+    let theme_scope = scope.clone();
+    let theme_signal = binding.sink.theme;
+    rustolonia::Effect::new(move || {
+        let variant = match theme_signal.get().as_str() {
+            "Light" => rustolonia::ThemeVariant::Light,
+            "System" => rustolonia::ThemeVariant::Default,
+            _ => rustolonia::ThemeVariant::Dark,
+        };
+        theme_scope.set_requested_theme_variant(variant)
+    })?;
+    let lazy_idle_test = std::env::var_os("JIFFSHOT_UITEST_IDLE").is_some();
+    let eager_editor = show
+        || (std::env::var_os("JIFFSHOT_UITEST").is_some() && !lazy_idle_test)
+        || cfg!(target_os = "linux");
+    if eager_editor {
+        mount_editor_window(scope, &binding, show)?;
     }
     // The windows the main view model asks for.
     #[cfg(any(windows, target_os = "macos"))]
@@ -232,6 +282,14 @@ pub fn mount_main_window(
     #[cfg(target_os = "linux")]
     prefs_window::install(scope)?;
     capture_visibility::install(scope)?;
+    #[cfg(windows)]
+    if !show {
+        capture_view::parts::after(scope, std::time::Duration::from_millis(500), || {
+            if crate::app::with(|app| app.is_editor_hidden()).unwrap_or(false) {
+                crate::winutil::trim_working_set();
+            }
+        });
+    }
     // JIFFSHOT_UITEST=DIR: the editor drives itself (see `selftest`).
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(dir) = std::env::var_os("JIFFSHOT_UITEST").filter(|d| !d.is_empty()) {

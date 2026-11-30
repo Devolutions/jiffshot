@@ -688,8 +688,12 @@ fn close_idle_windows(generation: u64) {
         }
         std::mem::take(&mut host.windows)
     });
+    let closed = !windows.is_empty();
     for window in windows {
         window.close();
+    }
+    if closed {
+        crate::winutil::trim_working_set();
     }
 }
 
@@ -911,6 +915,7 @@ impl ScreenDraw {
 
     fn close(&self) {
         self.alive.store(false, Ordering::Release);
+        let _ = self.surface.set_layer(0, 0, 0, PixelFormat::Bgra8);
         let _ = self.surface.detach();
         let _ = self.window.close();
     }

@@ -521,13 +521,40 @@ const FALLBACK_COUNT: usize = MAC_FALLBACK_FAMILIES.len();
 #[cfg(not(target_os = "macos"))]
 const FALLBACK_COUNT: usize = FALLBACK_FILES.len();
 
+type FallbackCache = Mutex<[Option<Option<FontArc>>; FALLBACK_COUNT]>;
+
+fn fallbacks() -> &'static FallbackCache {
+    static FALLBACKS: OnceLock<FallbackCache> = OnceLock::new();
+    FALLBACKS.get_or_init(|| Mutex::new([const { None }; FALLBACK_COUNT]))
+}
+
+/// Drops cached primary and fallback font file buffers so idle processes
+/// release font memory; subsequent text layout reloads only needed faces.
+pub fn clear_caches() {
+    let mut primary = cache().lock().unwrap_or_else(|e| e.into_inner());
+    primary.clear();
+    primary.shrink_to_fit();
+    drop(primary);
+    let mut fb = fallbacks().lock().unwrap_or_else(|e| e.into_inner());
+    for slot in fb.iter_mut() {
+        *slot = None;
+    }
+}
+
 /// Loads fallback font `index` on first demand so pure-Latin text never pins
 /// tens of megabytes of unused CJK and emoji fonts in memory.
 fn fallback_at(index: usize) -> Option<FontArc> {
-    static FALLBACKS: [OnceLock<Option<FontArc>>; FALLBACK_COUNT] =
-        [const { OnceLock::new() }; FALLBACK_COUNT];
-    let slot = FALLBACKS.get(index)?;
-    slot.get_or_init(|| {
+    if index >= FALLBACK_COUNT {
+        return None;
+    }
+    if let Some(cached) = fallbacks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())[index]
+        .as_ref()
+    {
+        return cached.clone();
+    }
+    let loaded = {
         #[cfg(target_os = "macos")]
         {
             mac_fonts::load(MAC_FALLBACK_FAMILIES[index], false, false).map(|(font, _)| font)
@@ -536,8 +563,9 @@ fn fallback_at(index: usize) -> Option<FontArc> {
         {
             load_file(FALLBACK_FILES[index])
         }
-    })
-    .clone()
+    };
+    let mut slots = fallbacks().lock().unwrap_or_else(|e| e.into_inner());
+    slots[index].get_or_insert(loaded).clone()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -971,6 +999,20 @@ mod tests {
             assert!(mixed.ascent >= scaled.ascent());
             assert!(mixed.line_height >= mixed.ascent - scaled.descent());
         }
+    }
+
+    #[test]
+    fn clear_caches_releases_and_reloads_fonts_consistently() {
+        if font(DEFAULT_FAMILY, false, false).is_none() {
+            return;
+        }
+        let before = layout("Hello A中", &style(20.0), None);
+        clear_caches();
+        assert!(cache().lock().unwrap().is_empty());
+        assert!(fallbacks().lock().unwrap().iter().all(Option::is_none));
+        let after = layout("Hello A中", &style(20.0), None);
+        assert!((before.width() - after.width()).abs() < 0.01);
+        assert!((before.line_height() - after.line_height()).abs() < 0.01);
     }
 
     #[test]

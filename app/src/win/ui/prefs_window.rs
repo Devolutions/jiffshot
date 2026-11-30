@@ -10,7 +10,7 @@
 use super::capture_view::parts::{self, post, Input, Subscriptions};
 use super::theme_kit::{bind_window_theme, solid, with_role, ButtonRole, Surface};
 use rustolonia::{
-    AnyEl, AppScope, Border, Button, Control, Dock, DockPanel, Effect, FontWeight, HorizontalAlignment, NodeRef, Orientation, Result, ScrollBarVisibility,
+    AnyEl, AppScope, Border, Button, Control, Dock, DockPanel, Effect, FontWeight, HorizontalAlignment, NodeRef, Orientation, ReactiveScope, Result, ScrollBarVisibility,
     ScrollViewer, Signal, StackPanel, TabControl, TabItem, TextBlock, Window, WindowStartupLocation,
 };
 use serde::Deserialize;
@@ -44,13 +44,27 @@ struct Tab {
 
 /// The dialog showing, if any. UI thread only.
 struct Open {
+    id: u64,
     window: Window,
-    /// Its rows' and buttons' subscriptions, ended when it is replaced.
+    /// Its rows' and buttons' subscriptions, ended when it closes or is replaced.
     subs: Subscriptions,
+    /// Reactive scope owning the dialog's signals and effects, disposed on close.
+    reactive: ReactiveScope,
+}
+
+impl Open {
+    fn dispose(self, close_window: bool) {
+        self.subs.clear();
+        if close_window {
+            let _ = self.window.close();
+        }
+        self.reactive.dispose();
+    }
 }
 
 struct State {
     scope: AppScope,
+    next_id: u64,
     open: Option<Open>,
 }
 
@@ -210,7 +224,7 @@ fn build_card(scope: &AppScope, dark: Signal<bool>, heading: &str, controls: Vec
 /// thread, after the main window is mounted.
 pub fn install(scope: &AppScope) -> Result<()> {
     let prefs = super::main().sink.prefs;
-    STATE.with(|s| *s.borrow_mut() = Some(State { scope: scope.clone(), open: None }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { scope: scope.clone(), next_id: 0, open: None }));
     let scope = scope.clone();
     Effect::new(move || {
         if let Some(json) = parts::payload(&prefs.get()).map(str::to_owned) {
@@ -224,16 +238,51 @@ pub fn install(scope: &AppScope) -> Result<()> {
 /// Opens the dialog from its JSON, replacing the one showing.
 fn show(json: &str) -> Result<()> {
     let Ok(dialog) = serde_json::from_str::<Dialog>(json) else { return Ok(()) };
-    let Some((scope, previous)) = with(|s| (s.scope.clone(), s.open.take())) else { return Ok(()) };
+    let Some((scope, id, previous)) = with(|s| {
+        s.next_id = s.next_id.wrapping_add(1);
+        (s.scope.clone(), s.next_id, s.open.take())
+    }) else {
+        return Ok(());
+    };
     if let Some(previous) = previous {
-        let _ = previous.window.close();
-        previous.subs.clear();
+        previous.dispose(true);
         parts::pause_hotkeys(false);
     }
 
+    let reactive = ReactiveScope::new();
     let subs = Subscriptions::default();
+    let built = reactive.run(|| build_dialog(&scope, &dialog, id, &subs));
+    let window = match built {
+        Ok(window) => window,
+        Err(error) => {
+            subs.clear();
+            reactive.dispose();
+            return Err(error);
+        }
+    };
+
+    // Over the editor when it is showing.
+    let shown = match scope.main_window().filter(|main| main.is_visible().unwrap_or(false)) {
+        Some(owner) => window.show_with_window(&owner),
+        None => window.show(),
+    };
+    if let Err(error) = shown {
+        subs.clear();
+        let _ = window.close();
+        reactive.dispose();
+        return Err(error);
+    }
+    if let Some(hwnd) = parts::hwnd(&scope, &window) {
+        #[allow(clippy::unnecessary_cast)]
+        crate::winutil::bring_forward(hwnd as isize);
+    }
+    with(|s| s.open = Some(Open { id, window, subs, reactive }));
+    Ok(())
+}
+
+fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions) -> Result<Window> {
     let window_ref = NodeRef::new();
-    let dark = scope.signal(parts::dark_theme(&scope));
+    let dark = Signal::new(parts::dark_theme(scope));
     let mut tabs: Vec<(String, Vec<Input>)> = Vec::new();
     let mut items = Vec::new();
     for tab in &dialog.tabs {
@@ -241,7 +290,7 @@ fn show(json: &str) -> Result<()> {
         let mut rendered: Vec<Option<Control>> = Vec::with_capacity(tab.rows.len());
         for row in &tab.rows {
             let subtitle = row_subtitle(&tab.id, row);
-            let ctrl = parts::prefs_row(&scope, dark, row, subtitle, window_ref, &mut inputs, &subs)?;
+            let ctrl = parts::prefs_row(scope, dark, row, subtitle, window_ref, &mut inputs, subs)?;
             rendered.push(Some(ctrl));
         }
         let page = StackPanel::new()?;
@@ -255,7 +304,7 @@ fn show(json: &str) -> Result<()> {
                 .filter_map(|i| rendered.get_mut(i).and_then(Option::take))
                 .collect();
             if !group_controls.is_empty() {
-                page_children.add(build_card(&scope, dark, group.heading, group_controls)?)?;
+                page_children.add(build_card(scope, dark, group.heading, group_controls)?)?;
             }
         }
         tabs.push((tab.id.clone(), inputs));
@@ -274,7 +323,7 @@ fn show(json: &str) -> Result<()> {
     #[cfg(any(windows, target_os = "macos"))]
     let startup_initial = dialog.startup_initial;
     #[cfg(target_os = "macos")]
-    let share_initial = dialog.share_initial;
+    let share_initial = dialog.share_initial.clone();
 
     let ok = parts::on_click(
         with_role(
@@ -285,7 +334,7 @@ fn show(json: &str) -> Result<()> {
             dark,
             ButtonRole::Primary,
         ),
-        &subs,
+        subs,
         move |_| {
             // The values to send, by tab.
             #[cfg(not(target_os = "macos"))]
@@ -338,7 +387,7 @@ fn show(json: &str) -> Result<()> {
             dark,
             ButtonRole::Secondary,
         ),
-        &subs,
+        subs,
         |_| close_later(),
     );
     let footer = Border::el()
@@ -369,32 +418,37 @@ fn show(json: &str) -> Result<()> {
                 .child(TabControl::el().margin((0.0, 4.0, 0.0, 0.0)).items_iter(items).selected_index(i32::try_from(selected).unwrap_or(0))),
         )
         .node_ref(window_ref)
-        .build(&scope)?;
-    bind_window_theme(&scope, &window, dark)?;
-    // A hotkey box may still have the focus.
-    subs.keep(window.subscribe_closing(|_| parts::pause_hotkeys(false))?);
-
-    // Over the editor when it is showing.
-    match scope.main_window().filter(|main| main.is_visible().unwrap_or(false)) {
-        Some(owner) => window.show_with_window(&owner)?,
-        None => window.show()?,
-    }
-    if let Some(hwnd) = parts::hwnd(&scope, &window) {
-        #[allow(clippy::unnecessary_cast)]
-        crate::winutil::bring_forward(hwnd as isize);
-    }
-    with(|s| s.open = Some(Open { window, subs }));
-    Ok(())
+        .build(scope)?;
+    bind_window_theme(scope, &window, dark, subs)?;
+    // Release subscriptions, COM handles, and reactive scope even when closed via the title bar X button.
+    let closing_scope = scope.clone();
+    subs.keep(window.subscribe_closing(move |_| {
+        parts::pause_hotkeys(false);
+        post(&closing_scope, "Preferences cleanup", move || {
+            let removed = with(|s| {
+                if s.open.as_ref().is_some_and(|open| open.id == id) {
+                    s.open.take()
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(open) = removed {
+                open.dispose(false);
+            }
+            Ok(())
+        });
+    })?);
+    Ok(window)
 }
 
 /// Closes the dialog once the click that asked for it has returned (its
-/// subscriptions end with it).
+/// subscriptions and reactive scope end with it).
 fn close_later() {
     let Some(scope) = with(|s| s.scope.clone()) else { return };
     post(&scope, "Preferences", || {
         if let Some(open) = with(|s| s.open.take()).flatten() {
-            let _ = open.window.close();
-            open.subs.clear();
+            open.dispose(true);
         }
         parts::pause_hotkeys(false);
         Ok(())
