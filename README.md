@@ -607,6 +607,30 @@ While hidden, capture and recording results, scheduled-capture problems, and sho
 - [ ] Template drag-and-drop and richer library organization.
 - [ ] Verify native desktop consent and global shortcut activation, and test physical audio and camera devices.
 
+### Linux recording dependencies
+
+Recording requires the GStreamer elements `pipewiresrc`, `videoconvert`, `x264enc`,
+`h264parse`, and `mp4mux`. Recording with audio also needs `pulsesrc`, `audiomixer`,
+`audioconvert`, `audioresample`, `aacparse`, and either `voaacenc` or `fdkaacenc`.
+Check an element with `gst-inspect-1.0 x264enc` (substitute its name).
+
+Package names vary by distribution; install the packages providing any missing elements:
+
+- **Debian/Ubuntu:** `gstreamer1.0-pipewire`, `gstreamer1.0-plugins-base`,
+  `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`,
+  `gstreamer1.0-plugins-ugly`, and `gstreamer1.0-pulseaudio`.
+- **Fedora:** `pipewire-gstreamer`, `gstreamer1-plugins-base`,
+  `gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`, and
+  `gstreamer1-plugins-ugly`. The latter requires RPM Fusion Free; Fedora 43
+  provides `fdkaacenc` in `gstreamer1-plugins-bad-free`.
+- **Arch Linux:** `gst-plugin-pipewire`, `gst-plugins-base`, `gst-plugins-good`,
+  `gst-plugins-bad`, and `gst-plugins-ugly`. In particular, `x264enc` is in
+  `gst-plugins-ugly`.
+
+The full missing-element diagnostic is written to the running Jiffshot process's
+standard error, even if the desktop notification truncates it. For packaged Linux
+releases, see `README-linux.txt` for Fedora codec repository details.
+
 ### Browser build (WebAssembly)
 
 A feature-limited Jiffshot runs in the browser: the image editor (annotation tools, effects, undo, PNG/JPEG/WebP/PDF and `.jsd` saving) with images from files, the clipboard or the browser's screen-sharing picker. Capture overlays, recording, the library and OCR stay desktop-only. Build and serve it with:
