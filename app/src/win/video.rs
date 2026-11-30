@@ -212,9 +212,18 @@ pub(crate) fn publish(app: &mut App) {
     }
 }
 
-/// Stops playback (and its sound), keeping the video and its cuts open.
-pub(crate) fn pause(app: &mut App) {
-    if app.video.as_mut().is_some_and(Session::stop_playing) {
+/// Pauses playback and releases idle decoder and cached-frame buffers while the
+/// editor is hidden with unsaved video cuts.
+pub(crate) fn release_for_idle(app: &mut App) {
+    let changed = if let Some(v) = app.video.as_mut() {
+        let stopped = v.stop_playing();
+        v.current = None;
+        v.preview.release_reader();
+        stopped
+    } else {
+        false
+    };
+    if changed {
         publish(app);
     }
 }

@@ -337,8 +337,15 @@ where
 
 /// Styles `window` with Jiffshot's Devolutions surface background, shared
 /// button styles, and Windows DWM caption colors, updating `dark` on live
-/// theme switches.
-pub fn bind_window_theme(scope: &AppScope, window: &Window, dark: Signal<bool>) -> Result<()> {
+/// theme switches. Subscriptions are attached to `subs` so closing a dialog
+/// or Preferences window releases its COM handle instead of pinning it in
+/// `AppScope`.
+pub fn bind_window_theme(
+    scope: &AppScope,
+    window: &Window,
+    dark: Signal<bool>,
+    subs: &parts::Subscriptions,
+) -> Result<()> {
     ensure_styles(scope)?;
     let initial = parts::dark_theme(scope);
     dark.set_if_changed(initial);
@@ -348,24 +355,22 @@ pub fn bind_window_theme(scope: &AppScope, window: &Window, dark: Signal<bool>) 
     {
         let app = scope.clone();
         let target = super::UiOnly::new(window.clone());
-        window.clone().on_loaded(scope, move |_| {
+        subs.keep(window.subscribe_loaded(move |_| {
             super::native_theme::apply(&app, target.get());
-        })?;
+        })?);
     }
 
     let app = scope.clone();
     let target = super::UiOnly::new(window.clone());
-    window
-        .clone()
-        .on_actual_theme_variant_changed(scope, move |_| {
-            let is_dark = !matches!(app.actual_theme_variant(), Ok(ThemeVariant::Light));
-            dark.set_if_changed(is_dark);
-            let _ = target
-                .get()
-                .set_background(solid(Surface::for_theme(is_dark).window));
-            #[cfg(windows)]
-            super::native_theme::apply(&app, target.get());
-        })?;
+    subs.keep(window.subscribe_actual_theme_variant_changed(move |_| {
+        let is_dark = !matches!(app.actual_theme_variant(), Ok(ThemeVariant::Light));
+        dark.set_if_changed(is_dark);
+        let _ = target
+            .get()
+            .set_background(solid(Surface::for_theme(is_dark).window));
+        #[cfg(windows)]
+        super::native_theme::apply(&app, target.get());
+    })?);
 
     Ok(())
 }

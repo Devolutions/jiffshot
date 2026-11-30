@@ -557,7 +557,22 @@ fn canvas_resize_geometry(bounds: CanvasBounds) -> Result<(u32, u32, i32, i32), 
 impl Editor {
     pub fn new(doc: Document) -> Editor {
         let display = Pixmap::new(doc.width(), doc.height()).expect("non-zero document");
-        let mut e = Editor {
+        let mut e = Self::with_display(doc, display, None);
+        e.refresh_all();
+        e
+    }
+
+    /// Creates an editor whose display raster starts released as a 1×1
+    /// stand-in, for hidden startup and headless document sessions that never
+    /// render to an interactive canvas until [`Editor::restore_display`].
+    pub fn new_released(doc: Document) -> Editor {
+        let size = doc.size();
+        let display = Pixmap::new(1, 1).expect("non-zero size");
+        Self::with_display(doc, display, Some(size))
+    }
+
+    fn with_display(doc: Document, display: Pixmap, released: Option<(u32, u32)>) -> Editor {
+        Editor {
             doc,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -572,7 +587,7 @@ impl Editor {
             drag: None,
             marquee: None,
             display,
-            released: None,
+            released,
             dirty: None,
             events: 0,
             modified: false,
@@ -582,9 +597,7 @@ impl Editor {
             background_fill: BackgroundFill::Auto,
             custom_stamps: Vec::new(),
             canvas_color: Rgba::WHITE,
-        };
-        e.refresh_all();
-        e
+        }
     }
 
     pub fn document(&self) -> &Document {
@@ -5129,6 +5142,22 @@ mod tests {
         e.restore_display();
         assert_eq!((e.display().width(), e.display().height()), (120, 80));
         assert_eq!(e.take_events() & EVENT_RESIZED, 0, "restoring is not a size change");
+    }
+
+    #[test]
+    fn new_released_starts_with_stand_in_display_and_restores_cleanly() {
+        let mut e = Editor::new_released(Document::blank(200, 120, Rgba::WHITE));
+        assert!(e.display_released());
+        assert_eq!((e.display().width(), e.display().height()), (1, 1));
+        assert_eq!(e.document().size(), (200, 120));
+        let (kind, style) = square(10.0, Rgba::RED);
+        e.add_object("Square", kind, style);
+        assert!(e.take_damage().is_none());
+        e.restore_display();
+        assert!(!e.display_released());
+        assert_eq!((e.display().width(), e.display().height()), (200, 120));
+        assert!(e.take_damage().is_some());
+        assert_eq!(raster::pixel(e.display(), 20, 20), Rgba::RED);
     }
 
     #[test]

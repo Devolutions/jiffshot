@@ -159,7 +159,7 @@ fn insert(doc: Document, path: Option<PathBuf>) -> Reply {
     }
     let id = format!("doc-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let session = Session {
-        editor: Editor::new(doc),
+        editor: Editor::new_released(doc),
         path,
     };
     let result = info(&id, &session);

@@ -8,7 +8,7 @@ use super::capture_view::parts::{self, post, rgb, Subscriptions, GLYPHS, SIZE_TO
 use super::dark_blue;
 use rustolonia::{
     AnyEl, AppScope, Border, Brush, Button, Color, Command, Dock, DockPanel, Effect, HorizontalAlignment, MenuFlyout, MenuItem, NodeRef, Orientation,
-    Path, PlacementMode, Result, Separator, Signal, StackPanel, TextBlock, TextBox, TextWrapping, VerticalAlignment, Window,
+    Path, PlacementMode, ReactiveScope, Result, Separator, Signal, StackPanel, TextBlock, TextBox, TextWrapping, VerticalAlignment, Window,
     WindowDecorations, WindowStartupLocation,
 };
 use std::cell::RefCell;
@@ -16,6 +16,10 @@ use std::time::Duration;
 
 /// How long the widget stays open once the pointer has left it.
 const COLLAPSE_AFTER: Duration = Duration::from_millis(400);
+
+/// How long a disabled Capture Widget window stays hidden before closing to
+/// release its window and GPU swapchain.
+const WIDGET_IDLE_CLOSE_AFTER: Duration = Duration::from_secs(15);
 
 /// The widget's buttons: the mode sent as "widget:MODE", glyph, tooltip.
 const MODES: [(&str, &str, &str); 4] =
@@ -27,7 +31,9 @@ const STRIP: Color = rgb(dark_blue::windows_or(0x0068C3, 0x3D8BFF));
 struct Extras {
     scope: AppScope,
     widget: Option<Widget>,
+    widget_generation: u64,
     grab_text: Option<GrabText>,
+    grab_text_generation: u64,
 }
 
 /// The Capture Widget: a thin strip at the top of the primary screen that
@@ -50,13 +56,36 @@ struct Widget {
     pending: bool,
     #[cfg(target_os = "macos")]
     test_button: NodeRef<Button>,
-    _subs: Subscriptions,
+    subs: Subscriptions,
+    reactive: ReactiveScope,
+}
+
+impl Widget {
+    fn dispose(self) {
+        self.subs.clear();
+        let _ = self.window.close();
+        self.reactive.dispose();
+    }
 }
 
 /// Grab Text's result: the recognized text, editable, with Copy all.
 struct GrabText {
+    id: u64,
     window: Window,
     text: TextBox,
+    subs: Subscriptions,
+    reactive: ReactiveScope,
+}
+
+impl GrabText {
+    fn dispose(self, close_window: bool) {
+        self.subs.clear();
+        let _ = self.text.set_text("");
+        if close_window {
+            let _ = self.window.close();
+        }
+        self.reactive.dispose();
+    }
 }
 
 thread_local! {
@@ -71,7 +100,15 @@ fn with<R>(f: impl FnOnce(&mut Extras) -> R) -> Option<R> {
 /// thread, after the main window is mounted.
 pub fn install(scope: &AppScope) -> Result<()> {
     let sink = super::main().sink;
-    EXTRAS.with(|e| *e.borrow_mut() = Some(Extras { scope: scope.clone(), widget: None, grab_text: None }));
+    EXTRAS.with(|e| {
+        *e.borrow_mut() = Some(Extras {
+            scope: scope.clone(),
+            widget: None,
+            widget_generation: 0,
+            grab_text: None,
+            grab_text_generation: 0,
+        })
+    });
     let s = scope.clone();
     Effect::new(move || {
         #[cfg(windows)]
@@ -112,16 +149,28 @@ fn set_widget(on: bool) -> Result<()> {
     let Some(scope) = with(|e| e.scope.clone()) else { return Ok(()) };
     if !on {
         close_widget_menu()?;
-        if let Some(window) = with(|e| e.widget.as_mut().map(|widget| {
-            #[cfg(target_os = "macos")]
-            { widget.pending = false; }
-            widget.window.clone()
-        })).flatten() {
+        let hidden = with(|e| {
+            e.widget_generation = e.widget_generation.wrapping_add(1);
+            let generation = e.widget_generation;
+            e.widget.as_mut().map(|widget| {
+                #[cfg(target_os = "macos")]
+                {
+                    widget.pending = false;
+                }
+                (widget.window.clone(), generation)
+            })
+        })
+        .flatten();
+        if let Some((window, generation)) = hidden {
             collapse();
             window.hide()?;
+            parts::after(&scope, WIDGET_IDLE_CLOSE_AFTER, move || {
+                close_idle_widget(generation);
+            });
         }
         return Ok(());
     }
+    with(|e| e.widget_generation = e.widget_generation.wrapping_add(1));
     if with(|e| e.widget.is_none()) == Some(true) {
         let widget = match build_widget(&scope) {
             Ok(widget) => widget,
@@ -329,114 +378,142 @@ pub(super) fn widget_tooltip_for_selftest(open: bool) -> std::result::Result<(),
     Ok(())
 }
 
-fn build_widget(scope: &AppScope) -> Result<Widget> {
-    let expanded = scope.signal(false);
-    let dark = scope.signal(parts::dark_theme(scope));
-    let subs = Subscriptions::default();
-    let more_button = NodeRef::<Button>::new();
-    let menu = {
-        let control = MenuFlyout::new()?;
-        control.set_placement(PlacementMode::BottomEdgeAlignedRight)?;
-        control
-    };
-    let items = menu.items()?;
-    for (label, command) in [
-        ("Hide Capture Widget", "hide"),
-        ("Open Capture Window", "capture-window"),
-        ("Open Editor", "editor"),
-        ("Preferences...", "preferences"),
-    ] {
-        let item = MenuItem::el().header(label).command(Command::new(move |_| {
-            widget_command(command);
-            Ok(())
-        })).build(scope)?;
-        items.add(item)?;
-        if command == "hide" {
-            items.add(Separator::new()?)?;
+fn close_idle_widget(generation: u64) {
+    let stale = with(|e| {
+        if e.widget_generation == generation
+            && e.widget
+                .as_ref()
+                .is_some_and(|w| !w.window.is_visible().unwrap_or(false))
+        {
+            e.widget.take()
+        } else {
+            None
         }
+    })
+    .flatten();
+    if let Some(widget) = stale {
+        widget.dispose();
     }
-    subs.keep(menu.subscribe_closed(|_| {
-        let inside = with(|extras| extras.widget.as_mut().map(|widget| {
-            widget.menu_open = false;
-            widget.inside
-        })).flatten();
-        if let Some(inside) = inside {
-            hovered(inside);
+}
+
+fn build_widget(scope: &AppScope) -> Result<Widget> {
+    let reactive = ReactiveScope::new();
+    let subs = Subscriptions::default();
+    let built = reactive.run(|| {
+        let expanded = Signal::new(false);
+        let dark = Signal::new(parts::dark_theme(scope));
+        let more_button = NodeRef::<Button>::new();
+        let menu = {
+            let control = MenuFlyout::new()?;
+            control.set_placement(PlacementMode::BottomEdgeAlignedRight)?;
+            control
+        };
+        let items = menu.items()?;
+        for (label, command) in [
+            ("Hide Capture Widget", "hide"),
+            ("Open Capture Window", "capture-window"),
+            ("Open Editor", "editor"),
+            ("Preferences...", "preferences"),
+        ] {
+            let item = MenuItem::el()
+                .header(label)
+                .command(Command::new(move |_| {
+                    widget_command(command);
+                    Ok(())
+                }))
+                .build(scope)?;
+            items.add(item)?;
+            if command == "hide" {
+                items.add(Separator::new()?)?;
+            }
         }
-    })?);
-    #[cfg(target_os = "macos")]
-    let test_button = NodeRef::<Button>::new();
-    let buttons = StackPanel::el()
-        .orientation(Orientation::Horizontal)
-        .spacing(2.0)
-        .margin((6.0, 4.0))
-        .visible(expanded)
-        .children_iter(MODES.iter().map(|&(mode, glyph, tip)| {
-            let icon = if mode == "text" {
-                // Draw OCR's selection corners and T without relying on an icon-font glyph.
-                AnyEl::from(
-                    Path::el()
-                        .width(16.0)
-                        .height(16.0)
-                        .data("M 4,0 L 0,0 L 0,4 M 12,0 L 16,0 L 16,4 M 0,12 L 0,16 L 4,16 M 12,16 L 16,16 L 16,12 M 4,5 L 12,5 M 8,5 L 8,12 M 6,12 L 10,12")
-                        .stroke(move || Some(Brush::solid(if dark.get() { rgb(dark_blue::TEXT) } else { rgb(0x202020) })))
-                        .stroke_thickness(1.5)
-                        .vertical_alignment(VerticalAlignment::Center),
-                )
-            } else {
-                AnyEl::from(TextBlock::el().text(super::icons::glyph(glyph)).font_family(GLYPHS).font_size(16.0))
-            };
-            let button = Button::el()
-                .background(parts::TRANSPARENT)
-                .padding((10.0, 6.0))
-                .tool_tip_tip(tip)
-                .content(icon);
-            #[cfg(target_os = "macos")]
-            let button = if mode == "image" { button.node_ref(test_button) } else { button };
-            parts::on_click(button, &subs, move |_| {
-                collapse();
-                super::main().model.run(|m| m.run(format!("widget:{mode}")));
+        subs.keep(menu.subscribe_closed(|_| {
+            let inside = with(|extras| {
+                extras.widget.as_mut().map(|widget| {
+                    widget.menu_open = false;
+                    widget.inside
+                })
             })
-        }))
-        .child(Border::el().width(1.0).margin((4.0, 4.0)).background(move || if dark.get() {
-            rgb(dark_blue::windows_or(dark_blue::STRONG_BORDER, 0x555555))
-        } else { rgb(0xDDDDDD) }))
-        .child(parts::on_click(
-            Button::el()
-                .node_ref(more_button)
-                .background(parts::TRANSPARENT)
-                .padding((10.0, 6.0))
-                .tool_tip_tip("More options, including Hide Capture Widget")
-                .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(6.0)
-                    .child(TextBlock::el().text("More"))
-                    .child(Path::el().width(8.0).height(4.0).data("M 0,0 L 4,4 L 8,0")
-                        .stroke(move || Some(Brush::solid(if dark.get() { rgb(dark_blue::TEXT) } else { rgb(0x202020) })))
-                        .stroke_thickness(1.0).vertical_alignment(VerticalAlignment::Center))),
-            &subs,
-            |button| {
-                if let Err(error) = toggle_widget_menu(button) {
-                    eprintln!("Capture Widget menu: {error:?}");
-                }
-            },
-        ));
-    let strip = Border::el()
-        .width(90.0)
-        .height(6.0)
-        .background(move || if dark.get() && cfg!(windows) { rgb(dark_blue::ACCENT_TEXT) } else { STRIP })
-        .corner_radius((0.0, 0.0, 3.0, 3.0));
-    let resize_scope = scope.clone();
-    let window = Window::el()
-        .title("Jiffshot Capture Widget")
-        .window_decorations(WindowDecorations::None)
-        .show_activated(false)
-        .show_in_taskbar(false)
-        .can_resize(false)
-        .size_to_content(SIZE_TO_CONTENT)
-        .background(move || if dark.get() { rgb(dark_blue::windows_or(dark_blue::CARD, 0x2B2D31)) } else { rgb(0xFFFFFF) })
-        .on_pointer_entered(|_| hovered(true))
-        .on_pointer_exited(|_| hovered(false))
+            .flatten();
+            if let Some(inside) = inside {
+                hovered(inside);
+            }
+        })?);
+        #[cfg(target_os = "macos")]
+        let test_button = NodeRef::<Button>::new();
+        let buttons = StackPanel::el()
+            .orientation(Orientation::Horizontal)
+            .spacing(2.0)
+            .margin((6.0, 4.0))
+            .visible(expanded)
+            .children_iter(MODES.iter().map(|&(mode, glyph, tip)| {
+                let icon = if mode == "text" {
+                    // Draw OCR's selection corners and T without relying on an icon-font glyph.
+                    AnyEl::from(
+                        Path::el()
+                            .width(16.0)
+                            .height(16.0)
+                            .data("M 4,0 L 0,0 L 0,4 M 12,0 L 16,0 L 16,4 M 0,12 L 0,16 L 4,16 M 12,16 L 16,16 L 16,12 M 4,5 L 12,5 M 8,5 L 8,12 M 6,12 L 10,12")
+                            .stroke(move || Some(Brush::solid(if dark.get() { rgb(dark_blue::TEXT) } else { rgb(0x202020) })))
+                            .stroke_thickness(1.5)
+                            .vertical_alignment(VerticalAlignment::Center),
+                    )
+                } else {
+                    AnyEl::from(TextBlock::el().text(super::icons::glyph(glyph)).font_family(GLYPHS).font_size(16.0))
+                };
+                let button = Button::el()
+                    .background(parts::TRANSPARENT)
+                    .padding((10.0, 6.0))
+                    .tool_tip_tip(tip)
+                    .content(icon);
+                #[cfg(target_os = "macos")]
+                let button = if mode == "image" { button.node_ref(test_button) } else { button };
+                parts::on_click(button, &subs, move |_| {
+                    collapse();
+                    super::main().model.run(|m| m.run(format!("widget:{mode}")));
+                })
+            }))
+            .child(Border::el().width(1.0).margin((4.0, 4.0)).background(move || if dark.get() {
+                rgb(dark_blue::windows_or(dark_blue::STRONG_BORDER, 0x555555))
+            } else { rgb(0xDDDDDD) }))
+            .child(parts::on_click(
+                Button::el()
+                    .node_ref(more_button)
+                    .background(parts::TRANSPARENT)
+                    .padding((10.0, 6.0))
+                    .tool_tip_tip("More options, including Hide Capture Widget")
+                    .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(6.0)
+                        .child(TextBlock::el().text("More"))
+                        .child(Path::el().width(8.0).height(4.0).data("M 0,0 L 4,4 L 8,0")
+                            .stroke(move || Some(Brush::solid(if dark.get() { rgb(dark_blue::TEXT) } else { rgb(0x202020) })))
+                            .stroke_thickness(1.0).vertical_alignment(VerticalAlignment::Center))),
+                &subs,
+                |button| {
+                    if let Err(error) = toggle_widget_menu(button) {
+                        eprintln!("Capture Widget menu: {error:?}");
+                    }
+                },
+            ));
+        let strip = Border::el()
+            .width(90.0)
+            .height(6.0)
+            .background(move || if dark.get() && cfg!(windows) { rgb(dark_blue::ACCENT_TEXT) } else { STRIP })
+            .corner_radius((0.0, 0.0, 3.0, 3.0));
+        let resize_scope = scope.clone();
+        let window = Window::el()
+            .title("Jiffshot Capture Widget")
+            .window_decorations(WindowDecorations::None)
+            .show_activated(false)
+            .show_in_taskbar(false)
+            .can_resize(false)
+            .size_to_content(SIZE_TO_CONTENT)
+            .background(move || if dark.get() { rgb(dark_blue::windows_or(dark_blue::CARD, 0x2B2D31)) } else { rgb(0xFFFFFF) })
+            .content(StackPanel::el().child(buttons).child(strip))
+            .build(scope)?;
+        subs.keep(window.subscribe_pointer_entered(|_| hovered(true))?);
+        subs.keep(window.subscribe_pointer_exited(|_| hovered(false))?);
         // Opening and closing changes its width: keep it centered.
-        .on_size_changed(move |_| {
+        subs.keep(window.subscribe_size_changed(move |_| {
             if let Some(window) = with(|e| e.widget.as_ref().and_then(|widget| {
                 #[cfg(target_os = "macos")]
                 if widget.pending { return None; }
@@ -448,34 +525,49 @@ fn build_widget(scope: &AppScope) -> Result<Widget> {
                     }
                 }
             }
-        })
-        // It follows the setting: only Jiffshot's Exit ends it.
-        .on_closing(|e| {
+        })?);
+        // It follows the setting: only Jiffshot's Exit or idle teardown ends it.
+        subs.keep(window.subscribe_closing(|e| {
             #[cfg(target_os = "macos")]
             if super::hud::native_popup_macos::stopping() {
                 return;
             }
             e.cancel = !parts::closing_for_good(e.close_reason);
+        })?);
+        #[cfg(target_os = "macos")]
+        scope.set_transparent(&window, true)?;
+        scope.set_topmost(&window, true)?;
+        let theme_scope = scope.clone();
+        subs.keep(window.subscribe_actual_theme_variant_changed(move |_| {
+            dark.set_if_changed(parts::dark_theme(&theme_scope));
+        })?);
+        Ok(Widget {
+            window,
+            expanded,
+            dark,
+            hover: 0,
+            inside: false,
+            menu_open: false,
+            menu,
+            more_button,
+            #[cfg(windows)]
+            prepared: false,
+            #[cfg(target_os = "macos")]
+            pending: false,
+            #[cfg(target_os = "macos")]
+            test_button,
+            subs: subs.clone(),
+            reactive,
         })
-        .content(StackPanel::el().child(buttons).child(strip))
-        .build(scope)?;
-    #[cfg(target_os = "macos")]
-    scope.set_transparent(&window, true)?;
-    scope.set_topmost(&window, true)?;
-    let theme_scope = scope.clone();
-    window.clone().on_actual_theme_variant_changed(scope, move |_| {
-        dark.set_if_changed(parts::dark_theme(&theme_scope));
-    })?;
-    Ok(Widget {
-        window, expanded, dark, hover: 0, inside: false, menu_open: false, menu, more_button,
-        #[cfg(windows)]
-        prepared: false,
-        #[cfg(target_os = "macos")]
-        pending: false,
-        #[cfg(target_os = "macos")]
-        test_button,
-        _subs: subs,
-    })
+    });
+    match built {
+        Ok(widget) => Ok(widget),
+        Err(error) => {
+            subs.clear();
+            reactive.dispose();
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn hide_widget_for_selftest() -> Result<()> {
@@ -570,7 +662,13 @@ pub(super) fn grab_text_for_selftest() -> Option<(Window, TextBox)> {
 fn show_grab_text(text: String) -> Result<()> {
     let Some(scope) = with(|e| e.scope.clone()) else { return Ok(()) };
     if with(|e| e.grab_text.is_none()) == Some(true) {
-        let window = build_grab_text(&scope)?;
+        let Some(id) = with(|e| {
+            e.grab_text_generation = e.grab_text_generation.wrapping_add(1);
+            e.grab_text_generation
+        }) else {
+            return Ok(());
+        };
+        let window = build_grab_text(&scope, id)?;
         with(|e| e.grab_text = Some(window));
     }
     let Some((window, text_box)) = with(|e| e.grab_text.as_ref().map(|g| (g.window.clone(), g.text.clone()))).flatten() else { return Ok(()) };
@@ -583,65 +681,111 @@ fn show_grab_text(text: String) -> Result<()> {
     Ok(())
 }
 
-fn build_grab_text(scope: &AppScope) -> Result<GrabText> {
-    let text = TextBox::el()
-        .accepts_return(true)
-        .text_wrapping(TextWrapping::Wrap)
-        .font_family("Consolas, Cascadia Mono, monospace")
-        .build(scope)?;
-    let window_ref = NodeRef::new();
-    let copy_scope = scope.clone();
-    let closing_scope = scope.clone();
-    let source = text.clone();
-    let copy = Button::el().content("Copy all").min_width(90.0).horizontal_content_alignment(HorizontalAlignment::Center).on_click(move |_| {
-        let Some(window) = window_ref.get() else { return };
-        let all = source.text().ok().flatten().unwrap_or_default();
-        let copied = copy_scope.clipboard_set_text(&window, all).and_then(|operation| {
-            copy_scope.spawn(async move {
-                let _ = operation.await;
-            })
-        });
-        if let Err(error) = copied {
-            eprintln!("Grab Text: {error:?}");
+fn close_grab_text(id: u64, close_window: bool) {
+    let removed = with(|e| {
+        if e.grab_text.as_ref().is_some_and(|g| g.id == id) {
+            e.grab_text.take()
+        } else {
+            None
         }
-    });
-    let close = Button::el().content("Close").min_width(90.0).cancel(true).horizontal_content_alignment(HorizontalAlignment::Center).on_click(move |_| {
-        if let Some(window) = window_ref.get() {
-            let _ = window.hide();
-        }
-    });
-    let window = Window::el()
-        .title("Grab Text")
-        .icon(super::icon_file())
-        .width(560.0)
-        .height(420.0)
-        .window_startup_location(WindowStartupLocation::CenterScreen)
-        .on_closing(move |e| {
-            // Kept for the next text.
-            if !parts::closing_for_good(e.close_reason) {
-                e.cancel = true;
-                post(&closing_scope, "Grab Text", move || match window_ref.get() {
-                    Some(window) => window.hide(),
-                    None => Ok(()),
+    })
+    .flatten();
+    if let Some(grab) = removed {
+        grab.dispose(close_window);
+    }
+}
+
+fn build_grab_text(scope: &AppScope, id: u64) -> Result<GrabText> {
+    let reactive = ReactiveScope::new();
+    let subs = Subscriptions::default();
+    let built = reactive.run(|| {
+        let text = TextBox::el()
+            .accepts_return(true)
+            .text_wrapping(TextWrapping::Wrap)
+            .font_family("Consolas, Cascadia Mono, monospace")
+            .build(scope)?;
+        let window_ref = NodeRef::new();
+        let copy_scope = scope.clone();
+        let close_scope = scope.clone();
+        let closing_scope = scope.clone();
+        let source = text.clone();
+        let copy = parts::on_click(
+            Button::el()
+                .content("Copy all")
+                .min_width(90.0)
+                .horizontal_content_alignment(HorizontalAlignment::Center),
+            &subs,
+            move |_| {
+                let Some(window) = window_ref.get() else { return };
+                let all = source.text().ok().flatten().unwrap_or_default();
+                let copied = copy_scope.clipboard_set_text(&window, all).and_then(|operation| {
+                    copy_scope.spawn(async move {
+                        let _ = operation.await;
+                    })
                 });
-            }
-        })
-        .content(
-            DockPanel::el()
-                .margin(14.0)
-                .child(
-                    StackPanel::el()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .horizontal_alignment(HorizontalAlignment::Right)
-                        .margin((0.0, 10.0, 0.0, 0.0))
-                        .dock_panel_dock(Dock::Bottom)
-                        .child(copy)
-                        .child(close),
-                )
-                .child(AnyEl::from_control(text.clone())),
-        )
-        .node_ref(window_ref)
-        .build(scope)?;
-    Ok(GrabText { window, text })
+                if let Err(error) = copied {
+                    eprintln!("Grab Text: {error:?}");
+                }
+            },
+        );
+        let close = parts::on_click(
+            Button::el()
+                .content("Close")
+                .min_width(90.0)
+                .cancel(true)
+                .horizontal_content_alignment(HorizontalAlignment::Center),
+            &subs,
+            move |_| {
+                post(&close_scope, "Grab Text", move || {
+                    close_grab_text(id, true);
+                    Ok(())
+                });
+            },
+        );
+        let window = Window::el()
+            .title("Grab Text")
+            .icon(super::icon_file())
+            .width(560.0)
+            .height(420.0)
+            .window_startup_location(WindowStartupLocation::CenterScreen)
+            .content(
+                DockPanel::el()
+                    .margin(14.0)
+                    .child(
+                        StackPanel::el()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .horizontal_alignment(HorizontalAlignment::Right)
+                            .margin((0.0, 10.0, 0.0, 0.0))
+                            .dock_panel_dock(Dock::Bottom)
+                            .child(copy)
+                            .child(close),
+                    )
+                    .child(AnyEl::from_control(text.clone())),
+            )
+            .node_ref(window_ref)
+            .build(scope)?;
+        subs.keep(window.subscribe_closing(move |_| {
+            post(&closing_scope, "Grab Text cleanup", move || {
+                close_grab_text(id, false);
+                Ok(())
+            });
+        })?);
+        Ok((window, text))
+    });
+    let (window, text) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            subs.clear();
+            reactive.dispose();
+            return Err(error);
+        }
+    };
+    Ok(GrabText {
+        id,
+        window,
+        text,
+        subs,
+        reactive,
+    })
 }

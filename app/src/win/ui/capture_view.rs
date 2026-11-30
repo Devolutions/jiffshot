@@ -1254,13 +1254,27 @@ fn on_key(e: &mut rustolonia::ControlKeyDownEventArgs) {
     e.handled = true;
 }
 
-/// Hides the window (it stays mounted for next time) and tells the model.
+/// Hides the window (it stays mounted for next time), releases dynamic row
+/// and popup controls while hidden, and tells the model.
 fn close_to_tray() {
     if let Err(error) = dismiss_menu() {
         eprintln!("Capture window menu: {error:?}");
     }
-    if let Some(window) = with_ui(|ui| ui.window.get()).flatten() {
-        let _ = window.hide();
+    let cleared = with_ui(|ui| {
+        ui.anchor = None;
+        (ui.window.get(), ui.fields.get(), ui.rows.clone(), ui.popup.clone())
+    });
+    if let Some((window, fields, rows, popup)) = cleared {
+        popup.clear();
+        rows.clear();
+        if let Some(fields) = fields {
+            if let Ok(list) = fields.children() {
+                let _ = list.clear();
+            }
+        }
+        if let Some(window) = window {
+            let _ = window.hide();
+        }
     }
     run("closed".into());
 }

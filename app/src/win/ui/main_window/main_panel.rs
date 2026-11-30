@@ -2,7 +2,7 @@
 //! `panel` lists for the current tool or selection, then Arrange (with a
 //! selection) or Canvas color (without).
 
-use super::main_common::{act, action, action_box, bar, chip, choice_box, color_brush, note, run, section, solid, value_label, with_context_menu, Ctx, Theme, Tone, ORANGE, TRANSPARENT};
+use super::main_common::{act, action, action_box, bar, chip, choice_box, color_brush, note, run, section, solid, value_label, with_lazy_context_menu, Ctx, Theme, Tone, ORANGE, TRANSPARENT};
 use super::super::icons::vector as vicons;
 use crate::settings::{clamp_side_bar_width, SIDE_BAR_DEFAULT_WIDTH};
 use crate::vm::{MainViewModelSink, QuickStyleViewModel};
@@ -321,16 +321,15 @@ fn quick_style(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                         .visible(move || fields.with(|f| f.is_favorite)),
                 ),
         );
-    with_context_menu(
-        button,
+    with_lazy_context_menu(button, move || {
         vec![
             MenuItem::el().header("Favorite").command(on(|m| m.toggle_favorite())).into(),
             MenuItem::el().header("Move earlier").command(on(|m| m.move_earlier())).into(),
             MenuItem::el().header("Move later").command(on(|m| m.move_later())).into(),
             Separator::el().into(),
             MenuItem::el().header("Delete").command(on(|m| m.delete())).into(),
-        ],
-    )
+        ]
+    })
     .into()
 }
 

@@ -834,6 +834,9 @@ fn script() -> Script {
     if env("JIFFSHOT_UITEST_LIBRARY_LATENCY").is_some() {
         return library_latency_script();
     }
+    if env("JIFFSHOT_UITEST_IDLE").is_some() {
+        return idle_memory_script();
+    }
     #[cfg(target_os = "macos")]
     if env("JIFFSHOT_UITEST_NATIVE_MENU").is_some() {
         return native_menu_script();
@@ -2671,6 +2674,10 @@ fn library_latency_script() -> Script {
             "hiding the editor must clear library tiles"
         );
         assert!(
+            sink().quick_styles.get_untracked().is_empty(),
+            "hiding the editor must clear quick styles"
+        );
+        assert!(
             crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(false),
             "hiding the editor must release the canvas display"
         );
@@ -2689,8 +2696,126 @@ fn library_latency_script() -> Script {
             600,
             "showing the editor must restore all library tiles"
         );
-        test.line("library idle: hiding clears all 600 tiles and showing restores them");
+        test.line("library idle: hiding clears all 600 tiles and quick styles and showing restores them");
         200
+    });
+    script.step(|test| {
+        assert!(
+            !sink().quick_styles.get_untracked().is_empty(),
+            "showing the editor must restore quick styles after sync"
+        );
+        test.line("library idle: quick styles restored after editor reopen");
+        100
+    });
+    script
+}
+
+/// Verifies lazy hidden startup (neither Editor nor Capture window built),
+/// active use across Editor/Capture/Preferences/GrabText/Toast/fonts, and
+/// complete idle release + reopen.
+fn idle_memory_script() -> Script {
+    let mut script = Script(VecDeque::new());
+    script.wait(900).step(|test| {
+        assert!(
+            super::main_window().is_none(),
+            "background startup must not eagerly build the Editor window"
+        );
+        assert!(
+            crate::capture_window::window().is_none(),
+            "background startup must not eagerly build the Capture window"
+        );
+        assert!(
+            crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(false),
+            "background startup must start with a released 1x1 display"
+        );
+        assert!(
+            sink().library.get_untracked().is_empty(),
+            "background startup must not build library tiles"
+        );
+        assert!(
+            sink().quick_styles.get_untracked().is_empty(),
+            "background startup must not build quick styles"
+        );
+        test.line("idle phase 1: background startup verified (0 windows, released editor)");
+        400
+    });
+    script.step(|test| {
+        // Lazily open Editor and Capture windows, plus Grab Text, Preferences, and CJK text layout.
+        crate::app::act(|app| app.show_editor()).expect("lazily open editor");
+        crate::app::act(|app| app.show_capture_window()).expect("lazily open capture window");
+        let _ = jiffshot_doc::text::layout(
+            "Hello A中",
+            &jiffshot_doc::text::TextStyle {
+                family: jiffshot_doc::text::DEFAULT_FAMILY,
+                size: 20.0,
+                bold: false,
+                italic: false,
+            },
+            None,
+        );
+        crate::app::act(|app| {
+            app.show_grab_text("Recognized idle test text");
+            app.toast("Capture saved", "Saved in library", false);
+        })
+        .expect("show grab text and toast");
+        test.line("idle phase 2: opened Editor, Capture, GrabText, Toast, and CJK font layout");
+        600
+    });
+    script.step(|test| {
+        assert!(
+            super::main_window().is_some(),
+            "show_editor must lazily build the Editor window"
+        );
+        assert!(
+            crate::capture_window::window().is_some(),
+            "show_capture_window must lazily build the Capture window"
+        );
+        assert!(
+            !crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(true),
+            "show_editor must restore the Editor display"
+        );
+        assert!(
+            !sink().quick_styles.get_untracked().is_empty(),
+            "show_editor must populate quick styles"
+        );
+        let (grab_window, _) =
+            super::extras::grab_text_for_selftest().expect("GrabText must be open");
+        grab_window.close().expect("close GrabText window");
+        if let Some(capture) = crate::capture_window::window() {
+            let _ = capture.hide();
+        }
+        if let Some(editor) = super::main_window() {
+            let _ = editor.hide();
+        }
+        crate::app::act(|app| app.hidden()).expect("hide editor to tray");
+        test.line("idle phase 3: closed GrabText and hid Editor + Capture to tray");
+        700
+    });
+    script.step(|test| {
+        assert!(
+            super::extras::grab_text_for_selftest().is_none(),
+            "closing GrabText must dispose its window and text buffer"
+        );
+        assert!(
+            crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(false),
+            "hiding editor must release canvas display"
+        );
+        assert!(
+            sink().quick_styles.get_untracked().is_empty(),
+            "hiding editor must clear quick styles"
+        );
+        let _ = super::toast::close_idle_for_selftest();
+        test.line("idle phase 4: verified idle releases after hiding to tray");
+        400
+    });
+    script.step(|test| {
+        crate::app::act(|app| app.show_editor()).expect("reopen editor after idle");
+        assert!(
+            !crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(true),
+            "reopening editor must restore canvas display"
+        );
+        test.line("idle phase 5: reopened editor cleanly after full idle teardown");
+        100
     });
     script
 }
@@ -5936,7 +6061,14 @@ fn windows_steps(s: &mut Script, drop: String) {
         }
     })
     .shot_new_windows("ui-17-toast.png", move |_| set(k.toast.local(), "9001\u{1f}Capture saved\u{1f}Copied to the clipboard; opened in the editor\u{1f}0".into()))
-    .shot_new_windows("ui-17b-toast-problem.png", move |_| set(k.toast.local(), "9002\u{1f}Recording failed\u{1f}The microphone is in use by another app\u{1f}1".into()));
+    .shot_new_windows("ui-17b-toast-problem.png", move |_| set(k.toast.local(), "9002\u{1f}Recording failed\u{1f}The microphone is in use by another app\u{1f}1".into()))
+    .step(|t| {
+        // Closing an idle hidden toast releases its window and is idempotent.
+        let closed = super::toast::close_idle_for_selftest();
+        assert!(!super::toast::close_idle_for_selftest(), "closing idle toast must be idempotent");
+        t.line(format!("toast idle close: closed={closed}"));
+        50
+    });
     hud_steps(s);
     overlay_steps(s);
     capture_window_steps(s);

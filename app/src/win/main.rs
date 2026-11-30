@@ -2,8 +2,6 @@
 use super::{app, capture_window, ocr, settings, tray, video, vm, vm_support};
 #[cfg(target_os = "linux")]
 use crate::{app, ocr, settings, video, vm, vm_support};
-#[cfg(windows)]
-use super::{drag_out, winutil};
 use crate::{canvas, ui};
 // Windows and macOS application entry point; the shared editor model is in
 // jiffshot-doc.
@@ -909,7 +907,12 @@ pub(crate) fn run() -> rustolonia::Result<()> {
     let show_editor = show_editor
         && !(test_capture_engine && std::env::var_os("JIFFSHOT_UITEST_SETTINGS_HANDOFF").is_some());
     jiffshot_capture::screen::enable_per_monitor_dpi();
-    let mut editor = Editor::new(Document::blank(1280, 720, Rgba::WHITE));
+    let blank = Document::blank(1280, 720, Rgba::WHITE);
+    let mut editor = if show_editor {
+        Editor::new(blank)
+    } else {
+        Editor::new_released(blank)
+    };
     editor.analyzer = Some(Box::new(ocr::Recognizer));
     *canvas::EDITOR.lock() = Some(editor);
     let app = App::load_from_env()?;
@@ -1004,15 +1007,15 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                 app.startup_notice("Jiffshot hand-off unavailable", &error.to_string(), true)
             });
         }
-        #[cfg(windows)]
-        if let Some(window) = scope.main_window() {
-            winutil::set_main_hwnd(scope.platform_handle(&window).unwrap_or(0));
-            drag_out::install(winutil::main_hwnd());
+        // Defer building the Capture window until first open (except in UI
+        // self-tests that inspect it directly).
+        capture_window::init(scope);
+        if std::env::var_os("JIFFSHOT_UITEST").is_some()
+            && std::env::var_os("JIFFSHOT_UITEST_IDLE").is_none()
+        {
+            let window = ui::mount_capture_window(scope, capture_window::CaptureModel)?;
+            capture_window::set_window(window, scope);
         }
-        // The Capture window, hidden until asked for (the UI self-test
-        // drives it too).
-        let window = ui::mount_capture_window(scope, capture_window::CaptureModel)?;
-        capture_window::set_window(window, scope);
         if run_capture {
             let recording_scope = scope.clone();
             let hooks = jiffshot_workflow::Hooks {

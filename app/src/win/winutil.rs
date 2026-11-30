@@ -302,6 +302,28 @@ pub fn recycle(files: &[PathBuf]) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
 }
 
+/// Compacts the Windows process heap and asks the memory manager to trim
+/// untouched pages from the working set while Jiffshot sits idle in the tray.
+#[cfg(windows)]
+pub fn trim_working_set() {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    // SAFETY: GetProcessHeap, HeapCompact, GetCurrentProcess, and
+    // SetProcessWorkingSetSize(-1, -1) are documented process-wide advisory
+    // memory hints that operate on the current process with no borrowed data.
+    unsafe {
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            let _ = HeapCompact(heap, 0);
+        }
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_working_set() {}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
