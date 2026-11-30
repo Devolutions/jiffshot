@@ -4,8 +4,12 @@ use super::capture::{
     self, CaptureCursor, PauseRequest, RecordingAnnotation, RecordingAudio, RecordingCommand,
     RecordingFrameRate, RecordingState, RecordingWebcam,
 };
+use super::launch::Launch;
 use jiffshot_control::{Error, ErrorCode, Request, Response};
 use serde_json::{json, Map, Value};
+use std::ffi::OsString;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,6 +22,11 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "screenshot",
         "capture a monitor or window through the desktop portal",
+    ),
+    ("open", "open a capture in the editor, or show the editor"),
+    (
+        "launch",
+        "hand off a desktop launch action to the running Jiffshot",
     ),
     ("ocr", "recognize text in an image file"),
     ("library.list", "the newest saved captures"),
@@ -67,9 +76,22 @@ const COMMANDS: &[(&str, &str)] = &[
 const RECORD_START_TIMEOUT: Duration = Duration::from_secs(60);
 const RECORD_FINISH_TIMEOUT: Duration = Duration::from_secs(300);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+const HANDOFF_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 type Reply = Result<Value, Error>;
 type Outcome = Result<Option<PathBuf>, String>;
+
+/// Result of claiming single-instance ownership on Linux.
+pub enum Instance {
+    /// This process owns the single-instance lock and control server (`None`
+    /// only if the control socket could not be created for a non-conflict
+    /// error).
+    Primary(Option<jiffshot_control::Server>),
+    /// Another running Jiffshot accepted the launch request (or `--background`
+    /// exited as a no-op).
+    HandedOff,
+}
 
 struct ActiveRecording {
     commands: async_channel::Sender<RecordingCommand>,
@@ -83,14 +105,101 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Starts the per-user control socket. Another running instance owns it, in
-/// which case this one keeps working without a control server.
-pub fn start() -> Option<jiffshot_control::Server> {
-    match jiffshot_control::serve_owned(handle) {
-        Ok(server) => Some(server),
-        Err(error) => {
+/// Claims single-instance ownership by starting the per-user control socket, or
+/// hands `launch` off to the already-running Jiffshot instance.
+pub fn claim_or_forward(launch: &Launch) -> Result<Instance, String> {
+    claim_or_forward_with(
+        launch,
+        HANDOFF_WAIT,
+        || jiffshot_control::serve_owned(handle),
+        |args, timeout| jiffshot_control::call("launch", args, timeout),
+    )
+}
+
+fn claim_or_forward_with<S>(
+    launch: &Launch,
+    wait: Duration,
+    mut serve: impl FnMut() -> io::Result<S>,
+    mut forward: impl FnMut(Value, Duration) -> Result<Value, Error>,
+) -> Result<Instance, String>
+where
+    S: Into<Option<jiffshot_control::Server>>,
+{
+    match serve() {
+        Ok(server) => return Ok(Instance::Primary(server.into())),
+        Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
             eprintln!("jiffshot: control socket unavailable: {error}");
-            None
+            return Ok(Instance::Primary(None));
+        }
+        Err(_) => {}
+    }
+    if matches!(launch, Launch::Background) {
+        return Ok(Instance::HandedOff);
+    }
+    let args = launch_args(launch)?;
+    let started = Instant::now();
+    loop {
+        let remaining = wait.saturating_sub(started.elapsed());
+        let call_timeout = if remaining.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            remaining
+        };
+        match forward(args.clone(), call_timeout) {
+            Ok(_) => return Ok(Instance::HandedOff),
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                // The previous primary may have exited between the lock check
+                // and connect; try claiming ownership before waiting again.
+                match serve() {
+                    Ok(server) => return Ok(Instance::Primary(server.into())),
+                    Err(serve_error) if serve_error.kind() != io::ErrorKind::AddrInUse => {
+                        eprintln!("jiffshot: control socket unavailable: {serve_error}");
+                        return Ok(Instance::Primary(None));
+                    }
+                    Err(_) => {}
+                }
+                let remaining = wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(format!(
+                        "could not reach the running Jiffshot instance ({}); it may still be starting or not responding",
+                        error.message
+                    ));
+                }
+                std::thread::sleep(remaining.min(HANDOFF_RETRY_INTERVAL));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not hand off the launch request to the running Jiffshot: {error}"
+                ));
+            }
+        }
+    }
+}
+
+fn launch_args(launch: &Launch) -> Result<Value, String> {
+    match launch {
+        Launch::Editor(None) => Ok(json!({ "action": "editor" })),
+        Launch::Editor(Some(path)) => {
+            let absolute = std::path::absolute(path)
+                .map_err(|error| format!("could not resolve {}: {error}", path.display()))?;
+            match absolute.to_str() {
+                Some(utf8) => Ok(json!({ "action": "editor", "path": utf8 })),
+                None => Ok(json!({
+                    "action": "editor",
+                    "path_bytes": absolute.as_os_str().as_bytes(),
+                })),
+            }
+        }
+        Launch::Capture => Ok(json!({ "action": "capture" })),
+        Launch::InteractiveCapture => Ok(json!({ "action": "capture-interactive" })),
+        Launch::GrabText => Ok(json!({ "action": "grab-text" })),
+        Launch::Scrolling => Ok(json!({ "action": "scrolling" })),
+        Launch::HorizontalScrolling => Ok(json!({ "action": "scrolling-horizontal" })),
+        Launch::Panoramic => Ok(json!({ "action": "panoramic" })),
+        Launch::Interval => Ok(json!({ "action": "interval" })),
+        Launch::Record => Ok(json!({ "action": "record" })),
+        Launch::Background | Launch::Help | Launch::Version => {
+            Err("this launch action cannot be forwarded".to_owned())
         }
     }
 }
@@ -213,6 +322,7 @@ fn dispatch(command: &str, args: &Value) -> Reply {
         }
         "screenshot" => screenshot(&Args::new(args, &["out", "cursor", "no_cursor"])?),
         "open" => open(&Args::new(args, &["path"])?),
+        "launch" => launch(&Args::new(args, &["action", "path", "path_bytes"])?),
         "ocr" => ocr(&Args::new(args, &["path"])?),
         "library.list" => library_list(&Args::new(args, &["limit"])?),
         "library.search" => library_search(&Args::new(args, &["query", "filter", "limit"])?),
@@ -298,36 +408,108 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-type OpenHandler = Box<dyn Fn(PathBuf) + Send>;
+type LaunchHandler = Arc<dyn Fn(Launch) -> Result<(), Error> + Send + Sync>;
 
-static OPEN_HANDLER: Mutex<Option<OpenHandler>> = Mutex::new(None);
+static LAUNCH_HANDLER: Mutex<Option<LaunchHandler>> = Mutex::new(None);
 
-/// Registers how the UI opens a file requested through the control socket.
-pub fn set_open_handler(handler: impl Fn(PathBuf) + Send + 'static) {
-    *lock(&OPEN_HANDLER) = Some(Box::new(handler));
+/// Clears the registered UI launch handler when dropped.
+pub struct LaunchHandlerCleanup;
+
+impl Drop for LaunchHandlerCleanup {
+    fn drop(&mut self) {
+        *lock(&LAUNCH_HANDLER) = None;
+    }
+}
+
+/// Registers how the UI handles launch and open requests from the control socket.
+pub fn set_launch_handler(handler: impl Fn(Launch) -> Result<(), Error> + Send + Sync + 'static) {
+    *lock(&LAUNCH_HANDLER) = Some(Arc::new(handler));
+}
+
+fn invoke_launch(request: Launch) -> Result<(), Error> {
+    let handler = lock(&LAUNCH_HANDLER)
+        .clone()
+        .ok_or_else(|| Error::new(ErrorCode::Unavailable, "the editor is not ready yet"))?;
+    handler(request)
 }
 
 fn open(args: &Args) -> Reply {
-    let path = args
-        .text("path")?
-        .ok_or_else(|| invalid("open needs a PATH"))?;
-    let path = PathBuf::from(path);
-    if !path.is_file() {
-        return Err(Error::new(
-            ErrorCode::NotFound,
-            format!("no file at {}", path.display()),
-        ));
-    }
-    match lock(&OPEN_HANDLER).as_ref() {
-        Some(handler) => handler(path.clone()),
+    match args.text("path")? {
         None => {
-            return Err(Error::new(
-                ErrorCode::Unavailable,
-                "the editor is not ready yet",
-            ))
+            invoke_launch(Launch::Editor(None))?;
+            Ok(json!({ "shown": true }))
+        }
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_file() {
+                return Err(Error::new(
+                    ErrorCode::NotFound,
+                    format!("no file at {}", path.display()),
+                ));
+            }
+            invoke_launch(Launch::Editor(Some(path.clone())))?;
+            Ok(json!({ "path": path }))
         }
     }
-    Ok(json!({ "path": path }))
+}
+
+fn parse_launch_path(args: &Args) -> Result<Option<PathBuf>, Error> {
+    let text = args.text("path")?;
+    let bytes = match args.0.get("path_bytes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let mut raw = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(byte) = item.as_u64().and_then(|value| u8::try_from(value).ok()) else {
+                    return Err(invalid("path_bytes must be an array of bytes (0..=255)"));
+                };
+                if byte == 0 {
+                    return Err(invalid("path_bytes must not contain NUL bytes"));
+                }
+                raw.push(byte);
+            }
+            if raw.is_empty() {
+                return Err(invalid("path_bytes must not be empty"));
+            }
+            Some(PathBuf::from(OsString::from_vec(raw)))
+        }
+        Some(_) => return Err(invalid("path_bytes must be an array of bytes")),
+    };
+    match (text, bytes) {
+        (Some(_), Some(_)) => Err(invalid("provide either path or path_bytes, not both")),
+        (Some(""), None) => Err(invalid("path must not be empty")),
+        (Some(path), None) => Ok(Some(PathBuf::from(path))),
+        (None, Some(path)) => Ok(Some(path)),
+        (None, None) => Ok(None),
+    }
+}
+
+fn launch(args: &Args) -> Reply {
+    let action = args
+        .text("action")?
+        .ok_or_else(|| invalid("launch needs an action"))?;
+    let path = parse_launch_path(args)?;
+    let request = match action {
+        "editor" => Launch::Editor(path),
+        other => {
+            if path.is_some() {
+                return Err(invalid(format!("{other} does not accept a file path")));
+            }
+            match other {
+                "capture" => Launch::Capture,
+                "capture-interactive" => Launch::InteractiveCapture,
+                "grab-text" => Launch::GrabText,
+                "scrolling" => Launch::Scrolling,
+                "scrolling-horizontal" => Launch::HorizontalScrolling,
+                "panoramic" => Launch::Panoramic,
+                "interval" => Launch::Interval,
+                "record" => Launch::Record,
+                _ => return Err(invalid(format!("unknown launch action: {other}"))),
+            }
+        }
+    };
+    invoke_launch(request)?;
+    Ok(json!({ "handed_off": true, "action": action }))
 }
 
 fn ocr(args: &Args) -> Reply {
@@ -1627,5 +1809,354 @@ mod tests {
             "the recorded guide caption must be visible after export: {source_pixel:?} vs {caption_pixel:?}"
         );
         server.shutdown().expect("shut down private control server");
+    }
+
+    pub(super) static LAUNCH_HANDLER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn launch_and_open_dispatch_validate_and_require_ready_handler() {
+        let _guard = lock(&LAUNCH_HANDLER_TEST_LOCK);
+        *lock(&LAUNCH_HANDLER) = None;
+
+        assert_eq!(
+            dispatch("launch", &json!({ "action": "editor" }))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unavailable
+        );
+        assert_eq!(
+            dispatch("open", &Value::Null).unwrap_err().code,
+            ErrorCode::Unavailable
+        );
+
+        let received = Arc::new(Mutex::new(Vec::<Launch>::new()));
+        let recorded = Arc::clone(&received);
+        let cleanup = LaunchHandlerCleanup;
+        set_launch_handler(move |request| {
+            lock(&recorded).push(request);
+            Ok(())
+        });
+
+        for bad in [
+            json!({}),
+            json!({ "action": "nope" }),
+            json!({ "action": "editor", "path": "" }),
+            json!({ "action": "editor", "path_bytes": [] }),
+            json!({ "action": "editor", "path_bytes": [47, 0, 97] }),
+            json!({ "action": "editor", "path_bytes": [256] }),
+            json!({ "action": "editor", "path": "/a.png", "path_bytes": [47, 97] }),
+            json!({ "action": "capture", "path": "/a.png" }),
+            json!({ "action": "record", "path_bytes": [47, 97] }),
+        ] {
+            assert_eq!(
+                dispatch("launch", &bad).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "invalid launch args should be rejected: {bad}"
+            );
+        }
+
+        let non_utf8 = PathBuf::from(OsString::from_vec(b"/tmp/shot-\xff.png".to_vec()));
+        let cases = vec![
+            Launch::Editor(None),
+            Launch::Editor(Some(PathBuf::from("/tmp/shot.png"))),
+            Launch::Editor(Some(non_utf8)),
+            Launch::Capture,
+            Launch::InteractiveCapture,
+            Launch::GrabText,
+            Launch::Scrolling,
+            Launch::HorizontalScrolling,
+            Launch::Panoramic,
+            Launch::Interval,
+            Launch::Record,
+        ];
+        for case in &cases {
+            let args = launch_args(case).unwrap();
+            let reply = dispatch("launch", &args).unwrap();
+            assert_eq!(reply["handed_off"], true);
+        }
+
+        let shown = dispatch("open", &Value::Null).unwrap();
+        assert_eq!(shown, json!({ "shown": true }));
+        let missing =
+            dispatch("open", &json!({ "path": "/nonexistent/jiffshot-open.png" })).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let opened = dispatch("open", &json!({ "path": temp.path() })).unwrap();
+        assert_eq!(opened["path"], json!(temp.path()));
+
+        let mut expected = cases;
+        expected.push(Launch::Editor(None));
+        expected.push(Launch::Editor(Some(temp.path().to_path_buf())));
+        assert_eq!(*lock(&received), expected);
+
+        drop(cleanup);
+        assert_eq!(
+            dispatch("launch", &json!({ "action": "editor" }))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unavailable
+        );
+    }
+
+    #[test]
+    fn claim_or_forward_handles_background_startup_retries_takeover_and_failures() {
+        let background = claim_or_forward_with(
+            &Launch::Background,
+            Duration::from_millis(50),
+            || {
+                Err::<Option<jiffshot_control::Server>, _>(io::Error::from(
+                    io::ErrorKind::AddrInUse,
+                ))
+            },
+            |_, _| panic!("--background must not forward when another instance is running"),
+        )
+        .unwrap();
+        assert!(matches!(background, Instance::HandedOff));
+
+        let mut attempts = 0usize;
+        let retried = claim_or_forward_with(
+            &Launch::Editor(Some(PathBuf::from("relative-shot.png"))),
+            Duration::from_secs(1),
+            || {
+                Err::<Option<jiffshot_control::Server>, _>(io::Error::from(
+                    io::ErrorKind::AddrInUse,
+                ))
+            },
+            |args, _| {
+                attempts += 1;
+                let path = PathBuf::from(args["path"].as_str().unwrap());
+                assert!(
+                    path.is_absolute(),
+                    "relative path must be resolved: {path:?}"
+                );
+                assert!(path.ends_with("relative-shot.png"));
+                if attempts < 3 {
+                    Err(Error::new(
+                        ErrorCode::Unavailable,
+                        "the editor is not ready yet",
+                    ))
+                } else {
+                    Ok(json!({ "handed_off": true }))
+                }
+            },
+        )
+        .unwrap();
+        assert!(matches!(retried, Instance::HandedOff));
+        assert_eq!(attempts, 3);
+
+        let mut serve_calls = 0usize;
+        let takeover = claim_or_forward_with(
+            &Launch::Capture,
+            Duration::from_secs(1),
+            || {
+                serve_calls += 1;
+                if serve_calls == 1 {
+                    Err(io::Error::from(io::ErrorKind::AddrInUse))
+                } else {
+                    Ok(None::<jiffshot_control::Server>)
+                }
+            },
+            |_, _| {
+                Err(Error::new(
+                    ErrorCode::Unavailable,
+                    "Jiffshot is not running",
+                ))
+            },
+        )
+        .unwrap();
+        assert!(matches!(takeover, Instance::Primary(None)));
+        assert_eq!(serve_calls, 2);
+
+        let mut unsupported_calls = 0usize;
+        let unsupported = claim_or_forward_with(
+            &Launch::Record,
+            Duration::from_secs(1),
+            || {
+                Err::<Option<jiffshot_control::Server>, _>(io::Error::from(
+                    io::ErrorKind::AddrInUse,
+                ))
+            },
+            |_, _| {
+                unsupported_calls += 1;
+                Err(Error::new(ErrorCode::Unsupported, "protocol mismatch"))
+            },
+        );
+        assert!(unsupported.is_err());
+        assert_eq!(unsupported_calls, 1);
+
+        let timed_out = claim_or_forward_with(
+            &Launch::Editor(None),
+            Duration::from_millis(20),
+            || {
+                Err::<Option<jiffshot_control::Server>, _>(io::Error::from(
+                    io::ErrorKind::AddrInUse,
+                ))
+            },
+            |_, _| {
+                Err(Error::new(
+                    ErrorCode::Unavailable,
+                    "the editor is not ready yet",
+                ))
+            },
+        );
+        assert!(timed_out.is_err());
+    }
+
+    #[test]
+    #[ignore = "child helper for single_instance_handoff_and_stale_socket_recovery"]
+    fn isolated_single_instance_primary_child() {
+        let log_path = PathBuf::from(std::env::var_os("JIFFSHOT_HANDOFF_LOG").unwrap());
+        let Instance::Primary(Some(_server)) =
+            claim_or_forward(&Launch::Editor(None)).expect("primary should claim control socket")
+        else {
+            panic!("expected primary control server");
+        };
+        // Simulate Avalonia startup between binding control.sock and mounting
+        // the UI so the first secondary exercises real cross-process retries.
+        std::thread::sleep(Duration::from_millis(150));
+        let _cleanup = LaunchHandlerCleanup;
+        set_launch_handler(move |request| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .map_err(internal)?;
+            let encoded = match &request {
+                Launch::Editor(Some(path)) => {
+                    format!("editor:{:?}", path.as_os_str().as_bytes())
+                }
+                Launch::Editor(None) => "editor".to_owned(),
+                other => format!("{other:?}"),
+            };
+            writeln!(file, "{encoded}").map_err(internal)?;
+            Ok(())
+        });
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    #[ignore = "child helper for single_instance_handoff_and_stale_socket_recovery"]
+    fn isolated_single_instance_secondary_child() {
+        let mode = std::env::var("JIFFSHOT_HANDOFF_MODE").unwrap();
+        let launch = match mode.as_str() {
+            "editor" => Launch::Editor(None),
+            "capture" => Launch::Capture,
+            "record" => Launch::Record,
+            "background" => Launch::Background,
+            "file" => Launch::Editor(Some(PathBuf::from("handed-off.png"))),
+            "non_utf8" => Launch::Editor(Some(PathBuf::from(OsString::from_vec(
+                b"shot-\xff.png".to_vec(),
+            )))),
+            "primary_after_sigterm" => Launch::Editor(None),
+            other => panic!("unknown test mode: {other}"),
+        };
+        let instance = claim_or_forward(&launch).expect("claim_or_forward should succeed");
+        if mode == "primary_after_sigterm" {
+            assert!(
+                matches!(instance, Instance::Primary(Some(_))),
+                "launch after SIGTERM should recover stale socket and become primary"
+            );
+        } else {
+            assert!(
+                matches!(instance, Instance::HandedOff),
+                "secondary launch ({mode}) should hand off instead of becoming primary"
+            );
+        }
+    }
+
+    #[test]
+    fn single_instance_handoff_and_stale_socket_recovery() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let runtime = work.path().join("runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        let log_path = work.path().join("handoffs.log");
+        let exe = std::env::current_exe().unwrap();
+
+        let mut primary = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "linux::control::tests::isolated_single_instance_primary_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("JIFFSHOT_HANDOFF_LOG", &log_path)
+            .spawn()
+            .unwrap();
+
+        let run_secondary = |mode: &str| {
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "linux::control::tests::isolated_single_instance_secondary_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .current_dir(work.path())
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("JIFFSHOT_HANDOFF_MODE", mode)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "secondary ({mode}) failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        // Wait until the primary child has acquired the lock and bound the socket.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !runtime.join("jiffshot").join("control.sock").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "primary did not bind control.sock"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        for mode in [
+            "editor",
+            "capture",
+            "record",
+            "file",
+            "non_utf8",
+            "background",
+        ] {
+            run_secondary(mode);
+        }
+
+        let expected_file = work.path().join("handed-off.png");
+        let expected_non_utf8 = work
+            .path()
+            .join(OsString::from_vec(b"shot-\xff.png".to_vec()));
+        let logged = std::fs::read_to_string(&log_path).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "editor".to_owned(),
+                "Capture".to_owned(),
+                "Record".to_owned(),
+                format!("editor:{:?}", expected_file.as_os_str().as_bytes()),
+                format!("editor:{:?}", expected_non_utf8.as_os_str().as_bytes()),
+            ]
+        );
+
+        let killed = std::process::Command::new("kill")
+            .args(["-TERM", &primary.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let status = primary.wait().unwrap();
+        assert!(!status.success());
+        assert!(runtime.join("jiffshot").join("control.sock").exists());
+        assert!(runtime.join("jiffshot").join("control.lock").exists());
+
+        run_secondary("primary_after_sigterm");
     }
 }

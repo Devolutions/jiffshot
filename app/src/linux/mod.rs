@@ -8,7 +8,7 @@ mod editor;
 mod file_dialog;
 mod frame_stream;
 mod interval;
-mod launch;
+pub(crate) mod launch;
 mod library;
 mod live_annotations;
 mod main;

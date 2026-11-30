@@ -1,6 +1,7 @@
 //! Manual step guides using portal-selected screenshots.
 
-use super::{internal, invalid, lock, record_guide_caption, Args, Reply, OPEN_HANDLER};
+use super::{internal, invalid, invoke_launch, lock, record_guide_caption, Args, Reply};
+use crate::linux::launch::Launch;
 use crate::linux::{capture, shared};
 use jiffshot_capture::{Frame, Rect};
 use jiffshot_control::{Error, ErrorCode};
@@ -277,11 +278,8 @@ pub(super) fn finish(args: &Args) -> Reply {
     });
     *slot = None;
     drop(slot);
-    if open {
-        if let Some(handler) = lock(&OPEN_HANDLER).as_ref() {
-            handler(path);
-            result["opened"] = json!(true);
-        }
+    if open && invoke_launch(Launch::Editor(Some(path))).is_ok() {
+        result["opened"] = json!(true);
     }
     Ok(result)
 }
@@ -393,12 +391,18 @@ mod tests {
         add_with(&arguments(&step), || Ok(Frame::new(4, 4)), |_| Ok(())).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("guide.png");
+        let _launch_guard = lock(&super::super::tests::LAUNCH_HANDLER_TEST_LOCK);
+        let _cleanup = super::super::LaunchHandlerCleanup;
         let (sender, receiver) = std::sync::mpsc::channel();
-        *lock(&OPEN_HANDLER) = Some(Box::new(move |path| {
+        super::super::set_launch_handler(move |request| {
+            let Launch::Editor(Some(path)) = request else {
+                panic!("expected editor file launch, got {request:?}");
+            };
             sender.send((path, GUIDE.try_lock().is_ok())).unwrap();
-        }));
+            Ok(())
+        });
         let result = finish(&arguments(&json!({ "out": output, "open": true }))).unwrap();
-        *lock(&OPEN_HANDLER) = None;
+        drop(_cleanup);
         assert_eq!(receiver.recv().unwrap(), (output, true));
         assert_eq!(result["opened"], true);
         assert_eq!(status().unwrap(), json!({ "active": false }));
