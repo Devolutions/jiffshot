@@ -325,7 +325,23 @@ struct ShortcutUi {
     webcam: Signal<bool>,
 }
 
+#[cfg(all(feature = "static-host", not(target_env = "musl")))]
+fn ensure_system_fontconfig_linked() -> i32 {
+    unsafe extern "C" {
+        fn FcGetVersion() -> std::ffi::c_int;
+    }
+    // SAFETY: `FcGetVersion` is a pure libfontconfig entry point that returns
+    // the library's compile-time version integer with no preconditions. Calling
+    // it from the executable keeps `libfontconfig.so.1` needed under
+    // `--as-needed` for both GNU `ld.bfd` and `lld` before `rustolonia-sys`'s
+    // static `libskia.a` and `libfontconfig.a` archives are scanned.
+    let version = unsafe { FcGetVersion() };
+    std::hint::black_box(version) as i32
+}
+
 pub(crate) fn run() -> Result<()> {
+    #[cfg(all(feature = "static-host", not(target_env = "musl")))]
+    let _ = ensure_system_fontconfig_linked();
     let launch = match launch::parse(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
@@ -6552,6 +6568,16 @@ fn save_to_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "static-host", not(target_env = "musl")))]
+    #[test]
+    fn static_host_links_system_fontconfig() {
+        let version = ensure_system_fontconfig_linked();
+        assert!(
+            version >= 21300,
+            "expected a valid system libfontconfig version, got {version}"
+        );
+    }
 
     #[test]
     fn automatic_copy_status_distinguishes_disabled_success_and_failure() {

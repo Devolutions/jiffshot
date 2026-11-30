@@ -453,7 +453,10 @@ function Confirm-JiffshotPackagingTool {
     Fails before building when a packaging tool required by the selected formats is missing.
     #>
     [CmdletBinding()]
-    param([string[]]$Format)
+    param(
+        [string[]]$Format,
+        [switch]$StaticHost
+    )
     $tools = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
     [void]$tools.Add('strip')
     [void]$tools.Add('desktop-file-validate')
@@ -463,11 +466,37 @@ function Confirm-JiffshotPackagingTool {
     }
     if ($Format -ccontains 'rpm') {
         [void]$tools.Add('rpmbuild')
+    }
+    if ($Format -ccontains 'rpm' -or $StaticHost) {
         [void]$tools.Add('readelf')
     }
     $missing = @($tools | Where-Object { -not (Test-JiffshotTool $_) })
     if ($missing.Count) {
         throw (New-PackagingError "missing Linux packaging tools: $($missing -join ', '); see package/linux/README.txt")
+    }
+}
+
+function Confirm-JiffshotSystemFontconfig {
+    <#
+    .SYNOPSIS
+    Verifies a Linux static-host executable links the system libfontconfig.so.1 dynamically rather than bundling libfontconfig.a.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$BuildDir)
+    $binary = Join-Path $BuildDir 'jiffshot'
+    $dependencies = (Invoke-JiffshotNativeCommand -Command @('readelf', '--dynamic', $binary)).Stdout
+    if (-not $dependencies.Contains('[libfontconfig.so.1]')) {
+        throw (New-PackagingError (
+                'Linux static-host jiffshot must link system libfontconfig.so.1 dynamically; ' +
+                'a bundled libfontconfig.a cannot parse newer system configs such as fontconfig 2.18'))
+    }
+    $symbols = (Invoke-JiffshotNativeCommand -Command @('readelf', '--syms', '--wide', $binary)).Stdout
+    foreach ($line in $symbols.Split("`n")) {
+        if ($line -cmatch '\b(IA__FcConfigParseAndLoad|FcConfigParseAndLoadFromMemoryInternal)\b' -and $line -cnotmatch '\bUND\b') {
+            throw (New-PackagingError (
+                    'Linux static-host jiffshot contains statically linked fontconfig internals; ' +
+                    'link system libfontconfig.so.1 dynamically instead'))
+        }
     }
 }
 
@@ -836,7 +865,10 @@ function Invoke-JiffshotLinuxPackageBuild {
     $BuildDir = Resolve-FullPath $BuildDir
     $runtimeFiles = if ($StaticHost) { @('jiffshot') } else { $script:RuntimeFiles }
     $architecture = Confirm-JiffshotBuild -BuildDir $BuildDir -Arch $Arch -RuntimeFiles $runtimeFiles
-    Confirm-JiffshotPackagingTool -Format $formats
+    Confirm-JiffshotPackagingTool -Format $formats -StaticHost:$StaticHost
+    if ($StaticHost) {
+        Confirm-JiffshotSystemFontconfig -BuildDir $BuildDir
+    }
     if ($formats.Contains('rpm')) {
         Confirm-JiffshotRpmInput -BuildDir $BuildDir
     }
@@ -999,6 +1031,7 @@ Export-ModuleMember -Function @(
     'Confirm-JiffshotElfBinary'
     'Confirm-JiffshotBuild'
     'Confirm-JiffshotPackagingTool'
+    'Confirm-JiffshotSystemFontconfig'
     'Confirm-JiffshotRpmInput'
     'New-JiffshotPayload'
     'Write-JiffshotArchive'

@@ -90,6 +90,8 @@ Describe 'Package builder' {
         $static | Should -Match 'cargo build --release --locked -p jiffshot --features static-host'
         $static | Should -Match '--target-dir target/static-host'
         $static | Should -Match 'ldd "\$root/jiffshot"'
+        $static | Should -Match 'libfontconfig\.so\.1'
+        $static | Should -Match 'IA__FcConfigParseAndLoad'
         $static | Should -Match 'linux_selection_e2e\.ps1'
         $static | Should -Match '-RuntimeDir "\$root"'
     }
@@ -159,6 +161,29 @@ Describe 'Package builder' {
             Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*native Fedora build*'
         Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = 'NEEDED Shared library: [libleptonica.so.6]' } }
         { Confirm-JiffshotRpmInput -BuildDir '/release' } | Should -Not -Throw
+    }
+
+    It 'static-host fontconfig guard requires dynamic libfontconfig.so.1 without bundled internals' {
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = 'NEEDED Shared library: [libc.so.6]' } }
+        { Confirm-JiffshotSystemFontconfig -BuildDir '/release' } |
+            Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*libfontconfig.so.1*'
+
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
+            if ($Command[1] -ceq '--dynamic') {
+                return [pscustomobject]@{ Stdout = 'NEEDED Shared library: [libfontconfig.so.1]' }
+            }
+            [pscustomobject]@{ Stdout = '   42: 0000000000010000   120 FUNC    LOCAL  DEFAULT   14 IA__FcConfigParseAndLoad' }
+        }
+        { Confirm-JiffshotSystemFontconfig -BuildDir '/release' } |
+            Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*statically linked fontconfig internals*'
+
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
+            if ($Command[1] -ceq '--dynamic') {
+                return [pscustomobject]@{ Stdout = 'NEEDED Shared library: [libfontconfig.so.1]' }
+            }
+            [pscustomobject]@{ Stdout = '   42: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND FcInitLoadConfigAndFonts' }
+        }
+        { Confirm-JiffshotSystemFontconfig -BuildDir '/release' } | Should -Not -Throw
     }
 
     It 'payload staging strips copies without modifying build inputs' {
@@ -319,7 +344,7 @@ Describe 'Package contents' -Tag PackageContent {
                 (Invoke-JiffshotNativeCommand -Command @('dpkg-deb', '-f', $artifact, 'Version', 'Architecture')).Stdout |
                     Should -BeExactly "Version: $($script:Version)`nArchitecture: $($script:DebArch)`n"
                 $depends = (Invoke-JiffshotNativeCommand -Command @('dpkg-deb', '-f', $artifact, 'Depends')).Stdout
-                foreach ($dependency in 'libc6', 'libtesseract5', 'libx11-6', 'libgtk-3-0t64', 'tesseract-ocr-eng', 'gstreamer1.0-pipewire') {
+                foreach ($dependency in 'libc6', 'libfontconfig1', 'libtesseract5', 'libx11-6', 'libgtk-3-0t64', 'tesseract-ocr-eng', 'gstreamer1.0-pipewire') {
                     $depends | Should -BeLikeExactly "*$dependency*"
                 }
                 $info = [System.Diagnostics.ProcessStartInfo]::new('dpkg-deb')
@@ -352,7 +377,7 @@ Describe 'Package contents' -Tag PackageContent {
                     Should -BeExactly 'MIT OR Apache-2.0'
                 $requires = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--requires', $artifact)).Stdout
                 $requires | Should -MatchExactly '(?m)^libtesseract\.so\.5(?:\.\d+)*\(\)\(64bit\)$'
-                foreach ($dependency in 'libX11.so.6()(64bit)', 'gtk3', 'pipewire-gstreamer') {
+                foreach ($dependency in 'libfontconfig.so.1()(64bit)', 'libX11.so.6()(64bit)', 'gtk3', 'pipewire-gstreamer') {
                     $requires.Contains($dependency) | Should -BeTrue -Because $dependency
                 }
                 $requires.Contains('libleptonica.so.6()(64bit)') | Should -BeTrue
@@ -380,6 +405,9 @@ Describe 'Package contents' -Tag PackageContent {
             $header[0..6] | Should -Be @(0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01) -Because $name
             $header[18] + 256 * $header[19] | Should -Be $script:Machine -Because $name
             (Confirm-JiffshotElfBinary -Path $binary).Name | Should -BeExactly $script:Arch
+        }
+        if ($env:JIFFSHOT_TEST_STATIC_HOST -ceq '1') {
+            Confirm-JiffshotSystemFontconfig -BuildDir (Join-Path $root 'lib/jiffshot')
         }
         $desktop = Join-Path $root 'share/applications/com.devolutions.Jiffshot.desktop'
         [void](Invoke-JiffshotNativeCommand -Command @('desktop-file-validate', $desktop))
