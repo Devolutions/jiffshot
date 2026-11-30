@@ -18,6 +18,7 @@ function Get-ExpectedPackageFiles([string[]]$RuntimeFiles) {
     @(
         $RuntimeFiles | ForEach-Object { "lib/jiffshot/$_" }
         'bin/jiffshot'
+        'bin/jiffshot-cli'
         'share/applications/com.devolutions.Jiffshot.desktop'
         'share/icons/hicolor/scalable/apps/com.devolutions.Jiffshot.svg'
         'share/mime/packages/com.devolutions.Jiffshot.xml'

@@ -5,7 +5,7 @@
 Package a Linux release build with its selected Rustolonia host configuration.
 
 .PARAMETER BuildDir
-Directory holding jiffshot and its runtime files (defaults to target/release).
+Directory holding jiffshot, jiffshot-cli, and its runtime files (defaults to target/release).
 
 .PARAMETER OutputDir
 Directory that receives the packages and SHA256SUMS-linux-<arch>.txt (defaults to package/out/linux).

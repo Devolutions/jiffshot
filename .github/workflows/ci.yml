@@ -372,7 +372,7 @@ jobs:
       - name: Build Linux app
         env:
           RUSTOLONIA_HOST_DIR: ${{ env.RUSTOLONIA_STATIC_HOST_DIR }}
-        run: cargo build --release --locked -p jiffshot --features static-host
+        run: cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host
 
       - name: Test Linux editor selection
         run: |
@@ -514,7 +514,7 @@ jobs:
       - name: Build against Fedora runtime libraries
         env:
           RUSTOLONIA_HOST_DIR: ${{ env.RUSTOLONIA_STATIC_HOST_DIR }}
-        run: cargo build --release --locked -p jiffshot --features static-host
+        run: cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host
 
       - name: Package native Fedora RPM
         run: pwsh -NoProfile -File package/linux/build.ps1 -Arch "${{ matrix.arch }}" -Format rpm -OutputDir package/out/linux-rpm -StaticHost
@@ -605,6 +605,7 @@ jobs:
               fi
               ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
               pwsh -NoProfile -File /work/package/linux/validate-installed.ps1 -Arch "$4" -StaticHost
+              jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"
               grep -F "application/x-jiffshot=" /usr/share/applications/mimeinfo.cache
               grep -F "application/x-jiffshot" /usr/share/mime/globs2
               mkdir -p /root/.config/Jiffshot
@@ -616,6 +617,7 @@ jobs:
                 dnf remove -y jiffshot
               fi
               test ! -e /usr/bin/jiffshot
+              test ! -e /usr/bin/jiffshot-cli
               test ! -e /usr/share/applications/com.devolutions.Jiffshot.desktop
               test -e /root/.config/Jiffshot/package-removal-sentinel
             ' -- "${{ matrix.format }}" "${{ matrix.machine }}" "${{ matrix.package_arch }}" "${{ matrix.arch }}"

@@ -1,8 +1,10 @@
 # jiffshot-cli: driving Jiffshot from scripts and AI agents
 
-`jiffshot-cli.exe` ships beside `jiffshot.exe` (under `C:\Program Files\Devolutions\Jiffshot`
-for the MSI). The MSIX also registers `jiffshot-cli.exe` as a Windows app execution
-alias, available from a terminal when app execution aliases are enabled.
+`jiffshot-cli` ships alongside `jiffshot` on Windows (`jiffshot-cli.exe` under
+`C:\Program Files\Devolutions\Jiffshot` for the MSI, plus an MSIX Windows app
+execution alias when aliases are enabled), macOS (`Jiffshot.app/Contents/MacOS/jiffshot-cli`),
+and Linux (`bin/jiffshot-cli` in the portable `.tar.gz`, and `/usr/bin/jiffshot-cli`
+in the `.deb` and `.rpm` packages).
 It lets a script or an AI agent screenshot, record and narrate a demo of any desktop
 software, driving the mouse and keyboard itself, so nobody has to click through the
 demo by hand while recording.
@@ -23,7 +25,7 @@ flowchart LR
 
 - The running Jiffshot (the tray process) owns all state: recordings, guides, settings.
   On Windows its control server serves a named pipe restricted to the same user
-  and session. On macOS it uses a private per-user Unix socket.
+  and session. On macOS and Linux it uses a private per-user Unix socket.
 - `jiffshot-cli` is a short-lived client. Each invocation sends one request and prints
   one JSON object. When Jiffshot is not running it starts `jiffshot` (`jiffshot.exe`
   on Windows) beside it
@@ -545,10 +547,12 @@ not promises hidden behind a success response.
 
 ## Linux notes
 
+- `jiffshot-cli` ships alongside `jiffshot` in the Linux `.tar.gz` (`bin/jiffshot-cli`),
+  `.deb`, and `.rpm` (`/usr/bin/jiffshot-cli`) packages.
 - The control socket is `$XDG_RUNTIME_DIR/jiffshot/control.sock`, owned by the running app.
 - Linux supports `status`, `screenshot`, `ocr`, `open`, `library list|search|tag|pin`,
-  `record start|status|pause|resume|annotate|clear|mark|stop|cancel` and the shared
-  `video` commands.
+  `record start|status|pause|resume|annotate|clear|mark|stop|cancel`, manual
+  `steps start|add|status|finish|cancel`, and the shared `video` commands.
   On Linux, `record pause` toggles the pause state; `record resume` resumes or
   leaves an already-running recording unchanged. If a recording command times out,
   it may still take effect after a status check; don't blindly retry a toggle,

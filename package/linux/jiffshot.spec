@@ -52,6 +52,7 @@ cp -a bin lib share %{buildroot}/usr/
 
 %files
 %attr(0755,root,root) /usr/bin/jiffshot
+%attr(0755,root,root) /usr/bin/jiffshot-cli
 /usr/lib/jiffshot
 /usr/share/applications/com.devolutions.Jiffshot.desktop
 /usr/share/icons/hicolor/scalable/apps/com.devolutions.Jiffshot.svg
