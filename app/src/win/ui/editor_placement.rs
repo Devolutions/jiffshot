@@ -10,10 +10,10 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-    PostMessageW, SetWindowPlacement, SetWindowPos, ShowWindow, MINMAXINFO, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WM_APP, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_NCDESTROY,
-    WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WS_OVERLAPPEDWINDOW,
+    PostMessageW, SetWindowPlacement, SetWindowPos, ShowWindow, MINMAXINFO, SIZE_MINIMIZED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WM_APP,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_MOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WS_OVERLAPPEDWINDOW,
 };
 
 const SECTION: &str = "editor_window";
@@ -66,6 +66,7 @@ struct State {
     applying: bool,
     queued: bool,
     moving: bool,
+    minimized: bool,
 }
 
 thread_local! {
@@ -362,6 +363,7 @@ pub(super) fn install(hwnd: HWND) -> io::Result<()> {
                 applying: false,
                 queued: false,
                 moving: false,
+                minimized: false,
             },
         );
     });
@@ -574,6 +576,31 @@ unsafe extern "system" fn subclass(
                 info.ptMinTrackSize.y = info.ptMinTrackSize.y.min(
                     (f64::from(monitor.work.height) * INITIAL_WORK_AREA_FRACTION).round() as i32,
                 );
+            }
+        }
+    }
+    if message == WM_SIZE {
+        let is_minimized = wparam == SIZE_MINIMIZED as usize;
+        let transition = WINDOWS.with(|windows| {
+            let mut windows = windows.borrow_mut();
+            let state = windows.get_mut(&(hwnd as isize))?;
+            (state.minimized != is_minimized).then(|| {
+                state.minimized = is_minimized;
+                is_minimized
+            })
+        });
+        if let Some(minimized) = transition {
+            // Defer past WM_SIZE so Avalonia is not re-entered inside WndProc.
+            if let Some(scope) = super::scope() {
+                let _ = scope.post(move || {
+                    if let Some(canvas) = super::canvas() {
+                        if minimized {
+                            canvas.release();
+                        } else {
+                            canvas.restore();
+                        }
+                    }
+                });
             }
         }
     }

@@ -446,6 +446,10 @@ pub struct Editor {
 }
 
 const HISTORY_LIMIT: usize = 100;
+/// Cap on distinct background rasters retained in the undo stack (256 MiB).
+/// Vector-only edits share the current background `Arc<Pixmap>` and cost zero
+/// bytes against this budget; at least one undo step is always kept.
+const HISTORY_RASTER_BUDGET: usize = 256 * 1024 * 1024;
 const MIN_DRAG: f32 = 4.0;
 const MIN_CANVAS_SIZE: f32 = 8.0;
 
@@ -1190,10 +1194,34 @@ impl Editor {
             label: label.to_owned(),
             key,
         });
-        if self.undo.len() > HISTORY_LIMIT {
+        self.redo.clear();
+        self.trim_undo(HISTORY_RASTER_BUDGET);
+    }
+
+    /// Bytes held by distinct background rasters in `self.undo` beyond the
+    /// active document's own background.
+    fn undo_raster_bytes(&self) -> usize {
+        let current = std::sync::Arc::as_ptr(&self.doc.background_arc());
+        let mut seen = Vec::new();
+        let mut total = 0usize;
+        for snap in &self.undo {
+            let bg = snap.doc.background_arc();
+            let ptr = std::sync::Arc::as_ptr(&bg);
+            if ptr != current && !seen.contains(&ptr) {
+                seen.push(ptr);
+                total = total.saturating_add(bg.data().len());
+            }
+        }
+        total
+    }
+
+    fn trim_undo(&mut self, raster_budget: usize) {
+        while self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
         }
-        self.redo.clear();
+        while self.undo.len() > 1 && self.undo_raster_bytes() > raster_budget {
+            self.undo.remove(0);
+        }
     }
 
     /// Ends coalescing, so the next edit starts a new undo step.
@@ -1326,10 +1354,8 @@ impl Editor {
             label: label.to_owned(),
             key: None,
         });
-        if self.undo.len() > HISTORY_LIMIT {
-            self.undo.remove(0);
-        }
         self.redo.clear();
+        self.trim_undo(HISTORY_RASTER_BUDGET);
         self.modified = true;
         self.region = None;
         self.prune_selection();
@@ -5103,6 +5129,39 @@ mod tests {
         e.restore_display();
         assert_eq!((e.display().width(), e.display().height()), (120, 80));
         assert_eq!(e.take_events() & EVENT_RESIZED, 0, "restoring is not a size change");
+    }
+
+    #[test]
+    fn undo_raster_budget_evicts_old_distinct_backgrounds_but_keeps_vector_steps() {
+        let mut e = Editor::new(Document::blank(100, 100, Rgba::WHITE));
+        let bg_bytes = 100 * 100 * 4;
+        // Vector edits share the active background and cost zero bytes.
+        for i in 0..10 {
+            let (kind, style) = square(i as f32 * 2.0, Rgba::RED);
+            e.add_object("Vector", kind, style);
+        }
+        assert_eq!(e.undo_raster_bytes(), 0);
+        assert_eq!(e.undo.len(), 10);
+
+        // Five distinct raster edits produce five distinct archived backgrounds.
+        for i in 0..5u8 {
+            e.edit_document("Raster", |doc| {
+                raster::set_pixel(doc.background_mut(), 0, 0, Rgba::new(i, i, i, 255));
+                true
+            });
+        }
+        assert_eq!(e.undo_raster_bytes(), 5 * bg_bytes);
+        e.trim_undo(2 * bg_bytes);
+        assert!(
+            e.undo_raster_bytes() <= 2 * bg_bytes,
+            "raster undo bytes {} exceeded budget",
+            e.undo_raster_bytes()
+        );
+        assert_eq!(e.undo.len(), 2);
+
+        // Even a tiny budget keeps at least the most recent undo step.
+        e.trim_undo(1);
+        assert_eq!(e.undo.len(), 1);
     }
 
     #[test]

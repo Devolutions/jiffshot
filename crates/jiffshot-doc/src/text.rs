@@ -316,7 +316,7 @@ pub fn font(family: &str, bold: bool, italic: bool) -> Option<FontArc> {
             })
             .or_else(|| registered_face(bold, italic))
             .or_else(|| font_from_list(&["DejaVuSans.ttf", "arial.ttf"]))
-            .or_else(|| fallbacks().first().cloned())
+            .or_else(first_fallback)
     };
     cache().lock().unwrap().insert(key, found.clone());
     found
@@ -507,27 +507,77 @@ fn font_from_list(names: &[&str]) -> Option<FontArc> {
     names.iter().find_map(|n| load_file(n))
 }
 
-fn fallbacks() -> &'static [FontArc] {
-    static FALLBACKS: OnceLock<Vec<FontArc>> = OnceLock::new();
-    FALLBACKS.get_or_init(|| {
+#[cfg(target_os = "macos")]
+const MAC_FALLBACK_FAMILIES: [&str; 5] = [
+    "Arial Unicode MS",
+    "PingFang SC",
+    "Hiragino Sans",
+    "Apple SD Gothic Neo",
+    "Apple Symbols",
+];
+
+#[cfg(target_os = "macos")]
+const FALLBACK_COUNT: usize = MAC_FALLBACK_FAMILIES.len();
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_COUNT: usize = FALLBACK_FILES.len();
+
+/// Loads fallback font `index` on first demand so pure-Latin text never pins
+/// tens of megabytes of unused CJK and emoji fonts in memory.
+fn fallback_at(index: usize) -> Option<FontArc> {
+    static FALLBACKS: [OnceLock<Option<FontArc>>; FALLBACK_COUNT] =
+        [const { OnceLock::new() }; FALLBACK_COUNT];
+    let slot = FALLBACKS.get(index)?;
+    slot.get_or_init(|| {
         #[cfg(target_os = "macos")]
         {
-            [
-                "Arial Unicode MS",
-                "PingFang SC",
-                "Hiragino Sans",
-                "Apple SD Gothic Neo",
-                "Apple Symbols",
-            ]
-            .iter()
-            .filter_map(|family| mac_fonts::load(family, false, false).map(|(font, _)| font))
-            .collect()
+            mac_fonts::load(MAC_FALLBACK_FAMILIES[index], false, false).map(|(font, _)| font)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            FALLBACK_FILES.iter().filter_map(|n| load_file(n)).collect()
+            load_file(FALLBACK_FILES[index])
         }
     })
+    .clone()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn first_fallback() -> Option<FontArc> {
+    (0..FALLBACK_COUNT).find_map(fallback_at)
+}
+
+fn pick_glyph(
+    c: char,
+    size: f32,
+    fonts: &mut Vec<FontArc>,
+    scales: &mut Vec<PxScale>,
+    fallback_fonts: &mut [Option<usize>; FALLBACK_COUNT],
+) -> (usize, GlyphId, f32) {
+    for (i, f) in fonts.iter().enumerate() {
+        let id = f.glyph_id(c);
+        if id.0 != 0 {
+            return (i, id, f.as_scaled(scales[i]).h_advance(id));
+        }
+    }
+    for (slot, loaded_index) in fallback_fonts.iter_mut().enumerate() {
+        if loaded_index.is_some() {
+            continue;
+        }
+        if let Some(fb) = fallback_at(slot) {
+            let id = fb.glyph_id(c);
+            if id.0 != 0 {
+                let scale = em_scale(&fb, size);
+                let adv = fb.as_scaled(scale).h_advance(id);
+                let idx = fonts.len();
+                scales.push(scale);
+                fonts.push(fb);
+                *loaded_index = Some(idx);
+                return (idx, id, adv);
+            }
+        }
+    }
+    let id = fonts[0].glyph_id(c);
+    let adv = fonts[0].as_scaled(scales[0]).h_advance(id);
+    (0, id, adv)
 }
 
 /// One positioned glyph: the font it comes from (index into
@@ -587,38 +637,10 @@ pub fn layout(text: &str, style: &TextStyle, max_width: Option<f32>) -> Layout {
     let Some(primary) = font(style.family, style.bold, style.italic) else {
         return Layout::default();
     };
-    let mut fonts = vec![primary];
-    fonts.extend(fallbacks().iter().cloned());
     // Font sizes are em sizes; ab_glyph scales by ascent-to-descent height.
-    let scales: Vec<PxScale> = fonts.iter().map(|f| em_scale(f, style.size)).collect();
-    let metrics: Vec<_> = fonts
-        .iter()
-        .zip(&scales)
-        .map(|(font, scale)| {
-            let scaled = font.as_scaled(*scale);
-            (scaled.ascent(), scaled.descent(), scaled.line_gap())
-        })
-        .collect();
-    // Fallback glyphs must fit, so they widen the ascent and descent. The
-    // gap between lines is the chosen font's alone: fallbacks such as Yu
-    // Gothic carry a half-em line gap, which made line spacing depend on
-    // the installed CJK fonts and left empty space under every line, so
-    // vertically centered text sat high.
-    let ascent = metrics.iter().map(|m| m.0).fold(f32::NEG_INFINITY, f32::max);
-    let descent = metrics.iter().map(|m| m.1).fold(0.0, f32::min);
-    let line_gap = metrics[0].2.max(0.0);
-    let line_height = (ascent - descent + line_gap).max(style.size);
-
-    let pick = |c: char| -> (usize, GlyphId) {
-        for (i, f) in fonts.iter().enumerate() {
-            let id = f.glyph_id(c);
-            if id.0 != 0 {
-                return (i, id);
-            }
-        }
-        (0, fonts[0].glyph_id(c))
-    };
-    let advance = |f: usize, id: GlyphId| fonts[f].as_scaled(scales[f]).h_advance(id);
+    let mut scales = vec![em_scale(&primary, style.size)];
+    let mut fonts = vec![primary];
+    let mut fallback_fonts = [None; FALLBACK_COUNT];
     let max = max_width.unwrap_or(f32::INFINITY).max(style.size);
 
     let mut lines = Vec::new();
@@ -656,10 +678,7 @@ pub fn layout(text: &str, style: &TextStyle, max_width: Option<f32>) -> Layout {
         for word in words {
             let glyphs: Vec<(usize, GlyphId, f32)> = word
                 .chars()
-                .map(|c| {
-                    let (f, id) = pick(c);
-                    (f, id, advance(f, id))
-                })
+                .map(|c| pick_glyph(c, style.size, &mut fonts, &mut scales, &mut fallback_fonts))
                 .collect();
             let visible: f32 = word.trim_end().chars().zip(&glyphs).map(|(_, g)| g.2).sum();
             if visible > 0.0 && line.width > 0.0 && line.width + visible > max {
@@ -699,6 +718,20 @@ pub fn layout(text: &str, style: &TextStyle, max_width: Option<f32>) -> Layout {
         line.width = visible_width;
         lines.push(line);
     }
+    // Used fallback glyphs must fit, so they widen the ascent and descent.
+    // The gap between lines is the chosen font's alone: fallbacks such as Yu
+    // Gothic carry a half-em line gap, which made line spacing depend on
+    // the installed CJK fonts and left empty space under every line, so
+    // vertically centered text sat high.
+    let mut ascent = f32::NEG_INFINITY;
+    let mut descent = 0.0_f32;
+    for (font, scale) in fonts.iter().zip(&scales) {
+        let scaled = font.as_scaled(*scale);
+        ascent = ascent.max(scaled.ascent());
+        descent = descent.min(scaled.descent());
+    }
+    let line_gap = fonts[0].as_scaled(scales[0]).line_gap().max(0.0);
+    let line_height = (ascent - descent + line_gap).max(style.size);
     Layout {
         fonts,
         scales,
@@ -923,17 +956,29 @@ mod tests {
 
     #[test]
     fn line_metrics_contain_every_fallback_font() {
-        let layout = layout("A", &style(20.0), None);
-        for (font, scale) in layout.fonts.iter().zip(&layout.scales) {
+        if font(DEFAULT_FAMILY, false, false).is_none() {
+            return;
+        }
+        let latin = layout("Hello 1920 × 1080", &style(20.0), None);
+        assert_eq!(
+            latin.fonts.len(),
+            1,
+            "pure Latin text must not attach unused fallback fonts"
+        );
+        let mixed = layout("A中", &style(20.0), None);
+        for (font, scale) in mixed.fonts.iter().zip(&mixed.scales) {
             let scaled = font.as_scaled(*scale);
-            assert!(layout.ascent >= scaled.ascent());
-            assert!(layout.line_height >= layout.ascent - scaled.descent());
+            assert!(mixed.ascent >= scaled.ascent());
+            assert!(mixed.line_height >= mixed.ascent - scaled.descent());
         }
     }
 
     #[test]
     fn line_spacing_uses_only_the_chosen_fonts_line_gap() {
-        let layout = layout("A", &style(100.0), None);
+        if font(DEFAULT_FAMILY, false, false).is_none() {
+            return;
+        }
+        let layout = layout("A中", &style(100.0), None);
         let descent = layout
             .fonts
             .iter()

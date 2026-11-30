@@ -3,9 +3,11 @@
 //! (wrapping). Click a capture to open it, Ctrl+click to pick it.
 
 use super::main_common::{
-    act, brand_text, choice_box, command, solid, with_context_menu, Ctx, Theme, Tone, ORANGE,
+    act, brand_text, choice_box, command, solid, with_lazy_context_menu, Ctx, Theme, Tone, ORANGE,
     TRANSPARENT, WHITE,
 };
+#[cfg(windows)]
+use super::main_common::retain_in_scope;
 use crate::vm::{LibraryItemFields, LibraryItemViewModel, MainViewModelSink};
 use rustolonia::{
     AnyEl, Border, Button, Dock, DockPanel, El, Ellipse, FontWeight, Grid, HorizontalAlignment,
@@ -186,15 +188,21 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
     }) else {
         return Panel::el().into();
     };
-    let on =
-        move |f: fn(&mut dyn LibraryItemViewModel) -> Result<()>| act(move || on_item(s, key, f));
     let get = move |f: fn(&LibraryItemFields) -> bool| move || fields.with(f);
     let height = move || fields.with(|f| f.thumb_height);
     let thumbnail = Image::el()
         .stretch(Stretch::Uniform)
         .height(height)
         .with_op(move |_, image| {
-            let image = image.clone();
+            // Detach the bitmap immediately when a tile is removed so Avalonia
+            // can collect its thumbnail without waiting on the full visual tree.
+            struct ImageGuard(Image);
+            impl Drop for ImageGuard {
+                fn drop(&mut self) {
+                    let _ = self.0.set_source("");
+                }
+            }
+            let image = ImageGuard(image.clone());
             let mut loaded = None;
             rustolonia::Effect::new(move || {
                 // Thumbnails that are not there yet show nothing (ThumbnailConverter).
@@ -203,7 +211,7 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                     && !thumbnail.0.is_empty()
                     && std::path::Path::new(&thumbnail.0).is_file()
                 {
-                    image.set_source(&thumbnail.0)?;
+                    image.0.set_source(&thumbnail.0)?;
                     loaded = Some(thumbnail);
                 }
                 Ok(())
@@ -298,16 +306,22 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
         .tool_tip_tip(move || fields.with(|f| f.info.clone()))
         .child(content);
     #[cfg(windows)]
-    let card = card
-        .on_pointer_entered(move |_| fields.with(|f| crate::drag_out::hover(&f.path_identity)))
-        .on_pointer_exited(move |_| fields.with(|f| crate::drag_out::leave(&f.path_identity)))
-        .on_tapped(move |args| {
+    let card = card.with_op(move |_, border| {
+        let entered = border.subscribe_pointer_entered(move |_| {
+            fields.with(|f| crate::drag_out::hover(&f.path_identity));
+        })?;
+        let exited = border.subscribe_pointer_exited(move |_| {
+            fields.with(|f| crate::drag_out::leave(&f.path_identity));
+        })?;
+        let tapped = border.subscribe_tapped(move |args| {
             if args.key_modifiers.contains(crate::ui::COMMAND_MODIFIER) {
                 on_item(s, key, |m| m.toggle_select());
             } else {
                 on_item(s, key, |m| m.open());
             }
-        });
+        })?;
+        retain_in_scope(vec![entered, exited, tapped])
+    });
     #[cfg(target_os = "macos")]
     let card = {
         use std::sync::atomic::{AtomicI64, Ordering};
@@ -330,57 +344,62 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
             crate::file_drag_macos::register_tile(control, path, suppress_tap, tapped)
         })
     };
-    let items: Vec<AnyEl> = vec![
-        MenuItem::el()
-            .header("Copy")
-            .command(on(|m| m.copy()))
-            .into(),
-        Separator::el().into(),
-        MenuItem::el()
-            .header("Pin / unpin")
-            .command(on(|m| m.toggle_pin()))
-            .into(),
-        MenuItem::el()
-            .header("Rename")
-            .item(edit_row(
-                s,
-                key,
-                "",
-                move || fields.with(|f| f.new_name.clone()),
-                "Rename",
-                |m, text| m.rename(text),
-            ))
-            .into(),
-        MenuItem::el()
-            .header("Tags")
-            .item(edit_row(
-                s,
-                key,
-                "tag, another tag",
-                move || fields.with(|f| f.tag_text.clone()),
-                "Set",
-                |m, text| m.set_tags(text),
-            ))
-            .into(),
-        MenuItem::el()
-            .header(crate::ui::shortcut("Pick (Ctrl+click)"))
-            .command(on(|m| m.toggle_select()))
-            .into(),
-        MenuItem::el()
-            .header("Show in folder")
-            .command(on(|m| m.show_in_folder()))
-            .into(),
-        Separator::el().into(),
-        MenuItem::el()
-            .header("Close from tray")
-            .command(on(|m| m.close()))
-            .into(),
-        MenuItem::el()
-            .header("Delete")
-            .command(on(|m| m.delete()))
-            .into(),
-    ];
-    with_context_menu(card, items).into()
+    with_lazy_context_menu(card, move || {
+        let on = move |f: fn(&mut dyn LibraryItemViewModel) -> Result<()>| {
+            act(move || on_item(s, key, f))
+        };
+        vec![
+            MenuItem::el()
+                .header("Copy")
+                .command(on(|m| m.copy()))
+                .into(),
+            Separator::el().into(),
+            MenuItem::el()
+                .header("Pin / unpin")
+                .command(on(|m| m.toggle_pin()))
+                .into(),
+            MenuItem::el()
+                .header("Rename")
+                .item(edit_row(
+                    s,
+                    key,
+                    "",
+                    move || fields.with(|f| f.new_name.clone()),
+                    "Rename",
+                    |m, text| m.rename(text),
+                ))
+                .into(),
+            MenuItem::el()
+                .header("Tags")
+                .item(edit_row(
+                    s,
+                    key,
+                    "tag, another tag",
+                    move || fields.with(|f| f.tag_text.clone()),
+                    "Set",
+                    |m, text| m.set_tags(text),
+                ))
+                .into(),
+            MenuItem::el()
+                .header(crate::ui::shortcut("Pick (Ctrl+click)"))
+                .command(on(|m| m.toggle_select()))
+                .into(),
+            MenuItem::el()
+                .header("Show in folder")
+                .command(on(|m| m.show_in_folder()))
+                .into(),
+            Separator::el().into(),
+            MenuItem::el()
+                .header("Close from tray")
+                .command(on(|m| m.close()))
+                .into(),
+            MenuItem::el()
+                .header("Delete")
+                .command(on(|m| m.delete()))
+                .into(),
+        ]
+    })
+    .into()
 }
 
 /// A submenu row with a text box and a button that sends its text.

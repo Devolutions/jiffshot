@@ -1,13 +1,12 @@
 //! The selection overlay (the `overlay` signal), one window per monitor, and
 //! Screen Draw (the `screen_draw` signal).
 //!
-//! The overlay's windows are made ahead of time (at startup, see
-//! [`install`]) and only hidden natively between captures, so putting the
-//! overlay up is loading the new screenshot, letting it render, and a
-//! native show, not a full Avalonia show. They are taken down as soon as the
-//! selection is made, and again when the capture side says so. The capture
-//! side owns the selection; the windows send it their input and draw what
-//! it says (see [`overlay_api`]).
+//! Overlay windows are created on demand for the first capture and kept hidden
+//! briefly (`IDLE_CLOSE_AFTER`) so back-to-back captures are immediate; once
+//! idle they are closed so their full-screen GPU swapchains are freed. They are
+//! taken down as soon as the selection is made, and again when the capture side
+//! says so. The capture side owns the selection; the windows send it their
+//! input and draw what it says (see [`overlay_api`]).
 
 pub(super) mod overlay_api;
 mod overlay_view;
@@ -29,6 +28,10 @@ use std::time::Duration;
 /// rendered" notification; a timer this short completes on a later
 /// dispatcher turn, measured at 20–30 ms after the load (about a frame).
 const FRAME_WAIT: Duration = Duration::from_millis(1);
+
+/// How long hidden selection-overlay windows stay warm after a capture ends
+/// before closing to release their full-screen GPU swapchains.
+const IDLE_CLOSE_AFTER: Duration = Duration::from_secs(15);
 
 /// Screen Draw's fading marks are re-rendered this often.
 const FADE_TICK: Duration = Duration::from_millis(40);
@@ -139,6 +142,8 @@ struct Host {
     windows: Vec<MonitorWindow>,
     session: Option<Session>,
     next_window_id: u64,
+    /// Bumped when a session starts or ends so stale idle-close timers cancel.
+    idle_generation: u64,
 }
 
 impl Host {
@@ -523,6 +528,7 @@ fn apply(json: &str) {
         if session.input(api::REFRESH, cursor.0 as f64, cursor.1 as f64, 0, 0) {
             return Ok(None);
         }
+        host.idle_generation = host.idle_generation.wrapping_add(1);
         host.session = Some(session);
         for &monitor in &monitors {
             let i = host.window_for(&scope, monitor)
@@ -624,32 +630,86 @@ fn show(id: u64, cursor: (i32, i32)) {
     api::shown(id);
 }
 
-/// Takes the overlay down (the windows stay, hidden).
+/// Takes the overlay down (hides its windows immediately, then closes them
+/// once idle for [`IDLE_CLOSE_AFTER`]).
 fn end() {
     end_matching(None);
 }
 
 fn end_matching(id: Option<u64>) {
-    let hwnds = HOST.with(|h| {
-        let Ok(mut host) = h.try_borrow_mut() else { return Vec::new() };
+    let (hwnds, idle_timer) = HOST.with(|h| {
+        let Ok(mut host) = h.try_borrow_mut() else {
+            return (Vec::new(), None);
+        };
         if id.is_some_and(|id| host.session.as_ref().is_none_or(|session| session.id != id)) {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         if host.session.take().is_none() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
-        let Some(scope) = host.scope() else { return Vec::new() };
-        host.windows
+        let Some(scope) = host.scope() else {
+            return (Vec::new(), None);
+        };
+        host.idle_generation = host.idle_generation.wrapping_add(1);
+        let generation = host.idle_generation;
+        let hwnds = host
+            .windows
             .iter_mut()
             .map(|w| {
                 let _ = w.unload();
                 w.hwnd(&scope)
             })
-            .collect()
+            .collect();
+        let timer = (!host.windows.is_empty()).then_some((scope, generation));
+        (hwnds, timer)
     });
     for hwnd in hwnds {
         native::hide(hwnd);
     }
+    if let Some((scope, generation)) = idle_timer {
+        let waiter = scope.clone();
+        let _ = scope.spawn(async move {
+            if let Ok(delay) = waiter.delay(IDLE_CLOSE_AFTER) {
+                let _ = delay.await;
+            }
+            close_idle_windows(generation);
+        });
+    }
+}
+
+/// Closes cached hidden overlay windows when no newer session has started.
+fn close_idle_windows(generation: u64) {
+    let windows = HOST.with(|h| {
+        let Ok(mut host) = h.try_borrow_mut() else {
+            return Vec::new();
+        };
+        if host.session.is_some() || host.idle_generation != generation {
+            return Vec::new();
+        }
+        std::mem::take(&mut host.windows)
+    });
+    for window in windows {
+        window.close();
+    }
+}
+
+/// Closes any cached hidden overlay windows immediately, for UI self-tests.
+pub(super) fn close_idle_for_selftest() -> usize {
+    let windows = HOST.with(|h| {
+        let Ok(mut host) = h.try_borrow_mut() else {
+            return Vec::new();
+        };
+        if host.session.is_some() {
+            return Vec::new();
+        }
+        host.idle_generation = host.idle_generation.wrapping_add(1);
+        std::mem::take(&mut host.windows)
+    });
+    let count = windows.len();
+    for window in windows {
+        window.close();
+    }
+    count
 }
 
 #[cfg(test)]
@@ -811,56 +871,6 @@ mod tests {
         assert_eq!(draw_viewport_point(50.25, 26.5, viewport, (200, 100)), Some((100.0, 50.0)));
         assert_eq!(draw_viewport_point(0.0, 1.0, viewport, (200, 100)), Some((-0.5, -1.0)));
     }
-}
-
-/// Makes (or keeps) a hidden window per screen, so the first capture is
-/// quick too.
-fn prepare() {
-    #[cfg(target_os = "macos")]
-    let layout = match jiffshot_capture::screen::DisplayLayout::current() {
-        Ok(layout) => layout,
-        Err(error) => {
-            eprintln!("overlay: could not prepare selection windows: {error}");
-            return;
-        }
-    };
-    #[cfg(target_os = "macos")]
-    let monitors = layout.monitors().to_vec();
-    #[cfg(windows)]
-    let monitors = jiffshot_capture::screen::monitors();
-    HOST.with(|h| {
-        let Ok(mut host) = h.try_borrow_mut() else { return };
-        let Some(scope) = host.scope() else { return };
-        for m in monitors {
-            #[cfg(target_os = "macos")]
-            let mapping = layout.monitor_mapping(&m);
-            #[cfg(windows)]
-            let mapping = CaptureMapping::identity(m.rect)
-                .ok_or_else(|| std::io::Error::other("invalid monitor dimensions"));
-            let mapping = match mapping {
-                Ok(mapping) => mapping,
-                Err(error) => {
-                    eprintln!("overlay: no window for {:?}: {error}", m.rect);
-                    continue;
-                }
-            };
-            #[cfg(target_os = "macos")]
-            let scale = layout.desktop_scale();
-            #[cfg(windows)]
-            let scale = m.desktop_scale();
-            if let Err(error) = host.window_for(
-                &scope,
-                OverlayMonitor {
-                    rect: m.rect,
-                    scale,
-                    pixels: mapping.size(),
-                    mapping,
-                },
-            ) {
-                eprintln!("overlay: no window for {:?}: {error:?}", m.rect);
-            }
-        }
-    });
 }
 
 // ---- Screen Draw ------------------------------------------------------------------
@@ -1415,9 +1425,5 @@ pub fn install(scope: &AppScope) -> Result<()> {
         let scope = draw_scope.clone();
         draw_scope.post(move || apply_draw(&scope, &json))
     })?;
-    // The overlay's windows, made while idle so the first capture is quick.
-    if std::env::var_os("JIFFSHOT_UITEST").is_none() {
-        scope.post(prepare)?;
-    }
     Ok(())
 }

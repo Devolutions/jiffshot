@@ -7,10 +7,11 @@ use crate::ui::dark_blue;
 use crate::ui::UiOnly;
 use crate::vm::{MainViewModel, MainViewModelSink};
 use rustolonia::{
-    AnyEl, AppScope, Brush, Button, Color, ComboBox, ComboBoxItem, Command, ContextMenu, Control, Effect, El, FontWeight, ItemList, ReactiveScope, Rectangle, Result, Signal, TextBlock, TextBox, Upcast,
+    AnyEl, AppScope, Brush, Button, Color, ComboBox, ComboBoxItem, Command, ContextMenu, Control, Effect, El, EventSubscription, FontWeight, ItemList, ReactiveScope, Rectangle, Result, Signal, TextBlock, TextBox, Upcast,
     Variant,
 };
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -249,6 +250,120 @@ where
     el.with_op(move |scope, control| {
         let menu = ContextMenu::el().items_iter(items).build(scope)?;
         Upcast::<Control>::upcast_ref(control).set_context_menu(Some(&menu))
+    })
+}
+
+/// Keeps event subscriptions alive only for the current [`ReactiveScope`].
+/// Unlike `El::on_*` helpers (which retain subscriptions in `AppScope` for the
+/// life of the process), these unsubscribe when a dynamic list item is removed.
+#[cfg(windows)]
+pub fn retain_in_scope(subs: Vec<EventSubscription>) -> Result<()> {
+    Effect::new(move || {
+        let _keep = &subs;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Gives the control a context menu whose items are built only while the menu
+/// is open, and torn down once it closes. Both the menu subscriptions and its
+/// opened items are tied to the current [`ReactiveScope`], so dynamic list
+/// items do not eagerly instantiate or leak idle menu controls.
+pub fn with_lazy_context_menu<T, F>(el: El<T>, build: F) -> El<T>
+where
+    T: Upcast<Control> + 'static,
+    F: Fn() -> Vec<AnyEl> + 'static,
+{
+    el.with_op(move |scope, control| {
+        let menu = ContextMenu::new()?;
+        Upcast::<Control>::upcast_ref(control).set_context_menu(Some(&menu))?;
+        let state = Rc::new(RefCell::new(None::<ReactiveScope>));
+        let build = Rc::new(build);
+
+        let open_scope = scope.clone();
+        let open_menu = UiOnly::new(menu.clone());
+        let open_state = UiOnly::new(state.clone());
+        let open_build = UiOnly::new(build);
+        let opening = menu.subscribe_opening(move |_| {
+            if let Some(previous) = open_state.get().borrow_mut().take() {
+                previous.dispose();
+            }
+            let reactive = ReactiveScope::new();
+            let controls = reactive.run(|| {
+                (open_build.get())()
+                    .into_iter()
+                    .map(|item| item.build(&open_scope))
+                    .collect::<Result<Vec<_>>>()
+            });
+            *open_state.get().borrow_mut() = Some(reactive);
+            if let Ok(controls) = controls {
+                if let Ok(list) = open_menu.get().items() {
+                    let _ = list.clear();
+                    for item in controls {
+                        let _ = list.add(item);
+                    }
+                }
+            }
+        })?;
+
+        let close_scope = scope.clone();
+        let close_menu = UiOnly::new(menu.clone());
+        let close_state = UiOnly::new(state.clone());
+        let closed = menu.subscribe_closed(move |_| {
+            let menu = close_menu.clone();
+            let state = close_state.clone();
+            // Defer teardown by one dispatcher turn so a clicked MenuItem
+            // command executes before its items are cleared.
+            let _ = close_scope.post(move || {
+                if menu.get().is_open().unwrap_or(false) {
+                    return;
+                }
+                if let Ok(list) = menu.get().items() {
+                    let _ = list.clear();
+                }
+                if let Some(reactive) = state.get().borrow_mut().take() {
+                    reactive.dispose();
+                }
+            });
+        })?;
+
+        struct Cleanup {
+            scope: AppScope,
+            control: Control,
+            menu: ContextMenu,
+            state: Rc<RefCell<Option<ReactiveScope>>>,
+            _subs: [EventSubscription; 2],
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(list) = self.menu.items() {
+                    let _ = list.clear();
+                }
+                let _ = self.control.set_context_menu(None);
+                if let Some(reactive) = self.state.borrow_mut().take() {
+                    // Drop may run inside ReactiveScope::dispose; defer
+                    // disposing the menu's scope to avoid re-entering it.
+                    let pending = UiOnly::new(Cell::new(Some(reactive)));
+                    let _ = self.scope.post(move || {
+                        if let Some(reactive) = pending.get().take() {
+                            reactive.dispose();
+                        }
+                    });
+                }
+            }
+        }
+        let cleanup = Cleanup {
+            scope: scope.clone(),
+            control: Upcast::<Control>::upcast_ref(control).clone(),
+            menu,
+            state,
+            _subs: [opening, closed],
+        };
+        Effect::new(move || {
+            let _keep = &cleanup;
+            Ok(())
+        })?;
+        Ok(())
     })
 }
 
