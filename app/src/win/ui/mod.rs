@@ -12,7 +12,7 @@ pub mod canvas_view;
 pub(crate) mod capture_visibility;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) mod capture_view;
-mod dark_blue;
+pub(crate) mod dark_blue;
 #[cfg(windows)]
 mod editor_placement;
 pub mod dialogs;
@@ -35,7 +35,7 @@ mod prefs_window;
 mod permissions_macos;
 #[cfg(any(windows, target_os = "macos"))]
 mod selftest;
-mod theme_kit;
+pub(crate) mod theme_kit;
 #[cfg(any(windows, target_os = "macos"))]
 mod toast;
 #[cfg(any(windows, target_os = "macos"))]
@@ -250,16 +250,25 @@ pub fn mount_main_window(
     }
     let binding = MainBinding::new(model)?;
     MAIN.with(|m| *m.borrow_mut() = Some(binding.clone()));
-    // Keep the application theme synced even while the editor window is deferred.
+    // Keep the application theme and active desktop palette synced even while
+    // the editor window is deferred.
+    theme_kit::init(scope);
+    #[cfg(target_os = "linux")]
+    {
+        let watch_scope = scope.clone();
+        crate::linux::theme::register_refresh_hook(move || {
+            let scope = watch_scope.clone();
+            let _ = watch_scope.post(move || {
+                let _ = theme_kit::refresh_active_theme(&scope);
+            });
+        });
+        crate::linux::theme::start_watchers();
+    }
     let theme_scope = scope.clone();
     let theme_signal = binding.sink.theme;
     rustolonia::Effect::new(move || {
-        let variant = match theme_signal.get().as_str() {
-            "Light" => rustolonia::ThemeVariant::Light,
-            "System" => rustolonia::ThemeVariant::Default,
-            _ => rustolonia::ThemeVariant::Dark,
-        };
-        theme_scope.set_requested_theme_variant(variant)
+        let preference = theme_signal.get();
+        theme_kit::apply_preference(&theme_scope, &preference)
     })?;
     let lazy_idle_test = std::env::var_os("JIFFSHOT_UITEST_IDLE").is_some();
     let eager_editor = show

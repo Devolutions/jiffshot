@@ -564,6 +564,9 @@ not promises hidden behind a success response.
 - Linux returns the saved MP4 path from `record stop`. If the marker sidecar
   cannot be written, the command reports the error and the saved MP4's path;
   the recording is not discarded.
+- `theme status` and `theme reload` inspect or immediately re-apply the active
+  desktop / Omarchy theme palette (for example from
+  `~/.config/omarchy/hooks/theme-set.d/` with `jiffshot-cli --no-launch theme reload`).
 
 ## macOS notes
 

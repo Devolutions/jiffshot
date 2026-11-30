@@ -97,7 +97,7 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// `#AARRGGBB` in the dark and the light theme.
+    /// `#AARRGGBB` in the built-in dark and light themes.
     pub(super) fn argb(self, dark: bool) -> u32 {
         let (dark_argb, light_argb) = match self {
             Tone::Window => (dark_blue::windows_or(dark_blue::WINDOW, 0xFF1B1C1F), 0xFFF9F9F9),
@@ -118,10 +118,27 @@ impl Tone {
             light_argb
         }
     }
+
+    /// `#AARRGGBB` from a custom desktop [`crate::desktop_theme::Surface`].
+    pub(super) fn in_surface(self, surface: &crate::ui::theme_kit::Surface) -> u32 {
+        match self {
+            Tone::Window => surface.window,
+            Tone::Panel => surface.panel,
+            Tone::Tray => surface.tray,
+            Tone::Chip => surface.card,
+            Tone::Well => surface.hover,
+            Tone::Border => surface.border,
+            Tone::BorderStrong => surface.input_border,
+            Tone::Muted => surface.muted_text,
+            Tone::Caption => surface.caption,
+            Tone::Subtle => surface.secondary_text,
+            Tone::Text => surface.text,
+        }
+    }
 }
 
 /// Whether the window shows its dark colors; follows the application's
-/// actual theme variant.
+/// actual theme variant and any active desktop palette.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub dark: Signal<bool>,
@@ -133,9 +150,20 @@ impl Theme {
         Self { dark: Signal::new(true) }
     }
 
+    /// `#AARRGGBB` for `tone` now, tracked across dark/light and desktop-palette changes.
+    pub fn argb(self, tone: Tone) -> u32 {
+        let dark = self.dark.get();
+        let resolved = crate::ui::theme_kit::active_theme();
+        if resolved.custom_palette && resolved.dark == dark {
+            tone.in_surface(&resolved.surface)
+        } else {
+            tone.argb(dark)
+        }
+    }
+
     /// `tone` now, tracked.
     pub fn get(self, tone: Tone) -> Brush {
-        solid(tone.argb(self.dark.get()))
+        solid(self.argb(tone))
     }
 
     /// A brush binding that follows the theme.
@@ -151,10 +179,15 @@ pub fn solid(argb: u32) -> Brush {
 
 pub const TRANSPARENT: u32 = 0x00000000;
 pub const WHITE: u32 = 0xFFFFFFFF;
-/// The Devolutions brand accent for the current theme and platform.
+/// The brand or active desktop accent for the current theme and platform.
 pub fn brand_accent(theme: Theme) -> u32 {
+    let dark = theme.dark.get();
+    let resolved = crate::ui::theme_kit::active_theme();
+    if resolved.custom_palette && resolved.dark == dark {
+        return resolved.surface.accent;
+    }
     if cfg!(windows) {
-        if theme.dark.get() { dark_blue::ACCENT } else { 0xFF0068C3 }
+        if dark { dark_blue::ACCENT } else { 0xFF0068C3 }
     } else {
         0xFF2F5DA8
     }
@@ -162,11 +195,36 @@ pub fn brand_accent(theme: Theme) -> u32 {
 
 /// The foreground brand color for indicators that need stronger contrast.
 pub fn brand_text(theme: Theme) -> u32 {
+    let dark = theme.dark.get();
+    let resolved = crate::ui::theme_kit::active_theme();
+    if resolved.custom_palette && resolved.dark == dark {
+        return resolved.surface.accent_text;
+    }
     if cfg!(windows) {
-        if theme.dark.get() { dark_blue::ACCENT_TEXT } else { 0xFF0068C3 }
+        if dark { dark_blue::ACCENT_TEXT } else { 0xFF0068C3 }
     } else {
         0xFF3D8BFF
     }
+}
+
+/// Foreground ink on top of [`brand_accent`].
+pub fn brand_foreground(theme: Theme) -> u32 {
+    let dark = theme.dark.get();
+    let resolved = crate::ui::theme_kit::active_theme();
+    if resolved.custom_palette && resolved.dark == dark {
+        return resolved.surface.accent_foreground;
+    }
+    WHITE
+}
+
+/// Selection tint for active light-mode tool buttons and highlights.
+pub fn brand_selection(theme: Theme) -> u32 {
+    let dark = theme.dark.get();
+    let resolved = crate::ui::theme_kit::active_theme();
+    if resolved.custom_palette && resolved.dark == dark {
+        return resolved.surface.selection;
+    }
+    0xFFDCEEFF
 }
 /// Picked captures, favorites and unsaved edits.
 pub const ORANGE: u32 = 0xFFF5A623;

@@ -1059,7 +1059,7 @@ fn validate_global_capture_shortcut(shortcut: &str) -> Result<&str, String> {
 
 fn set_theme_in(path: &Path, theme: &str) -> Result<(), String> {
     if !is_supported_theme(theme) {
-        return Err("theme must be Dark, Light, or System".to_owned());
+        return Err("theme must be Dark, Light, System, or Omarchy".to_owned());
     }
     let _lock = lock_settings(path)?;
     let mut settings = read_settings(path)?;
@@ -1074,11 +1074,11 @@ fn theme_from_settings(settings: &Map<String, Value>) -> Result<&str, String> {
     theme
         .as_str()
         .filter(|theme| is_supported_theme(theme))
-        .ok_or_else(|| "the configured theme must be Dark, Light, or System".to_owned())
+        .ok_or_else(|| "the configured theme must be Dark, Light, System, or Omarchy".to_owned())
 }
 
 fn is_supported_theme(theme: &str) -> bool {
-    matches!(theme, "Dark" | "Light" | "System")
+    crate::desktop_theme::is_supported_theme(theme)
 }
 
 fn settings_path() -> Result<PathBuf, String> {
@@ -2509,6 +2509,12 @@ mod tests {
             Value::String("/tmp/custom captures".to_owned()),
         );
         write_settings(&path, &settings).expect("other preferences should be written");
+        set_theme_in(&path, "Omarchy").expect("Omarchy theme should save");
+        let saved_omarchy = read_settings(&path).expect("preferences should be readable");
+        assert_eq!(
+            theme_from_settings(&saved_omarchy).expect("Omarchy theme should load"),
+            "Omarchy",
+        );
         set_theme_in(&path, "Light").expect("supported theme should save");
 
         let saved = read_settings(&path).expect("preferences should be readable");

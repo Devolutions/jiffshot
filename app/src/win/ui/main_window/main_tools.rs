@@ -2,7 +2,10 @@
 //! order, then More with the rest; right-click a tool to move or hide it)
 //! and the Effects panel.
 
-use super::main_common::{act, action, brand_accent, brand_text, chip, note, retain_in_scope, run, section, solid, with_lazy_context_menu, Ctx, Tone, TRANSPARENT, WHITE};
+use super::main_common::{
+    act, action, brand_accent, brand_foreground, brand_selection, brand_text, chip, note,
+    retain_in_scope, run, section, solid, with_lazy_context_menu, Ctx, Tone, TRANSPARENT,
+};
 use super::super::icons::vector as vicons;
 use crate::ui::UiOnly;
 use crate::vm::MainViewModelSink;
@@ -187,7 +190,7 @@ fn tool_content(sink: MainViewModelSink, theme: super::main_common::Theme, path_
                 .data(path_data)
                 .stroke(move || {
                     Some(if glyph_active() && theme.dark.get() {
-                        solid(WHITE)
+                        solid(brand_foreground(theme))
                     } else {
                         theme.get(Tone::Text)
                     })
@@ -209,7 +212,7 @@ fn tool_content(sink: MainViewModelSink, theme: super::main_common::Theme, path_
                 .foreground(move || {
                     if active() {
                         if theme.dark.get() {
-                            solid(WHITE)
+                            solid(brand_foreground(theme))
                         } else {
                             theme.get(Tone::Text)
                         }
@@ -266,7 +269,7 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
                         brand_accent(theme)
                     }
                 } else {
-                    0xFFDCEEFF
+                    brand_selection(theme)
                 })
             } else {
                 solid(TRANSPARENT)

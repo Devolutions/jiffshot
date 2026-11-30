@@ -268,6 +268,8 @@ AVAILABLE ON LINUX
                  [--captions-from-recording] [--idle-after N --idle-mode speed|cut] [--overlays JSON]
     video join --segments JSON --out FILE.mp4 [--duration N] [--transition S] [--captions-from-recording]
     video edit PLAN.json                execute an edit plan
+    theme status                        current color theme and resolved palette
+    theme reload                        reload the active desktop or Omarchy theme
     run FILE.json                       run a scripted sequence
     call COMMAND [JSON]                 send a raw command
 
@@ -481,7 +483,7 @@ const POSITIONALS: &[(&str, &[&str])] = &[
 
 /// Command groups written as two words (`record start`).
 const GROUPS: &[&str] = &[
-    "record", "steps", "wait", "doc", "video", "capture", "library",
+    "record", "steps", "wait", "doc", "video", "capture", "library", "theme",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1355,6 +1357,25 @@ pub(super) fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_theme_reload_and_status_commands() {
+        let cwd = Path::new(".");
+        assert_eq!(
+            parse(&["theme".into(), "reload".into()], cwd).expect("parse theme reload"),
+            Action::Call {
+                command: "theme.reload".into(),
+                args: Map::new(),
+            }
+        );
+        assert_eq!(
+            parse(&["theme".into(), "status".into()], cwd).expect("parse theme status"),
+            Action::Call {
+                command: "theme.status".into(),
+                args: Map::new(),
+            }
+        );
+    }
 
     #[cfg(windows)]
     #[test]

@@ -303,7 +303,7 @@ pub fn prefs_row(
     inputs: &mut Vec<Input>,
     subs: &Subscriptions,
 ) -> Result<Control> {
-    use crate::ui::theme_kit::{solid, with_role, ButtonRole, Surface};
+    use crate::ui::theme_kit::{solid, surface_for, with_role, ButtonRole};
 
     let control = match row {
         Row::Number { label, value, min, max } => {
@@ -400,7 +400,7 @@ pub fn prefs_row(
                         .text(text.clone())
                         .font_size(12.0)
                         .text_wrapping(TextWrapping::Wrap)
-                        .foreground(move || solid(Surface::for_theme(dark.get()).muted_text)),
+                        .foreground(move || solid(surface_for(dark.get()).muted_text)),
                 )
                 .build(scope)?
                 .upcast()
@@ -420,7 +420,7 @@ fn prefs_labeled(
     subtitle: Option<&str>,
     control: Control,
 ) -> Result<Control> {
-    use crate::ui::theme_kit::{solid, Surface};
+    use crate::ui::theme_kit::{solid, surface_for};
 
     let labels = StackPanel::el()
         .spacing(2.0)
@@ -431,7 +431,7 @@ fn prefs_labeled(
                 .text(label.to_owned())
                 .font_size(13.0)
                 .text_wrapping(TextWrapping::Wrap)
-                .foreground(move || solid(Surface::for_theme(dark.get()).text)),
+                .foreground(move || solid(surface_for(dark.get()).text)),
         );
     let labels = match subtitle.filter(|s| !s.is_empty()) {
         Some(sub) => labels.child(
@@ -439,7 +439,7 @@ fn prefs_labeled(
                 .text(sub.to_owned())
                 .font_size(11.5)
                 .text_wrapping(TextWrapping::Wrap)
-                .foreground(move || solid(Surface::for_theme(dark.get()).muted_text)),
+                .foreground(move || solid(surface_for(dark.get()).muted_text)),
         ),
         None => labels,
     };

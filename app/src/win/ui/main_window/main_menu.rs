@@ -310,7 +310,7 @@ fn view_menu(ctx: &Ctx) -> MenuEntry {
             toggle("Recent captures _tray", s.show_tray.local()),
             toggle("Toolbar labe_ls", s.tool_labels.local()),
             cmd("Show _all tools in their usual order", s.reset_toolbar_enabled.local(), |m| m.reset_toolbar(), None),
-            cmd("_Theme: dark / light / system", s.cycle_theme_enabled.local(), |m| m.cycle_theme(), None),
+            cmd(crate::desktop_theme::menu_cycle_label(), s.cycle_theme_enabled.local(), |m| m.cycle_theme(), None),
         ],
     )
 }

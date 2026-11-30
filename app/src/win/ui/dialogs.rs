@@ -3,7 +3,7 @@
 
 use super::capture_view::parts::{self, Subscriptions};
 use super::icons::vector as vicons;
-use super::theme_kit::{apply_role_to_control, bind_window_theme, solid, with_role, ButtonRole, Surface};
+use super::theme_kit::{apply_role_to_control, bind_window_theme, solid, surface_for, with_role, ButtonRole};
 use rustolonia::{
     AnyEl, AppScope, AsControl, Border, Button, CheckBox, Dock, DockPanel, Effect, FontWeight, Grid, HorizontalAlignment, NumericUpDown, Orientation, Path,
     ReactiveScope, Result, ScrollBarVisibility, ScrollViewer, Signal, StackPanel, TextBlock, TextWrapping, Thickness, VerticalAlignment, Window, WindowStartupLocation,
@@ -68,8 +68,8 @@ fn frame(scope: &AppScope, title: &str, dark: Signal<bool>, body: &impl AsContro
 
     let footer = Border::el()
         .dock_panel_dock(Dock::Bottom)
-        .background(move || solid(Surface::for_theme(dark.get()).panel))
-        .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+        .background(move || solid(surface_for(dark.get()).panel))
+        .border_brush(move || solid(surface_for(dark.get()).border))
         .border_thickness((0.0, 1.0, 0.0, 0.0))
         .padding((22.0, 12.0))
         .child(AnyEl::from_control(buttons))
@@ -95,8 +95,8 @@ fn card(scope: &AppScope, dark: Signal<bool>, inner: &impl AsControl, padding: (
         .corner_radius(8.0)
         .border_thickness(1.0)
         .padding(padding)
-        .background(move || solid(Surface::for_theme(dark.get()).card))
-        .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+        .background(move || solid(surface_for(dark.get()).card))
+        .border_brush(move || solid(surface_for(dark.get()).border))
         .build(scope)?;
     border.set_child(inner)?;
     Ok(border)
@@ -134,7 +134,7 @@ fn label(scope: &AppScope, dark: Signal<bool>, text: &str) -> Result<TextBlock> 
         .font_size(13.0)
         .vertical_alignment(VerticalAlignment::Center)
         .margin((0.0, 0.0, 18.0, 0.0))
-        .foreground(move || solid(Surface::for_theme(dark.get()).text))
+        .foreground(move || solid(surface_for(dark.get()).text))
         .build(scope)
 }
 
@@ -145,7 +145,7 @@ fn note(scope: &AppScope, dark: Signal<bool>, text: &str) -> Result<TextBlock> {
         .text_wrapping(TextWrapping::Wrap)
         .max_width(400.0)
         .margin((2.0, 8.0, 2.0, 0.0))
-        .foreground(move || solid(Surface::for_theme(dark.get()).muted_text))
+        .foreground(move || solid(surface_for(dark.get()).muted_text))
         .build(scope)
 }
 
@@ -267,7 +267,7 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
         form.children()?.add(
             Border::el()
                 .height(1.0)
-                .background(move || solid(Surface::for_theme(dark.get()).divider))
+                .background(move || solid(surface_for(dark.get()).divider))
                 .build(scope)?,
         )?;
         form.children()?.add(keep)?;
@@ -281,7 +281,7 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
                 .font_size(12.5)
                 .font_weight(FontWeight::DemiBold)
                 .margin((2.0, 0.0, 0.0, 10.0))
-                .foreground(move || solid(Surface::for_theme(dark.get()).secondary_text))
+                .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
         children.add(card(scope, dark, &form, (16.0, 14.0))?)?;
@@ -325,7 +325,7 @@ pub fn trim(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl FnOnce(
                 .font_size(12.5)
                 .font_weight(FontWeight::DemiBold)
                 .margin((2.0, 0.0, 0.0, 10.0))
-                .foreground(move || solid(Surface::for_theme(dark.get()).secondary_text))
+                .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
         let grid = rows(scope, dark, &[("Left", &left), ("Top", &top), ("Right", &right), ("Bottom", &bottom)])?;
@@ -394,7 +394,7 @@ pub fn keyboard_shortcuts(scope: &AppScope, owner: &Window) -> Result<()> {
                 list_children.add(
                     Border::el()
                         .height(1.0)
-                        .background(move || solid(Surface::for_theme(dark.get()).divider))
+                        .background(move || solid(surface_for(dark.get()).divider))
                         .build(scope)?,
                 )?;
             }
@@ -406,20 +406,20 @@ pub fn keyboard_shortcuts(scope: &AppScope, owner: &Window) -> Result<()> {
                 .margin((18.0, 0.0, 0.0, 0.0))
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Center)
-                .background(move || solid(Surface::for_theme(dark.get()).window))
-                .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+                .background(move || solid(surface_for(dark.get()).window))
+                .border_brush(move || solid(surface_for(dark.get()).border))
                 .child(
                     TextBlock::el()
                         .text(super::shortcut(keys))
                         .font_size(11.5)
                         .font_family("Consolas, Cascadia Mono, monospace")
-                        .foreground(move || solid(Surface::for_theme(dark.get()).secondary_text)),
+                        .foreground(move || solid(surface_for(dark.get()).secondary_text)),
                 );
             let desc = TextBlock::el()
                 .text((*what).to_owned())
                 .font_size(12.5)
                 .vertical_alignment(VerticalAlignment::Center)
-                .foreground(move || solid(Surface::for_theme(dark.get()).text));
+                .foreground(move || solid(surface_for(dark.get()).text));
             let row = Border::el()
                 .padding((14.0, 7.0, 18.0, 7.0))
                 .child(Grid::el().column_definitions("*,Auto").child(desc).child(keycap))
@@ -494,7 +494,7 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
                 .font_size(14.0)
                 .font_weight(FontWeight::DemiBold)
                 .text_wrapping(TextWrapping::Wrap)
-                .foreground(move || solid(Surface::for_theme(dark.get()).text))
+                .foreground(move || solid(surface_for(dark.get()).text))
                 .build(scope)?,
         )?;
         body.children()?.add(note(scope, dark, "Your changes will be lost if you don't save them.")?)?;
@@ -534,8 +534,8 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
         buttons.children()?.add(right)?;
         let footer = Border::el()
             .dock_panel_dock(Dock::Bottom)
-            .background(move || solid(Surface::for_theme(dark.get()).panel))
-            .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+            .background(move || solid(surface_for(dark.get()).panel))
+            .border_brush(move || solid(surface_for(dark.get()).border))
             .border_thickness((0.0, 1.0, 0.0, 0.0))
             .padding((22.0, 12.0))
             .child(AnyEl::from_control(buttons))
@@ -594,14 +594,14 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
                 .text("Jiffshot Editor")
                 .font_size(18.0)
                 .font_weight(FontWeight::DemiBold)
-                .foreground(move || solid(Surface::for_theme(dark.get()).text))
+                .foreground(move || solid(surface_for(dark.get()).text))
                 .build(scope)?,
         )?;
         children.add(
             TextBlock::el()
                 .text(format!("Version {} · By Devolutions", env!("CARGO_PKG_VERSION")))
                 .font_size(12.5)
-                .foreground(move || solid(Surface::for_theme(dark.get()).secondary_text))
+                .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
         children.add(
@@ -609,7 +609,7 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
                 .text("Screen capture, video recording, and image annotation.")
                 .font_size(12.5)
                 .margin((0.0, 4.0, 0.0, 8.0))
-                .foreground(move || solid(Surface::for_theme(dark.get()).muted_text))
+                .foreground(move || solid(surface_for(dark.get()).muted_text))
                 .build(scope)?,
         )?;
         let links = StackPanel::new()?;
@@ -621,7 +621,7 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
                 .width(13.0)
                 .height(13.0)
                 .data(vicons::EXTERNAL_LINK)
-                .stroke(move || Some(solid(Surface::for_theme(dark.get()).accent_text)))
+                .stroke(move || Some(solid(surface_for(dark.get()).accent_text)))
                 .stroke_thickness(1.4)
                 .vertical_alignment(VerticalAlignment::Center);
             let content = StackPanel::el()

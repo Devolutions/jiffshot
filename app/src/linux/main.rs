@@ -15,7 +15,7 @@ use rustolonia::storage::{
 use rustolonia::{
     AnyEl, App, AppScope, Button, CheckBox, ComboBox, ComboBoxItem, Dock, DockPanel, El, Key,
     NodeRef, Orientation, Result, ScrollBarVisibility, ScrollViewer, StackPanel, TextBlock,
-    TextBox, ThemeVariant, Window, WindowCloseReason, WrapPanel,
+    TextBox, Window, WindowCloseReason, WrapPanel,
 };
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -376,11 +376,20 @@ pub(crate) fn run() -> Result<()> {
     let _launch_cleanup = super::control::LaunchHandlerCleanup;
     App::load_from_env()?.run(move |scope| {
         crate::ui::capture_visibility::install(scope)?;
+        crate::ui::theme_kit::init(scope);
+        let watch_scope = scope.clone();
+        super::theme::register_refresh_hook(move || {
+            let scope = watch_scope.clone();
+            let _ = watch_scope.post(move || {
+                let _ = crate::ui::theme_kit::refresh_active_theme(&scope);
+            });
+        });
+        super::theme::start_watchers();
         let document = Document::blank(1280, 720, Rgba::WHITE);
         let mut initial_status = "Open an image or .jsd document to start editing.".to_owned();
         match settings::theme() {
             Ok(theme) => {
-                if let Err(error) = scope.set_requested_theme_variant(theme_variant(&theme)) {
+                if let Err(error) = crate::ui::theme_kit::apply_preference(scope, &theme) {
                     initial_status = format!("{initial_status} Could not apply theme: {error}");
                 }
             }
@@ -977,6 +986,9 @@ pub(crate) fn run() -> Result<()> {
             }))
             .child(action_button("Theme: Dark", move |scope| {
                 set_linux_theme(scope, "Dark", status)
+            }))
+            .child(action_button("Theme: Omarchy", move |scope| {
+                set_linux_theme(scope, "Omarchy", status)
             }));
         let variant_toolbar = WrapPanel::el()
             .orientation(Orientation::Horizontal)
@@ -1717,16 +1729,8 @@ fn dispatch_launch_action(
     }
 }
 
-fn theme_variant(theme: &str) -> ThemeVariant {
-    match theme {
-        "Light" => ThemeVariant::Light,
-        "Dark" => ThemeVariant::Dark,
-        _ => ThemeVariant::Default,
-    }
-}
-
 fn set_linux_theme(scope: &AppScope, theme: &'static str, status: Signal<String>) {
-    match scope.set_requested_theme_variant(theme_variant(theme)) {
+    match crate::ui::theme_kit::apply_preference(scope, theme) {
         Ok(()) => match settings::set_theme(theme) {
             Ok(()) => status.set_if_changed(format!("Theme set to {theme}")),
             Err(error) => status.set_if_changed(format!(
