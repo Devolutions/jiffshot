@@ -99,7 +99,22 @@ struct ActiveRecording {
     finished: Receiver<Outcome>,
 }
 
+type RecordingObserver = Box<dyn Fn(Option<RecordingState>) + Send + Sync>;
+
 static RECORDING: Mutex<Option<ActiveRecording>> = Mutex::new(None);
+static RECORDING_OBSERVER: Mutex<Option<RecordingObserver>> = Mutex::new(None);
+
+/// Registers a callback invoked whenever the active recording's state changes,
+/// or with `None` once the recording finishes.
+pub(crate) fn set_recording_observer(observer: impl Fn(Option<RecordingState>) + Send + Sync + 'static) {
+    *lock(&RECORDING_OBSERVER) = Some(Box::new(observer));
+}
+
+fn notify_recording_state(state: Option<RecordingState>) {
+    if let Some(observer) = lock(&RECORDING_OBSERVER).as_ref() {
+        observer(state);
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -298,6 +313,32 @@ pub fn start_recording_with(audio: &str, cursor: bool, webcam: bool) -> Result<(
 pub fn stop_recording() -> Result<Option<PathBuf>, String> {
     let reply = dispatch("record.stop", &json!({})).map_err(|error| error.to_string())?;
     Ok(reply["path"].as_str().map(PathBuf::from))
+}
+
+/// Cancels and discards the active recording.
+pub fn cancel_recording() -> Result<(), String> {
+    dispatch("record.cancel", &json!({}))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Stops and finalizes any active recording before process shutdown.
+pub(crate) fn stop_recording_for_shutdown() {
+    if !recording_active() {
+        return;
+    }
+    match stop_recording() {
+        Ok(Some(path)) => {
+            eprintln!(
+                "jiffshot: finalized recording to {} before exiting",
+                path.display()
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("jiffshot: could not finalize active recording before exiting: {error}");
+        }
+    }
 }
 
 fn dispatch(command: &str, args: &Value) -> Reply {
@@ -665,9 +706,13 @@ fn record_start(args: &Args) -> Reply {
                 webcam,
                 cursor,
                 frame_rate,
-                move |next| *lock(&observed) = next,
+                move |next| {
+                    *lock(&observed) = next;
+                    notify_recording_state(Some(next));
+                },
             ));
             let _ = done.send(outcome);
+            notify_recording_state(None);
         })
         .map_err(internal)?;
     *slot = Some(ActiveRecording {

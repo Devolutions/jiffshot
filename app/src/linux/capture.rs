@@ -1075,13 +1075,15 @@ async fn record_opened_portal(
     let directory = capture_directory()?;
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-    let staging = tempfile::tempdir_in(&directory)
+    let staging = tempfile::Builder::new()
+        .prefix(".jiffshot-recording-")
+        .tempdir_in(&directory)
         .map_err(|error| format!("could not create a temporary recording: {error}"))?;
     let staged_path = staging.path().join("recording.mp4");
     let mut restarted_remote = None;
     loop {
         let remote = restarted_remote.as_ref().unwrap_or(&stream.remote);
-        let source = pipewire_source(remote.as_raw_fd(), stream.node_id)?;
+        let source = recording_pipewire_source(remote.as_raw_fd(), stream.node_id)?;
         let audio_sources = recording_audio_sources(audio)?;
         let pipeline = recording_pipeline_with_layout(
             source,
@@ -1635,17 +1637,25 @@ fn recording_pipeline_with_layout(
         .build()
         .map_err(|error| format!("could not create video converter: {error}"))?;
     // Scene-cut intra frames can be indexed as seekable even when they are not IDR frames.
+    // `veryfast` keeps CPU encoding ahead of high-refresh Wayland outputs so PipeWire
+    // does not experience encoder backpressure.
     let encoder = gst::ElementFactory::make("x264enc")
         .property("bitrate", 4_000u32)
         .property_from_str("tune", "zerolatency")
+        .property_from_str("speed-preset", "veryfast")
         .property("option-string", "scenecut=0")
         .build()
         .map_err(|error| format!("could not create H.264 encoder: {error}"))?;
     let parser = gst::ElementFactory::make("h264parse")
         .build()
         .map_err(|error| format!("could not create H.264 parser: {error}"))?;
+    // Write playable fragments every second so an abrupt termination still leaves a
+    // playable MP4 with a `moov` box, then rewrite into a standard MP4 on clean EOS.
     let muxer = gst::ElementFactory::make("mp4mux")
+        .name("recording-muxer")
         .property("movie-timescale", 48_000u32)
+        .property("fragment-duration", 1_000u32)
+        .property_from_str("fragment-mode", "first-moov-then-finalise")
         .build()
         .map_err(|error| format!("could not create MP4 muxer: {error}"))?;
     let sink = gst::ElementFactory::make("filesink")
@@ -1657,10 +1667,13 @@ fn recording_pipeline_with_layout(
     let video_source = if let Some(webcam_source) = webcam_source {
         compose_webcam(&pipeline, source, webcam_source, webcam_layout)?
     } else {
+        let source_queue = screen_input_queue(&source, "recording-source-queue")?;
         pipeline
-            .add(&source)
+            .add_many([&source, &source_queue])
             .map_err(|error| format!("could not add screen recording source: {error}"))?;
-        source
+        gst::Element::link_many([&source, &source_queue])
+            .map_err(|error| format!("could not connect screen recording queue: {error}"))?;
+        source_queue
     };
     pipeline
         .add(&convert)
@@ -1893,6 +1906,28 @@ fn apply_circular_alpha(
     Ok(())
 }
 
+fn screen_input_queue(source: &gst::Element, name: &str) -> Result<gst::Element, String> {
+    let is_pipewire = source
+        .factory()
+        .is_some_and(|factory| factory.name() == "pipewiresrc");
+    let builder = gst::ElementFactory::make("queue").name(name);
+    let builder = if is_pipewire {
+        // Decouple PipeWire from downstream encoding so slow encoder frames drop
+        // here instead of blocking `pipewiresrc` and exhausting small compositor
+        // buffer pools (such as xdg-desktop-portal-hyprland's 4-buffer pool).
+        builder
+            .property("max-size-buffers", 4u32)
+            .property("max-size-bytes", 0u32)
+            .property("max-size-time", 0u64)
+            .property_from_str("leaky", "downstream")
+    } else {
+        builder
+    };
+    builder
+        .build()
+        .map_err(|error| format!("could not create screen input queue: {error}"))
+}
+
 fn compose_webcam(
     pipeline: &gst::Pipeline,
     screen: gst::Element,
@@ -1901,9 +1936,7 @@ fn compose_webcam(
 ) -> Result<gst::Element, String> {
     use gstreamer_video::gst_base::{self, prelude::*};
 
-    let screen_queue = gst::ElementFactory::make("queue")
-        .build()
-        .map_err(|error| format!("could not create screen input queue: {error}"))?;
+    let screen_queue = screen_input_queue(&screen, "recording-source-queue")?;
     let screen_convert = gst::ElementFactory::make("videoconvert")
         .build()
         .map_err(|error| format!("could not create screen input converter: {error}"))?;
@@ -2187,12 +2220,26 @@ fn save_pipewire_frame(fd: i32, node_id: u32, path: &Path) -> Result<(), String>
 }
 
 pub(super) fn pipewire_source(fd: i32, node_id: u32) -> Result<gst::Element, String> {
+    // Copy PipeWire buffers immediately so the compositor's buffer pool is
+    // recycled without waiting for downstream conversion or encoding.
     let source = gst::ElementFactory::make("pipewiresrc")
         .property("fd", fd)
         .property("path", node_id.to_string())
+        .property("always-copy", true)
+        .property("do-timestamp", true)
         .build()
         .map_err(|error| format!("could not create PipeWire capture source: {error}"))?;
     crate::linux::portal_frame::guard_screen_frames(&source)?;
+    Ok(source)
+}
+
+fn recording_pipewire_source(fd: i32, node_id: u32) -> Result<gst::Element, String> {
+    let source = pipewire_source(fd, node_id)?;
+    // Damage-driven Wayland screencopy stays silent while the desktop is idle.
+    // Re-emitting the copied last frame once per second keeps muxing and audio
+    // interleaving advancing without holding any PipeWire pool buffers.
+    source.set_property("keepalive-time", 1_000i32);
+    source.set_property("resend-last", true);
     Ok(source)
 }
 
@@ -2407,6 +2454,113 @@ mod tests {
         let source = pipewire_source(-1, u32::MAX).expect("PipeWire source should be created");
         assert_eq!(source.property::<i32>("fd"), -1);
         assert_eq!(source.property::<String>("path"), u32::MAX.to_string());
+        assert!(
+            source.property::<bool>("always-copy"),
+            "PipeWire buffers must be copied immediately to avoid starving compositor pools"
+        );
+        assert!(
+            source.property::<bool>("do-timestamp"),
+            "PipeWire frames should be stamped against the pipeline clock"
+        );
+        let recording =
+            recording_pipewire_source(-1, 42).expect("recording PipeWire source should be created");
+        assert_eq!(recording.property::<i32>("keepalive-time"), 1_000);
+        assert!(recording.property::<bool>("resend-last"));
+        let queue = screen_input_queue(&recording, "test-queue").expect("queue should be created");
+        assert_eq!(queue.property::<u32>("max-size-buffers"), 4);
+        assert_eq!(queue.property::<u32>("max-size-bytes"), 0);
+        assert_eq!(queue.property::<u64>("max-size-time"), 0);
+        assert_eq!(
+            queue.property_value("leaky").serialize().unwrap(),
+            "downstream",
+            "PipeWire recording queue must leak downstream to avoid blocking the portal"
+        );
+    }
+
+    #[test]
+    fn recording_stays_playable_after_abrupt_stop_without_eos() {
+        gst::init().expect("GStreamer should initialize");
+        let missing: Vec<_> = ["x264enc", "h264parse", "mp4mux"]
+            .into_iter()
+            .filter(|plugin| gst::ElementFactory::find(plugin).is_none())
+            .collect();
+        if !missing.is_empty() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must install GStreamer MP4 plugins: {}",
+                missing.join(", ")
+            );
+            return;
+        }
+        let directory = tempfile::tempdir().expect("temporary directory should be available");
+        let path = directory.path().join("abrupt.mp4");
+        let source = gst::ElementFactory::make("videotestsrc")
+            .property("is-live", true)
+            .build()
+            .expect("GStreamer test video source should be available");
+        let pipeline = recording_pipeline(source, &path).expect("recording pipeline");
+        pipeline
+            .set_state(gst::State::Playing)
+            .expect("test recording should start");
+        // Record past the 1-second fragment boundary, then stop without EOS.
+        std::thread::sleep(Duration::from_millis(1600));
+        pipeline
+            .set_state(gst::State::Null)
+            .expect("abrupt pipeline stop should succeed");
+        assert!(
+            jiffshot_capture::media::mp4::has_moov_atom(&path),
+            "fragmented recording must contain a moov box even without EOS"
+        );
+        let reopened = crate::linux::video::first_frame(&path)
+            .expect("abruptly stopped fragmented MP4 should still decode");
+        assert!(reopened.size().0 > 0 && reopened.size().1 > 0);
+    }
+
+    #[test]
+    fn recording_with_audio_finalizes_cleanly_with_fragmented_muxer() {
+        gst::init().expect("GStreamer should initialize");
+        let missing: Vec<_> = ["x264enc", "h264parse", "mp4mux", "audiomixer", "aacparse"]
+            .into_iter()
+            .filter(|plugin| gst::ElementFactory::find(plugin).is_none())
+            .collect();
+        if !missing.is_empty() || super::super::aac::encoder().is_err() {
+            return;
+        }
+        let directory = tempfile::tempdir().expect("temporary directory should be available");
+        let path = directory.path().join("with-audio.mp4");
+        let video = gst::ElementFactory::make("videotestsrc")
+            .property("is-live", true)
+            .build()
+            .expect("video test source");
+        let audio = gst::ElementFactory::make("audiotestsrc")
+            .property("is-live", true)
+            .property("freq", 440.0f64)
+            .build()
+            .expect("audio test source");
+        let pipeline = recording_pipeline_with_audio(video, vec![audio], &path)
+            .expect("audio recording pipeline");
+        let (commands, receiver) = async_channel::bounded(4);
+        let (states, observed) = std::sync::mpsc::channel();
+        let controller = std::thread::spawn(move || {
+            assert_eq!(
+                observed.recv_timeout(Duration::from_secs(5)).unwrap(),
+                RecordingState::Recording
+            );
+            // Cross the 1-second fragment boundary before sending EOS.
+            std::thread::sleep(Duration::from_millis(1400));
+            commands.send_blocking(RecordingCommand::Stop).unwrap();
+        });
+        let result = run_recording(&pipeline, receiver, |state| {
+            let _ = states.send(state);
+        })
+        .expect("audio recording with fragmented muxer should finalize cleanly");
+        controller.join().unwrap();
+        assert!(matches!(result, RecordingRun::Finished(_)));
+        assert!(jiffshot_capture::media::mp4::has_moov_atom(&path));
+        let info = jiffshot_capture::media::post::inspect(&path)
+            .expect("finalized audio MP4 should be inspectable");
+        assert!(info.duration > 0.5, "duration too short: {}", info.duration);
+        assert!(info.audio.is_some(), "finalized MP4 should keep its audio track");
     }
 
     #[test]

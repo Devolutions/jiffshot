@@ -368,12 +368,22 @@ pub(crate) fn run() -> Result<()> {
             std::process::exit(1);
         }
     };
+    super::signal::install();
     if !matches!(launch, launch::Launch::Background)
         && std::env::var_os("JIFFSHOT_CLASSIC_UI").is_none()
     {
         return crate::shared_main::run(launch);
     }
     let _launch_cleanup = super::control::LaunchHandlerCleanup;
+    super::signal::on_shutdown(|| {
+        if let Some(commands) = RECORDING.lock().as_ref().cloned() {
+            let _ = commands.try_send(capture::RecordingCommand::Stop);
+            let deadline = std::time::Instant::now() + Duration::from_secs(25);
+            while RECORDING.lock().is_some() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
     App::load_from_env()?.run(move |scope| {
         crate::ui::capture_visibility::install(scope)?;
         let document = Document::blank(1280, 720, Rgba::WHITE);
@@ -2067,6 +2077,33 @@ impl TrayUi {
                     .status
                     .set_if_changed(format!("Could not open the Jiffshot window: {error}")),
             },
+            tray::Event::Record if tray_is_active() => {
+                toggle_screen_recording(
+                    &self.scope,
+                    self.status,
+                    self.captures,
+                    self.library,
+                    capture::RecordingAudio::Disabled,
+                    false,
+                );
+            }
+            tray::Event::StopRecording if tray_is_active() => {
+                send_recording_command(
+                    capture::RecordingCommand::Stop,
+                    "Finalizing screen recording…",
+                    self.status,
+                );
+            }
+            tray::Event::PauseRecording if tray_is_active() => {
+                toggle_recording_pause(self.status);
+            }
+            tray::Event::CancelRecording if tray_is_active() => {
+                send_recording_command(
+                    capture::RecordingCommand::Cancel,
+                    "Cancelling screen recording…",
+                    self.status,
+                );
+            }
             tray::Event::Quit if tray_is_active() => {
                 if tray_capture_in_progress() {
                     if let Err(error) = self.show_window() {
@@ -2086,7 +2123,13 @@ impl TrayUi {
                         .set_if_changed(format!("Could not quit Jiffshot: {error}"));
                 }
             }
-            tray::Event::Open | tray::Event::Capture | tray::Event::Quit => {}
+            tray::Event::Open
+            | tray::Event::Capture
+            | tray::Event::Record
+            | tray::Event::StopRecording
+            | tray::Event::PauseRecording
+            | tray::Event::CancelRecording
+            | tray::Event::Quit => {}
         }
     }
 
@@ -5354,6 +5397,15 @@ fn toggle_screen_recording(
                 cursor,
                 frame_rate,
                 move |state| {
+                    if let Some(tray) = TRAY.lock().as_ref() {
+                        tray.session.set_recording_state(match state {
+                            capture::RecordingState::Recording => {
+                                tray::RecordingMenuState::Recording
+                            }
+                            capture::RecordingState::Paused => tray::RecordingMenuState::Paused,
+                            _ => tray::RecordingMenuState::Idle,
+                        });
+                    }
                     let message = match state {
                         capture::RecordingState::Starting => {
                             "Screen recording is still starting; try again."
@@ -5371,6 +5423,10 @@ fn toggle_screen_recording(
                     }
                 },
             ));
+            if let Some(tray) = TRAY.lock().as_ref() {
+                tray.session
+                    .set_recording_state(tray::RecordingMenuState::Idle);
+            }
             let automatic_copy = result
                 .as_ref()
                 .ok()

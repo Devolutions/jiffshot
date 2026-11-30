@@ -867,39 +867,59 @@ impl Library {
 
     /// Captures in the library (images and recordings), newest first.
     pub fn recent(&self, limit: usize) -> Vec<PathBuf> {
-        let mut items: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|month| month.path().is_dir())
-            .flat_map(|month| {
-                std::fs::read_dir(month.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-            })
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("mp4"))
-            })
-            .filter(|entry| {
-                // In-progress (or abandoned) export staging files.
-                !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".jiffshot-")
-                    && !is_companion_image(&entry.path())
-            })
-            .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
-            .collect();
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for entry in std::fs::read_dir(&self.root).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                // Skip hidden/staging directories (such as `.tmpXXXXXX` or
+                // `.jiffshot-recording-*`) and hidden temporary files.
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                for child in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                    Self::collect_recent_file(&child.path(), &mut items);
+                }
+            } else {
+                Self::collect_recent_file(&path, &mut items);
+            }
+        }
+        items.sort_by_key(|a| std::cmp::Reverse(a.0));
         items
             .into_iter()
             .take(limit)
             .map(|(_, path)| path)
             .collect()
+    }
+
+    fn collect_recent_file(path: &Path, items: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+        let Some(name) = path.file_name() else {
+            return;
+        };
+        if name.to_string_lossy().starts_with('.') || is_companion_image(path) {
+            return;
+        }
+        let is_mp4 = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+        let is_png = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if !is_png && !is_mp4 {
+            return;
+        }
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return;
+        };
+        if !metadata.is_file() {
+            return;
+        }
+        if is_mp4 && !crate::media::mp4::has_moov_atom(path) {
+            return;
+        }
+        if let Ok(modified) = metadata.modified() {
+            items.push((modified, path.to_path_buf()));
+        }
     }
 }
 
@@ -1235,7 +1255,39 @@ mod tests {
         assert_eq!(names, ["capture.json", "capture.png"]);
 
         std::fs::write(folder.join(".jiffshot-export-1-0.mp4"), b"partial").unwrap();
-        assert_eq!(Library::new(root.clone()).recent(10), [capture]);
+        let temp_staging = root.join(".tmpABCDEF");
+        std::fs::create_dir(&temp_staging).unwrap();
+        let valid_mp4 = {
+            let mut bytes = Vec::new();
+            for (kind, payload) in [(*b"ftyp", b"isom\0\0\0\0".as_slice()), (*b"moov", b"\0\0\0\0")] {
+                bytes.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
+                bytes.extend_from_slice(&kind);
+                bytes.extend_from_slice(payload);
+            }
+            bytes
+        };
+        std::fs::write(temp_staging.join("recording.mp4"), &valid_mp4).unwrap();
+        let recording_staging = root.join(".jiffshot-recording-123");
+        std::fs::create_dir(&recording_staging).unwrap();
+        std::fs::write(recording_staging.join("recording.mp4"), &valid_mp4).unwrap();
+        // Unfinalized MP4 (ftyp + mdat without moov) and empty MP4 must stay out.
+        let mut unfinalized = Vec::new();
+        unfinalized.extend_from_slice(&16u32.to_be_bytes());
+        unfinalized.extend_from_slice(b"ftyp");
+        unfinalized.extend_from_slice(b"isom\0\0\0\0");
+        unfinalized.extend_from_slice(&0u32.to_be_bytes());
+        unfinalized.extend_from_slice(b"mdat");
+        unfinalized.extend_from_slice(&[0u8; 32]);
+        std::fs::write(folder.join("unfinished.mp4"), &unfinalized).unwrap();
+        std::fs::write(folder.join("empty.mp4"), b"").unwrap();
+        // Root-level captures (as saved on Linux) and finalized MP4s are listed.
+        let root_recording = root.join("Recording-1.mp4");
+        std::fs::write(&root_recording, &valid_mp4).unwrap();
+
+        let recent = Library::new(root.clone()).recent(10);
+        assert_eq!(recent.len(), 2, "unexpected recent entries: {recent:?}");
+        assert!(recent.contains(&capture));
+        assert!(recent.contains(&root_recording));
         std::fs::remove_dir_all(root).unwrap();
     }
 

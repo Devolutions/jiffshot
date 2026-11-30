@@ -451,7 +451,8 @@ fn is_capture_file(path: &Path) -> bool {
         return false;
     };
     let name = name.to_string_lossy().to_ascii_lowercase();
-    !name.ends_with(".cursor.png")
+    !name.starts_with('.')
+        && !name.ends_with(".cursor.png")
         && !name.ends_with(".thumb.png")
         && matches!(
             path.extension()

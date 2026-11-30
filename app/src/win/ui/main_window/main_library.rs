@@ -6,7 +6,7 @@ use super::main_common::{
     act, brand_text, choice_box, command, solid, with_lazy_context_menu, Ctx, Theme, Tone, ORANGE,
     TRANSPARENT, WHITE,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use super::main_common::retain_in_scope;
 use crate::vm::{LibraryItemFields, LibraryItemViewModel, MainViewModelSink};
 use rustolonia::{
@@ -321,6 +321,17 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
             }
         })?;
         retain_in_scope(vec![entered, exited, tapped])
+    });
+    #[cfg(target_os = "linux")]
+    let card = card.with_op(move |_, border| {
+        let tapped = border.subscribe_tapped(move |args| {
+            if args.key_modifiers.contains(crate::ui::COMMAND_MODIFIER) {
+                on_item(s, key, |m| m.toggle_select());
+            } else {
+                on_item(s, key, |m| m.open());
+            }
+        })?;
+        retain_in_scope(vec![tapped])
     });
     #[cfg(target_os = "macos")]
     let card = {

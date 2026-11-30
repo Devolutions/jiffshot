@@ -89,6 +89,25 @@ fn movie(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn movie_in(mut file: impl Read + Seek, length: u64) -> Result<Option<Vec<u8>>, String> {
+    let Some((offset, size, header_size)) = find_moov_in(&mut file, length)? else {
+        return Ok(None);
+    };
+    if size > MAX_MOOV_BYTES || header_size != 8 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(bytes))
+}
+
+/// Locates the first top-level `moov` atom `(offset, size, header_size)` in an MP4 stream.
+fn find_moov_in(
+    file: &mut (impl Read + Seek),
+    length: u64,
+) -> Result<Option<(u64, u64, u64)>, String> {
     let mut offset = 0u64;
     let mut count = 0;
     while length.saturating_sub(offset) >= 8 {
@@ -116,19 +135,28 @@ fn movie_in(mut file: impl Read + Seek, length: u64) -> Result<Option<Vec<u8>>, 
             return Err("invalid MP4 file atom".into());
         }
         if &header[4..] == b"moov" {
-            if size > MAX_MOOV_BYTES || header_size != 8 {
-                return Ok(None);
-            }
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|error| error.to_string())?;
-            let mut bytes = vec![0; size as usize];
-            file.read_exact(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            return Ok(Some(bytes));
+            return Ok(Some((offset, size, header_size)));
         }
         offset += size;
     }
     Ok(None)
+}
+
+/// Returns whether `path` is a non-empty MP4 file with a top-level `moov` atom.
+///
+/// Unfinalized recordings that contain only `ftyp` and `mdat` (or are empty or
+/// have truncated box headers) return `false`.
+pub fn has_moov_atom(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < 8 {
+        return false;
+    }
+    matches!(find_moov_in(&mut file, metadata.len()), Ok(Some(_)))
 }
 
 fn decode_time(bytes: &[u8], stts: Atom, sample: u64) -> Result<Option<u128>, String> {
@@ -394,5 +422,63 @@ mod tests {
 
         let many = atom(b"free", &[]).repeat(MAX_ATOMS + 1);
         assert!(movie_in(Cursor::new(&many), many.len() as u64).is_err());
+    }
+
+    #[test]
+    fn has_moov_atom_distinguishes_finalized_and_unfinalized_mp4s() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "jiffshot-mp4-moov-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+
+        let empty = dir.join("empty.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!has_moov_atom(&empty), "0-byte MP4 must not be playable");
+
+        let unfinalized = dir.join("unfinalized.mp4");
+        let mut unfinalized_bytes = atom(b"ftyp", b"isom\0\0\0\0");
+        unfinalized_bytes.extend_from_slice(&0u32.to_be_bytes());
+        unfinalized_bytes.extend_from_slice(b"mdat");
+        unfinalized_bytes.extend_from_slice(&[0u8; 64]);
+        std::fs::write(&unfinalized, &unfinalized_bytes).unwrap();
+        assert!(
+            !has_moov_atom(&unfinalized),
+            "ftyp+mdat without moov must not be playable"
+        );
+
+        let truncated = dir.join("truncated.mp4");
+        std::fs::write(&truncated, [0, 0, 0, 64, b'm', b'd', b'a', b't', 1, 2]).unwrap();
+        assert!(
+            !has_moov_atom(&truncated),
+            "truncated box header must not be playable"
+        );
+
+        let finalized = dir.join("finalized.mp4");
+        let mut finalized_bytes = atom(b"ftyp", b"isom\0\0\0\0");
+        finalized_bytes.extend_from_slice(&atom(b"mdat", &[0u8; 32]));
+        finalized_bytes.extend_from_slice(&atom(b"moov", &video_track(None)));
+        std::fs::write(&finalized, &finalized_bytes).unwrap();
+        assert!(
+            has_moov_atom(&finalized),
+            "standard finalized MP4 with moov must be playable"
+        );
+
+        let fragmented = dir.join("fragmented.mp4");
+        let mut frag_bytes = atom(b"ftyp", b"isom\0\0\0\0");
+        frag_bytes.extend_from_slice(&atom(b"mdat", &[0u8; 16]));
+        frag_bytes.extend_from_slice(&atom(b"moov", &video_track(None)));
+        frag_bytes.extend_from_slice(&atom(b"moof", &[0u8; 16]));
+        std::fs::write(&fragmented, &frag_bytes).unwrap();
+        assert!(
+            has_moov_atom(&fragmented),
+            "fragmented MP4 with moov must be playable"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
