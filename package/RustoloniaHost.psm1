@@ -45,6 +45,42 @@ function Get-JiffshotRustoloniaVersion {
     $Matches['version']
 }
 
+function Save-JiffshotRustoloniaAsset {
+    param(
+        [Parameter(Mandatory)][uri]$Uri,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    $maxAttempts = 3
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $request = [System.UriBuilder]::new($Uri)
+        $query = $request.Query.TrimStart('?')
+        # A cached GitHub redirect can contain an expired release-asset token.
+        $nonce = "jiffshot_download=$([guid]::NewGuid().ToString('N'))"
+        $request.Query = if ($query) { "$query&$nonce" } else { $nonce }
+        try {
+            Invoke-WebRequest -Uri $request.Uri -OutFile $Destination -ErrorAction Stop
+            return
+        } catch {
+            $exception = $_.Exception
+            $transient = $exception -is [System.OperationCanceledException]
+            $reason = $exception.GetType().Name
+            if ($exception -is [System.Net.Http.HttpRequestException]) {
+                $status = $exception.StatusCode
+                if ($null -ne $status) { $reason = "HTTP $([int]$status)" }
+                $transient = $null -eq $status -or [int]$status -in 408, 429, 618 -or
+                    ([int]$status -ge 500 -and [int]$status -le 599)
+            }
+            if (-not $transient -or $attempt -eq $maxAttempts) {
+                throw
+            }
+            $delay = 2 * $attempt
+            Write-Warning "Rustolonia asset download failed ($reason, attempt $attempt/$maxAttempts); retrying in $delay seconds."
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
+
 function Expand-JiffshotRustoloniaHost {
     param(
         [Parameter(Mandatory)][string]$Archive,
@@ -72,4 +108,4 @@ function Expand-JiffshotRustoloniaHost {
     }
 }
 
-Export-ModuleMember -Function Get-JiffshotRustoloniaRevision, Get-JiffshotRustoloniaVersion, Expand-JiffshotRustoloniaHost
+Export-ModuleMember -Function Get-JiffshotRustoloniaRevision, Get-JiffshotRustoloniaVersion, Save-JiffshotRustoloniaAsset, Expand-JiffshotRustoloniaHost

@@ -45,6 +45,82 @@ Describe 'Pinned Rustolonia release and host' {
         { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*does not resolve*'
     }
 
+    Context 'release asset downloads' {
+        BeforeEach {
+            $script:Uris = [System.Collections.Generic.List[uri]]::new()
+            $script:Download = Join-Path $script:Case 'asset'
+            Mock Start-Sleep {} -ModuleName RustoloniaHost
+        }
+
+        It 'retries an expired redirect with a fresh cache key and saves the asset' {
+            Mock Invoke-WebRequest -ModuleName RustoloniaHost {
+                $script:Uris.Add($Uri)
+                if ($script:Uris.Count -eq 1) {
+                    $status = [System.Enum]::ToObject([System.Net.HttpStatusCode], 618)
+                    $response = [System.Net.Http.HttpResponseMessage]::new($status)
+                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('jwt expired', $response)
+                }
+                [IO.File]::WriteAllText($OutFile, 'downloaded')
+            }
+
+            Save-JiffshotRustoloniaAsset -Uri 'https://example.test/asset?existing=1' -Destination $script:Download
+
+            Get-Content -LiteralPath $script:Download -Raw | Should -BeExactly 'downloaded'
+            $script:Uris.Count | Should -Be 2
+            $script:Uris[0].Query | Should -Match '^\?existing=1&jiffshot_download=[a-f0-9]{32}$'
+            $script:Uris[1].Query | Should -Match '^\?existing=1&jiffshot_download=[a-f0-9]{32}$'
+            $script:Uris[0].Query | Should -Not -BeExactly $script:Uris[1].Query
+            Should -Invoke Start-Sleep -ModuleName RustoloniaHost -Times 1 -Exactly
+        }
+
+        It 'retries transient network failures but eventually reports the error' {
+            Mock Invoke-WebRequest -ModuleName RustoloniaHost {
+                $script:Uris.Add($Uri)
+                throw [System.Net.Http.HttpRequestException]::new('connection failed')
+            }
+
+            { Save-JiffshotRustoloniaAsset -Uri 'https://example.test/asset' -Destination $script:Download } |
+                Should -Throw '*connection failed*'
+            $script:Uris.Count | Should -Be 3
+            @($script:Uris | Select-Object -ExpandProperty Query -Unique).Count | Should -Be 3
+            Should -Invoke Start-Sleep -ModuleName RustoloniaHost -Times 2 -Exactly
+        }
+
+        It 'retries transient HTTP <Case> errors' -ForEach @(
+            @{ Case = 'timeout'; Status = 408 }
+            @{ Case = 'rate-limit'; Status = 429 }
+            @{ Case = 'server'; Status = 503 }
+        ) {
+            Mock Invoke-WebRequest -ModuleName RustoloniaHost {
+                $script:Uris.Add($Uri)
+                if ($script:Uris.Count -eq 1) {
+                    $response = [System.Net.Http.HttpResponseMessage]::new(
+                        [System.Enum]::ToObject([System.Net.HttpStatusCode], $Status)
+                    )
+                    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('transient error', $response)
+                }
+                [IO.File]::WriteAllText($OutFile, 'downloaded')
+            }
+
+            Save-JiffshotRustoloniaAsset -Uri 'https://example.test/asset' -Destination $script:Download
+
+            Get-Content -LiteralPath $script:Download -Raw | Should -BeExactly 'downloaded'
+            $script:Uris.Count | Should -Be 2
+        }
+
+        It 'does not retry a permanent HTTP error' {
+            Mock Invoke-WebRequest -ModuleName RustoloniaHost {
+                $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]404)
+                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('not found', $response)
+            }
+
+            { Save-JiffshotRustoloniaAsset -Uri 'https://example.test/asset' -Destination $script:Download } |
+                Should -Throw '*not found*'
+            Should -Invoke Invoke-WebRequest -ModuleName RustoloniaHost -Times 1 -Exactly
+            Should -Invoke Start-Sleep -ModuleName RustoloniaHost -Times 0 -Exactly
+        }
+    }
+
     Context 'archive staging' {
         BeforeEach {
             $script:Bundle = Join-Path $script:Case 'bundle'

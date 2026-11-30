@@ -22,7 +22,7 @@ runs:
         [void][IO.Directory]::CreateDirectory($archives)
         $release = "https://github.com/Devolutions/rustolonia/releases/download/v$version"
         $checksums = Join-Path $archives 'SHA256SUMS'
-        Invoke-WebRequest -Uri "$release/SHA256SUMS" -OutFile $checksums
+        Save-JiffshotRustoloniaAsset -Uri "$release/SHA256SUMS" -Destination $checksums
         $checksumLines = Get-Content -LiteralPath $checksums
         foreach ($linkage in 'Shared', 'Static') {
           $suffix = if ($linkage -eq 'Static') { '-static' } else { '' }
@@ -30,7 +30,7 @@ runs:
           $expected = [regex]::Match(($checksumLines -join "`n"), "(?m)^(?<hash>[a-f0-9]{64})\s+\*?$([regex]::Escape($name))$")
           if (-not $expected.Success) { throw "Rustolonia release checksum is missing $name" }
           $archive = Join-Path $archives $name
-          Invoke-WebRequest -Uri "$release/$name" -OutFile $archive
+          Save-JiffshotRustoloniaAsset -Uri "$release/$name" -Destination $archive
           "$($expected.Groups['hash'].Value)  $name" |
             Set-Content -LiteralPath "$archive.sha256" -NoNewline
           $destination = Join-Path $root $linkage.ToLowerInvariant()
