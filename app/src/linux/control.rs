@@ -226,7 +226,7 @@ fn launch_args(launch: &Launch) -> Result<Value, String> {
         Launch::Panoramic => Ok(json!({ "action": "panoramic" })),
         Launch::Interval => Ok(json!({ "action": "interval" })),
         Launch::Record => Ok(json!({ "action": "record" })),
-        Launch::Background | Launch::Help | Launch::Version => {
+        Launch::Background | Launch::Ocr(_) | Launch::Help | Launch::Version => {
             Err("this launch action cannot be forwarded".to_owned())
         }
     }

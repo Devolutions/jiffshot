@@ -13,7 +13,7 @@ $script:DebRuntime = @(
     'libx11-6', 'libice6', 'libsm6', 'libxcursor1', 'libxi6', 'libxrandr2',
     'libgtk-3-0t64 | libgtk-3-0',
     'libicu74 | libicu76', 'libssl3t64 | libssl3',
-    'fontconfig', 'fonts-dejavu-core', 'tesseract-ocr-eng',
+    'fontconfig', 'fonts-dejavu-core', 'libtesseract5', 'tesseract-ocr-eng',
     'gstreamer1.0-plugins-base (>= 1.24)', 'gstreamer1.0-plugins-good',
     'gstreamer1.0-plugins-bad', 'gstreamer1.0-plugins-ugly',
     'gstreamer1.0-libav', 'gstreamer1.0-pipewire', 'gstreamer1.0-pulseaudio',
@@ -462,6 +462,7 @@ function Confirm-JiffshotPackagingTool {
     )
     $tools = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
     [void]$tools.Add('strip')
+    [void]$tools.Add('readelf')
     [void]$tools.Add('desktop-file-validate')
     if ($Format -ccontains 'deb') {
         [void]$tools.Add('dpkg-deb')
@@ -469,9 +470,6 @@ function Confirm-JiffshotPackagingTool {
     }
     if ($Format -ccontains 'rpm') {
         [void]$tools.Add('rpmbuild')
-    }
-    if ($Format -ccontains 'rpm' -or $StaticHost) {
-        [void]$tools.Add('readelf')
     }
     $missing = @($tools | Where-Object { -not (Test-JiffshotTool $_) })
     if ($missing.Count) {
@@ -503,19 +501,31 @@ function Confirm-JiffshotSystemFontconfig {
     }
 }
 
-function Confirm-JiffshotRpmInput {
+function Confirm-JiffshotPortableOcr {
     <#
     .SYNOPSIS
-    Rejects Ubuntu OCR ABI inputs for Fedora RPM packaging.
+    Ensures the Linux executable loads Tesseract at runtime without hard-coded OCR SONAMEs.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$BuildDir)
-    $dependencies = (Invoke-JiffshotNativeCommand -Command @('readelf', '--dynamic', (Join-Path $BuildDir 'jiffshot'))).Stdout
-    if (-not $dependencies.Contains('[libleptonica.so.6]') -or $dependencies.Contains('[liblept.so.5]')) {
+    $result = Invoke-JiffshotNativeCommand -Command @('readelf', '--dynamic', (Join-Path $BuildDir 'jiffshot'))
+    $dependencies = if ($null -ne $result -and $result.PSObject.Properties['Stdout']) { [string]$result.Stdout } else { '' }
+    $forbidden = @([regex]::Matches($dependencies, '\[(liblept(?:onica)?|libtesseract)\.so[^\]]*\]') |
+            ForEach-Object { $_.Value } | Sort-Object -Unique -CaseSensitive)
+    if ($forbidden.Count) {
         throw (New-PackagingError (
-                'RPM requires a native Fedora build linked to libleptonica.so.6; ' +
-                'an Ubuntu 24.04 build linked to liblept.so.5 cannot be repackaged for Fedora'))
+                "jiffshot must load Tesseract at runtime rather than linking directly to distro-specific OCR SONAMEs: $($forbidden -join ', ')"))
     }
+}
+
+function Confirm-JiffshotRpmInput {
+    <#
+    .SYNOPSIS
+    Validates that the RPM build input does not link directly to distro-specific OCR SONAMEs.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$BuildDir)
+    Confirm-JiffshotPortableOcr -BuildDir $BuildDir
 }
 
 function New-JiffshotPayload {
@@ -881,9 +891,7 @@ function Invoke-JiffshotLinuxPackageBuild {
     if ($StaticHost) {
         Confirm-JiffshotSystemFontconfig -BuildDir $BuildDir
     }
-    if ($formats.Contains('rpm')) {
-        Confirm-JiffshotRpmInput -BuildDir $BuildDir
-    }
+    Confirm-JiffshotPortableOcr -BuildDir $BuildDir
     $epoch = Get-SourceDateEpoch
     $previousEpoch = [System.Environment]::GetEnvironmentVariable('SOURCE_DATE_EPOCH')
     $work = [System.IO.Directory]::CreateTempSubdirectory('jiffshot-package-').FullName
@@ -1036,6 +1044,37 @@ function Publish-JiffshotLinuxRelease {
     $verified | ForEach-Object Name
 }
 
+function New-JiffshotArchPkgbuild {
+    <#
+    .SYNOPSIS
+    Renders the Arch Linux jiffshot-bin PKGBUILD with the workspace version and tarball checksums.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$OutputPath,
+        [string]$Version = $env:JIFFSHOT_VERSION,
+        [string]$Sha256X64 = 'SKIP',
+        [string]$Sha256Arm64 = 'SKIP'
+    )
+    $Version = Get-JiffshotPackageVersion -Expected $Version
+    foreach ($pair in @(@('Sha256X64', $Sha256X64), @('Sha256Arm64', $Sha256Arm64))) {
+        $paramName, $value = $pair
+        if ($value -cne 'SKIP' -and $value -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw (New-PackagingError "$paramName must be a 64-character lowercase SHA-256 hex digest or 'SKIP'")
+        }
+    }
+    $template = Read-NormalizedText (Join-Path $script:Assets 'PKGBUILD')
+    $rendered = $template.
+        Replace('@VERSION@', $Version).
+        Replace('@SHA256_X64@', $Sha256X64).
+        Replace('@SHA256_ARM64@', $Sha256Arm64)
+    $fullOutput = Resolve-FullPath $OutputPath
+    $parent = [System.IO.Path]::GetDirectoryName($fullOutput)
+    if ($parent) { New-Directory $parent }
+    Write-Utf8Text $fullOutput $rendered
+    $fullOutput
+}
+
 Export-ModuleMember -Function @(
     'Get-JiffshotPackageInfo'
     'Get-JiffshotLinuxArchitecture'
@@ -1045,11 +1084,13 @@ Export-ModuleMember -Function @(
     'Confirm-JiffshotBuild'
     'Confirm-JiffshotPackagingTool'
     'Confirm-JiffshotSystemFontconfig'
+    'Confirm-JiffshotPortableOcr'
     'Confirm-JiffshotRpmInput'
     'New-JiffshotPayload'
     'Write-JiffshotArchive'
     'New-JiffshotDeb'
     'New-JiffshotRpm'
+    'New-JiffshotArchPkgbuild'
     'Get-JiffshotSha256'
     'Invoke-JiffshotLinuxPackageBuild'
     'Read-JiffshotChecksumManifest'

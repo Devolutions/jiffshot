@@ -305,11 +305,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            clang \
             gcc \
-            libclang-dev \
-            libleptonica-dev \
-            libtesseract-dev \
+            libtesseract5 \
             tesseract-ocr-eng \
             pkg-config \
             libgstreamer1.0-dev \
@@ -397,8 +394,8 @@ jobs:
           mkdir -p "$root"
           cp target/static-host/release/jiffshot "$root/jiffshot"
           ldd "$root/jiffshot" | tee "$root/dependencies.txt"
-          if grep -Ei 'rustolonia_host|AvaloniaNative|SkiaSharp|HarfBuzzSharp|not found' "$root/dependencies.txt"; then
-            echo 'The static executable has a missing or project companion dependency.' >&2
+          if grep -Ei 'rustolonia_host|AvaloniaNative|SkiaSharp|HarfBuzzSharp|liblept|libleptonica|libtesseract|not found' "$root/dependencies.txt"; then
+            echo 'The static executable has a missing, distro-specific OCR, or project companion dependency.' >&2
             exit 1
           fi
           if ! grep -Fq 'libfontconfig.so.1' "$root/dependencies.txt"; then
@@ -458,8 +455,8 @@ jobs:
       - name: Install native Fedora build and packaging dependencies
         run: |
           dnf install --setopt=install_weak_deps=False -y \
-            git tar gzip curl ca-certificates gcc-c++ clang-devel dnf5-plugins \
-            leptonica-devel tesseract-devel pkgconf-pkg-config \
+            git tar gzip curl ca-certificates gcc-c++ dnf5-plugins \
+            pkgconf-pkg-config \
             gstreamer1-devel gstreamer1-plugins-base-devel \
             libicu binutils rpm-build cpio desktop-file-utils
           # Enable this before installing libav/FFmpeg, which can require OpenH264.
@@ -619,7 +616,10 @@ jobs:
               fi
               ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
               pwsh -NoProfile -File /work/package/linux/validate-installed.ps1 -Arch "$4" -StaticHost
+              jiffshot --version
               jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"
+              ocr_output=$(jiffshot --ocr /work/docs/images/editor.png)
+              printf "%s\n" "$ocr_output" | grep -qi capture
               grep -F "application/x-jiffshot=" /usr/share/applications/mimeinfo.cache
               grep -F "application/x-jiffshot" /usr/share/mime/globs2
               mkdir -p /root/.config/Jiffshot
@@ -635,6 +635,90 @@ jobs:
               test ! -e /usr/share/applications/com.devolutions.Jiffshot.desktop
               test -e /root/.config/Jiffshot/package-removal-sentinel
             ' -- "${{ matrix.format }}" "${{ matrix.machine }}" "${{ matrix.package_arch }}" "${{ matrix.arch }}"
+
+  linux-arch-package:
+    name: Verify Arch Linux package (x64)
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    env:
+      JIFFSHOT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: jiffshot-linux-x64
+          path: package/out/arch-input
+
+      - name: Download PowerShell for Arch PKGBUILD verification
+        uses: ./.github/actions/setup-pwsh
+        with:
+          install-dir: ${{ runner.temp }}/powershell
+          force: 'true'
+          link: 'false'
+          pester: 'false'
+
+      - name: Render Arch PKGBUILD from release tarball
+        run: |
+          tarball=$(ls package/out/arch-input/Devolutions.Jiffshot-linux-x64-*.tar.gz)
+          "$RUNNER_TEMP/powershell/pwsh" -NoProfile -File package/linux/render-pkgbuild.ps1 \
+            -OutputPath package/out/arch-input/PKGBUILD \
+            -TarballX64 "$tarball"
+
+      - name: Build, install, run OCR, and uninstall on Arch Linux
+        run: |
+          test "$(uname -m)" = "x86_64"
+          docker run --rm --volume "$PWD:/work:ro" \
+            --volume "$RUNNER_TEMP/powershell:/opt/microsoft/powershell/7:ro" archlinux:latest \
+            bash -ceu '
+              test "$(uname -m)" = "x86_64"
+              pacman -Syu --noconfirm --needed base-devel binutils desktop-file-utils
+              useradd -m builder
+              mkdir -p /home/builder/pkg
+              cp /work/package/out/arch-input/PKGBUILD \
+                /work/package/out/arch-input/Devolutions.Jiffshot-linux-x64-*.tar.gz \
+                /home/builder/pkg/
+              chown -R builder:builder /home/builder/pkg
+              mapfile -t deps < <(bash -ceu "source /home/builder/pkg/PKGBUILD; printf \"%s\n\" \"\${depends[@]}\"")
+              pacman -S --noconfirm --needed "${deps[@]}"
+              su - builder -c "cd /home/builder/pkg && makepkg --noconfirm"
+              pacman -U --noconfirm /home/builder/pkg/jiffshot-bin-*.pkg.tar.zst
+              ldd /usr/lib/jiffshot/jiffshot | tee /tmp/arch-ldd.txt
+              if grep -Ei "liblept|libleptonica|libtesseract|not found" /tmp/arch-ldd.txt; then
+                echo "Arch installed binary has missing or hard-coded OCR shared libraries." >&2
+                exit 1
+              fi
+              if ! grep -Fq "libfontconfig.so.1" /tmp/arch-ldd.txt; then
+                echo "Arch installed binary must link system libfontconfig.so.1 dynamically." >&2
+                exit 1
+              fi
+              ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
+              pwsh -NoProfile -File /work/package/linux/validate-installed.ps1 -Arch x64 -StaticHost
+              jiffshot --version
+              jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"
+              ocr_output=$(jiffshot --ocr /work/docs/images/editor.png)
+              printf "%s\n" "$ocr_output" | grep -qi capture
+              for element in jpegenc pngenc mp4mux x264enc h264parse aacparse \
+                avdec_h264 avdec_aac pipewiresrc pulsesrc audiomixer; do
+                gst-inspect-1.0 --exists "$element"
+              done
+              if ! gst-inspect-1.0 --exists voaacenc && ! gst-inspect-1.0 --exists fdkaacenc; then
+                echo "Neither voaacenc nor fdkaacenc is available on Arch Linux." >&2
+                exit 1
+              fi
+              desktop-file-validate /usr/share/applications/com.devolutions.Jiffshot.desktop
+              grep -F "application/x-jiffshot=" /usr/share/applications/mimeinfo.cache
+              grep -F "application/x-jiffshot" /usr/share/mime/globs2
+              test -f /usr/share/licenses/jiffshot-bin/LICENSE-MIT
+              test -f /usr/share/licenses/jiffshot-bin/LICENSE-APACHE
+              mkdir -p /root/.config/Jiffshot
+              touch /root/.config/Jiffshot/package-removal-sentinel
+              pacman -R --noconfirm jiffshot-bin
+              test ! -e /usr/bin/jiffshot
+              test ! -e /usr/bin/jiffshot-cli
+              test ! -e /usr/share/applications/com.devolutions.Jiffshot.desktop
+              test -e /root/.config/Jiffshot/package-removal-sentinel
+            '
 
   macos:
     name: macOS ${{ matrix.arch }}

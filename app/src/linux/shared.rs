@@ -617,7 +617,11 @@ pub fn run_launch(launch: &super::launch::Launch) {
             Ok((preferences, cursor)) => capture_interval_with(preferences, cursor.included()),
             Err(error) => report(format!("Could not start interval capture: {error}")),
         },
-        Launch::Editor(_) | Launch::Background | Launch::Help | Launch::Version => {}
+        Launch::Editor(_)
+        | Launch::Background
+        | Launch::Ocr(_)
+        | Launch::Help
+        | Launch::Version => {}
     }
 }
 
