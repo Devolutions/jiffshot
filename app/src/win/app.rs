@@ -899,6 +899,7 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             source: None,
             library,
             exiting: false,
+            editor_hidden: false,
             #[cfg(any(windows, target_os = "macos"))]
             startup_ui: StartupUi::new(jiffshot_workflow::settings_snapshot().show_widget),
             #[cfg(target_os = "macos")]
@@ -945,6 +946,10 @@ pub struct App {
     scope: AppScope,
     /// Set once Exit started, so the capture side stopping does not start it again.
     exiting: bool,
+    /// True while the editor window is hidden in the tray (including `--background`
+    /// startup): the library UI tiles stay cleared so hidden thumbnails and controls
+    /// do not consume memory.
+    editor_hidden: bool,
     #[cfg(any(windows, target_os = "macos"))]
     startup_ui: StartupUi,
     #[cfg(target_os = "macos")]
@@ -2895,10 +2900,39 @@ impl App {
         } else {
             self.stop_video();
         }
-        // Closed to the tray: the rendered copies of the document go until
-        // show_editor brings them back.
+        // Closed to the tray: the rendered copies of the document and the
+        // library tile controls go until show_editor brings them back.
+        self.editor_hidden = true;
+        self.clear_library_ui();
         if let Some(canvas) = crate::ui::canvas() {
             canvas.release();
+        }
+    }
+
+    /// Marks whether the editor window is hidden before it is mounted, so
+    /// `--background` startup skips populating library tiles.
+    pub fn set_editor_hidden(&mut self, hidden: bool) {
+        self.editor_hidden = hidden;
+    }
+
+    /// Clears the library's UI tiles and cached metadata while the editor is
+    /// hidden in the tray.
+    fn clear_library_ui(&mut self) {
+        self.library_items.clear();
+        self.library_entries.clear();
+        #[cfg(target_os = "macos")]
+        crate::file_drag_macos::retain_tiles(&std::collections::HashSet::new());
+        if let Some(sink) = &self.sink {
+            let _ = sink.set_library(Vec::new());
+        }
+    }
+
+    /// Restores editor library UI if a hidden window is shown outside
+    /// [`App::show_editor`].
+    #[cfg(target_os = "macos")]
+    pub fn restore_editor_ui(&mut self) {
+        if std::mem::replace(&mut self.editor_hidden, false) {
+            self.refresh_library();
         }
     }
 
@@ -3048,6 +3082,7 @@ impl App {
         }
         #[cfg(windows)]
         self.restore_startup_ui();
+        self.editor_hidden = false;
         if let Some(canvas) = crate::ui::canvas() {
             canvas.restore();
         }
@@ -4287,6 +4322,18 @@ impl App {
 
     /// Reads the library from disk and shows it.
     pub fn refresh_library(&mut self) {
+        if self.editor_hidden {
+            #[cfg(any(windows, target_os = "macos"))]
+            crate::tray::set_recent(
+                self.library
+                    .recent(10)
+                    .into_iter()
+                    .map(|path| file_uri(&path))
+                    .collect(),
+            );
+            self.clear_library_ui();
+            return;
+        }
         self.library_entries = self
             .library
             .recent(2000)
@@ -4307,6 +4354,9 @@ impl App {
     /// Shows the library entries already read, searched, filtered and
     /// sorted.
     fn show_library(&mut self) {
+        if self.editor_hidden {
+            return;
+        }
         let entries = std::mem::take(&mut self.library_entries);
         self.show_entries(&entries);
         self.library_entries = entries;

@@ -199,6 +199,9 @@ pub fn mount_main_window(
     model: impl MainViewModel,
     show: bool,
 ) -> Result<()> {
+    if !show {
+        crate::app::with(|app| app.set_editor_hidden(true));
+    }
     let binding = MainBinding::new(model)?;
     MAIN.with(|m| *m.borrow_mut() = Some(binding.clone()));
     let window = main_window::build(scope, &binding)?;
@@ -211,6 +214,9 @@ pub fn mount_main_window(
         scope.mount(window)?;
     } else {
         scope.mount_hidden(window)?;
+        if let Some(canvas) = canvas() {
+            canvas.release();
+        }
     }
     // The windows the main view model asks for.
     #[cfg(any(windows, target_os = "macos"))]

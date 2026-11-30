@@ -236,6 +236,7 @@ impl MonitorWindow {
 
     /// Lets the window go for good.
     pub fn close(&self) {
+        let _ = self.snapshot.detach();
         let _ = self.input.detach();
         let _ = self.window.close();
     }

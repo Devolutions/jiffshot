@@ -2664,6 +2664,34 @@ fn library_latency_script() -> Script {
         ));
         300
     });
+    script.step(|test| {
+        crate::app::act(|app| app.hidden()).expect("hide editor to tray");
+        assert!(
+            sink().library.get_untracked().is_empty(),
+            "hiding the editor must clear library tiles"
+        );
+        assert!(
+            crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(false),
+            "hiding the editor must release the canvas display"
+        );
+        crate::app::act(|app| app.refresh_library()).expect("refresh library while hidden");
+        assert!(
+            sink().library.get_untracked().is_empty(),
+            "refreshing while hidden must not rebuild library tiles"
+        );
+        crate::app::act(|app| app.show_editor()).expect("reopen editor");
+        assert!(
+            !crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(true),
+            "showing the editor must restore the canvas display"
+        );
+        assert_eq!(
+            sink().library.get_untracked().len(),
+            600,
+            "showing the editor must restore all library tiles"
+        );
+        test.line("library idle: hiding clears all 600 tiles and showing restores them");
+        200
+    });
     script
 }
 
@@ -6563,6 +6591,20 @@ fn overlay_steps(s: &mut Script) {
         .step(move |t| {
             shoot(t, &["ui-25-overlay-video-guides.png"]);
             end(t)
+        })
+        .step(|t| {
+            let closed = super::overlay::close_idle_for_selftest();
+            assert!(
+                closed >= 1,
+                "expected idle overlay windows to close after capture ended"
+            );
+            assert_eq!(
+                super::overlay::close_idle_for_selftest(),
+                0,
+                "closing idle overlay windows must be idempotent"
+            );
+            t.line(format!("overlay idle close: closed {closed} cached window(s)"));
+            100
         })
         // Screen Draw over a small area: a box and an arrow, then the window.
         .step(move |t| {
