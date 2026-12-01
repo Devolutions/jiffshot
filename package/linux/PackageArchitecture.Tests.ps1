@@ -261,6 +261,7 @@ Describe 'Architecture packaging' {
         $output = Join-Path $script:Work 'static'
         $calls = [System.Collections.Generic.List[object]]::new()
         Mock -ModuleName JiffshotLinuxPackage Confirm-JiffshotPackagingTool { }
+        Mock -ModuleName JiffshotLinuxPackage Confirm-JiffshotSystemFontconfig { }
         Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
             $calls.Add([string[]]$Command)
         }
@@ -422,6 +423,32 @@ Describe 'Architecture packaging' {
         Confirm-JiffshotRpmInput -BuildDir '/release'
         Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 1 -Exactly -ParameterFilter {
             ($Command -join "`0") -ceq (@('readelf', '--dynamic', '/release/jiffshot') -join "`0")
+        }
+    }
+
+    It 'static-host fontconfig guard rejects <Label> linkage' -ForEach @(
+        @{ Label = 'missing dynamic libfontconfig'; Dynamic = '[libc.so.6]'; Syms = ''; Expected = 'libfontconfig.so.1' }
+        @{ Label = 'bundled IA__FcConfigParseAndLoad'; Dynamic = '[libfontconfig.so.1]'; Syms = ' 1: 0001 10 FUNC LOCAL DEFAULT 14 IA__FcConfigParseAndLoad'; Expected = 'statically linked fontconfig internals' }
+        @{ Label = 'bundled FcConfigParseAndLoadFromMemoryInternal'; Dynamic = '[libfontconfig.so.1]'; Syms = ' 2: 0002 10 FUNC LOCAL DEFAULT 14 FcConfigParseAndLoadFromMemoryInternal'; Expected = 'statically linked fontconfig internals' }
+    ) {
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
+            if ($Command[1] -ceq '--dynamic') { return [pscustomobject]@{ Stdout = $Dynamic } }
+            [pscustomobject]@{ Stdout = $Syms }
+        }
+        [void](Assert-ThrowsMatch { Confirm-JiffshotSystemFontconfig -BuildDir '/release' } $Expected)
+    }
+
+    It 'static-host fontconfig guard accepts dynamic system libfontconfig.so.1' {
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
+            if ($Command[1] -ceq '--dynamic') { return [pscustomobject]@{ Stdout = '[libfontconfig.so.1]' } }
+            [pscustomobject]@{ Stdout = ' 1: 0000 0 FUNC GLOBAL DEFAULT UND FcGetVersion' }
+        }
+        Confirm-JiffshotSystemFontconfig -BuildDir '/release'
+        Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 1 -Exactly -ParameterFilter {
+            ($Command -join "`0") -ceq (@('readelf', '--dynamic', '/release/jiffshot') -join "`0")
+        }
+        Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 1 -Exactly -ParameterFilter {
+            ($Command -join "`0") -ceq (@('readelf', '--syms', '--wide', '/release/jiffshot') -join "`0")
         }
     }
 }

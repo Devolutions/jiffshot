@@ -401,6 +401,20 @@ jobs:
             echo 'The static executable has a missing or project companion dependency.' >&2
             exit 1
           fi
+          if ! grep -Fq 'libfontconfig.so.1' "$root/dependencies.txt"; then
+            echo 'The static executable must link system libfontconfig.so.1 dynamically.' >&2
+            exit 1
+          fi
+          syms=$(readelf --syms --wide "$root/jiffshot")
+          if printf '%s\n' "$syms" | awk '$7 != "UND" && ($8 == "IA__FcConfigParseAndLoad" || $8 == "FcConfigParseAndLoadFromMemoryInternal") { found = 1 } END { exit !found }'; then
+            echo 'The static executable must not statically bundle libfontconfig.' >&2
+            exit 1
+          fi
+          dynsyms=$(readelf --dyn-syms --wide "$root/jiffshot")
+          if printf '%s\n' "$dynsyms" | awk '$7 != "UND" && $8 ~ /^FT_/ { found = 1 } END { exit !found }'; then
+            echo 'The static executable must not export Skia FreeType symbols into .dynsym.' >&2
+            exit 1
+          fi
           dbus-run-session -- pwsh -NoLogo -NoProfile -File app/tests/linux_selection_e2e.ps1 \
             -Binary "$root/jiffshot" -RuntimeDir "$root"
 
