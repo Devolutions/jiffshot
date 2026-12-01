@@ -605,8 +605,12 @@ jobs:
               cd /work/package/out/install
               sha256sum --check "SHA256SUMS-linux-$4.txt"
               if [ "$1" = deb ]; then
-                apt-get update -qq
-                apt-get install --no-install-recommends -y \
+                if [ "$3" = amd64 ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                  sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g" \
+                    /etc/apt/sources.list.d/ubuntu.sources
+                fi
+                apt-get -o Acquire::Retries=3 update -qq
+                apt-get -o Acquire::Retries=3 install --no-install-recommends -y \
                   /work/package/out/install/*.deb libicu74
                 test "$(dpkg-query -W -f=\${Architecture} jiffshot)" = "$3"
               else
