@@ -40,8 +40,6 @@ Fedora:
   Enable RPM Fusion Free for Fedora 43 and Fedora's Cisco OpenH264 repository,
   install gstreamer1-plugins-ugly and gstreamer1-plugins-bad-freeworld, and use
   gstreamer1-plugin-libav with RPM Fusion's full FFmpeg build (see below).
-  The required GStreamer elements are x264enc, h264parse, mp4mux, aacparse,
-  audiomixer, pipewiresrc, pulsesrc, and either voaacenc or fdkaacenc.
   Missing elements and AAC encoder creation errors are reported in the UI.
   Fedora 43's GStreamer 1.26 release/update packages do not supply voaacenc;
   they supply fdkaacenc in gstreamer1-plugins-bad-free instead. Recording, video
@@ -77,6 +75,23 @@ Portable runtime dependencies on Ubuntu 24.04:
     gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire \
     gstreamer1.0-pulseaudio
   (The native .deb resolves its exact ELF dependencies automatically.)
+
+Linux recording dependencies:
+  Recording needs pipewiresrc, videoconvert, x264enc, h264parse, and mp4mux.
+  Recording with audio also needs pulsesrc, audiomixer, audioconvert,
+  audioresample, aacparse, and either voaacenc or fdkaacenc.
+  Check any element with "gst-inspect-1.0 x264enc" (substitute its name).
+  Packages providing these elements have different names:
+    Debian/Ubuntu: gstreamer1.0-pipewire, gstreamer1.0-plugins-base,
+      gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad,
+      gstreamer1.0-plugins-ugly, gstreamer1.0-pulseaudio
+    Fedora: pipewire-gstreamer, gstreamer1-plugins-base,
+      gstreamer1-plugins-good, gstreamer1-plugins-bad-free,
+      gstreamer1-plugins-ugly (RPM Fusion Free)
+    Arch: gst-plugin-pipewire, gst-plugins-base, gst-plugins-good,
+      gst-plugins-bad, gst-plugins-ugly (provides x264enc)
+  The full missing-element diagnostic is written to the running Jiffshot
+  process's standard error, even if the desktop notification truncates it.
 
 File and folder choosers use the XDG FileChooser portal when available.
 If that portal is unavailable, the app falls back to the native GTK picker;

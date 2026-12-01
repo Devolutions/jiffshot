@@ -975,6 +975,26 @@ fn recording_audio_sources(audio: RecordingAudio) -> Result<Vec<gst::Element>, S
     Ok(sources)
 }
 
+fn check_recording_elements(mut available: impl FnMut(&str) -> bool) -> Result<(), String> {
+    let missing: Vec<&str> = [
+        "pipewiresrc",
+        "videoconvert",
+        "x264enc",
+        "h264parse",
+        "mp4mux",
+    ]
+    .into_iter()
+    .filter(|name| !available(name))
+    .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "missing GStreamer elements: {}. See https://github.com/Devolutions/jiffshot#linux-recording-dependencies",
+        missing.join(", ")
+    ))
+}
+
 pub(super) async fn record_monitor_with_audio(
     commands: async_channel::Receiver<RecordingCommand>,
     audio: RecordingAudio,
@@ -986,21 +1006,9 @@ pub(super) async fn record_monitor_with_audio(
     let _hidden = jiffshot_capture::visibility::hide().map_err(|error| error.to_string())?;
     gst::init().map_err(|error| format!("could not initialize GStreamer: {error}"))?;
     // Fail before the desktop asks what to share, not after.
-    let missing: Vec<&str> = [
-        "pipewiresrc",
-        "videoconvert",
-        "x264enc",
-        "h264parse",
-        "mp4mux",
-    ]
-    .into_iter()
-    .filter(|name| gst::ElementFactory::find(name).is_none())
-    .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "recording needs the GStreamer plugins {} (install gstreamer1.0-pipewire and gstreamer1.0-plugins-ugly, or your distribution's equivalents)",
-            missing.join(", ")
-        ));
+    if let Err(error) = check_recording_elements(|name| gst::ElementFactory::find(name).is_some()) {
+        eprintln!("jiffshot: {error}");
+        return Err(error);
     }
     let layout = match &webcam {
         RecordingWebcam::Disabled => WebcamLayout::default(),
@@ -2191,6 +2199,62 @@ pub(super) fn pipewire_source(fd: i32, node_id: u32) -> Result<gst::Element, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_preflight_reports_only_missing_elements_and_docs() {
+        let error = check_recording_elements(|name| !matches!(name, "pipewiresrc" | "x264enc"))
+            .expect_err("missing elements must prevent recording");
+        assert_eq!(
+            error,
+            "missing GStreamer elements: pipewiresrc, x264enc. See https://github.com/Devolutions/jiffshot#linux-recording-dependencies"
+        );
+    }
+
+    #[test]
+    fn recording_preflight_accepts_all_required_elements() {
+        assert_eq!(check_recording_elements(|_| true), Ok(()));
+    }
+
+    #[test]
+    fn recording_preflight_logs_full_error_with_missing_plugins() {
+        const CHILD: &str = "JIFFSHOT_TEST_EMPTY_GST_REGISTRY";
+        const MESSAGE: &str = "missing GStreamer elements: pipewiresrc, videoconvert, x264enc, h264parse, mp4mux. See https://github.com/Devolutions/jiffshot#linux-recording-dependencies";
+        if std::env::var_os(CHILD).is_some() {
+            let (_sender, receiver) = async_channel::unbounded();
+            let result = futures_lite::future::block_on(record_monitor_with_audio(
+                receiver,
+                RecordingAudio::Disabled,
+                RecordingWebcam::Disabled,
+                CaptureCursor::Hidden,
+                RecordingFrameRate::Source,
+                |_| {},
+            ));
+            assert_eq!(result, Err(MESSAGE.to_owned()));
+            return;
+        }
+
+        let registry = tempfile::tempdir().expect("create isolated GStreamer registry");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "linux::capture::tests::recording_preflight_logs_full_error_with_missing_plugins",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GST_PLUGIN_SYSTEM_PATH_1_0", "")
+            .env("GST_PLUGIN_PATH_1_0", "")
+            .env("GST_REGISTRY_1_0", registry.path().join("registry.bin"))
+            .output()
+            .expect("run recording preflight in an isolated process");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "child test failed: {stderr}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line == format!("jiffshot: {MESSAGE}")),
+            "full error was not logged: {stderr}"
+        );
+    }
 
     #[test]
     fn delayed_capture_waits_and_can_be_cancelled() {
