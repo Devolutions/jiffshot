@@ -10,16 +10,48 @@ const READY: u8 = 1;
 const ACTIVE: u8 = 2;
 const LOST: u8 = 3;
 const STOPPED: u8 = 4;
+const RECORDING_IDLE: u8 = 0;
+const RECORDING_ACTIVE: u8 = 1;
+const RECORDING_PAUSED: u8 = 2;
 const HOST_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const HOST_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecordingMenuState {
+    Idle,
+    Recording,
+    Paused,
+}
+
+impl RecordingMenuState {
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Idle => RECORDING_IDLE,
+            Self::Recording => RECORDING_ACTIVE,
+            Self::Paused => RECORDING_PAUSED,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            RECORDING_ACTIVE => Self::Recording,
+            RECORDING_PAUSED => Self::Paused,
+            _ => Self::Idle,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum Event {
     Ready,
     Open,
     Capture,
+    Record,
+    StopRecording,
+    PauseRecording,
+    CancelRecording,
     Quit,
     Unavailable(String),
 }
@@ -27,6 +59,11 @@ pub(crate) enum Event {
 enum Message {
     Open,
     Capture,
+    Record,
+    StopRecording,
+    PauseRecording,
+    CancelRecording,
+    UpdateMenu,
     Quit,
     Lost(String),
     Stop,
@@ -34,6 +71,7 @@ enum Message {
 
 pub(crate) struct Session {
     state: Arc<AtomicU8>,
+    recording: Arc<AtomicU8>,
     sender: mpsc::Sender<Message>,
 }
 
@@ -41,10 +79,12 @@ impl Session {
     pub(crate) fn start(on_event: impl Fn(Event) + Send + 'static) -> Result<Self, String> {
         let icon = tray_icon()?;
         let state = Arc::new(AtomicU8::new(STARTING));
+        let recording = Arc::new(AtomicU8::new(RECORDING_IDLE));
         let (sender, receiver) = mpsc::channel();
         let item = Item {
             icon,
             state: Arc::clone(&state),
+            recording: Arc::clone(&recording),
             sender: sender.clone(),
         };
         let worker_state = Arc::clone(&state);
@@ -52,7 +92,11 @@ impl Session {
             .name("jiffshot-tray".to_owned())
             .spawn(move || run(item, worker_state, receiver, on_event))
             .map_err(|error| format!("could not start the tray worker: {error}"))?;
-        Ok(Self { state, sender })
+        Ok(Self {
+            state,
+            recording,
+            sender,
+        })
     }
 
     pub(crate) fn activate(&self) -> bool {
@@ -63,6 +107,12 @@ impl Session {
 
     pub(crate) fn is_active(&self) -> bool {
         self.state.load(Ordering::Acquire) == ACTIVE
+    }
+
+    pub(crate) fn set_recording_state(&self, next: RecordingMenuState) {
+        if self.recording.swap(next.as_u8(), Ordering::AcqRel) != next.as_u8() {
+            let _ = self.sender.send(Message::UpdateMenu);
+        }
     }
 }
 
@@ -76,6 +126,7 @@ impl Drop for Session {
 struct Item {
     icon: Vec<u8>,
     state: Arc<AtomicU8>,
+    recording: Arc<AtomicU8>,
     sender: mpsc::Sender<Message>,
 }
 
@@ -111,7 +162,7 @@ impl ksni::Tray for Item {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
 
-        vec![
+        let mut items: Vec<ksni::MenuItem<Self>> = vec![
             StandardItem {
                 label: "Open Jiffshot".to_owned(),
                 activate: Box::new(|item: &mut Self| item.send(Message::Open)),
@@ -124,14 +175,61 @@ impl ksni::Tray for Item {
                 ..Default::default()
             }
             .into(),
-            ksni::MenuItem::Separator,
+        ];
+        match RecordingMenuState::from_u8(self.recording.load(Ordering::Acquire)) {
+            RecordingMenuState::Idle => {
+                items.push(
+                    StandardItem {
+                        label: "Record screen".to_owned(),
+                        activate: Box::new(|item: &mut Self| item.send(Message::Record)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            RecordingMenuState::Recording | RecordingMenuState::Paused => {
+                let paused = RecordingMenuState::from_u8(self.recording.load(Ordering::Acquire))
+                    == RecordingMenuState::Paused;
+                items.push(
+                    StandardItem {
+                        label: "Stop recording".to_owned(),
+                        activate: Box::new(|item: &mut Self| item.send(Message::StopRecording)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: if paused {
+                            "Resume recording".to_owned()
+                        } else {
+                            "Pause recording".to_owned()
+                        },
+                        activate: Box::new(|item: &mut Self| item.send(Message::PauseRecording)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: "Cancel recording".to_owned(),
+                        activate: Box::new(|item: &mut Self| item.send(Message::CancelRecording)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+        }
+        items.push(ksni::MenuItem::Separator);
+        items.push(
             StandardItem {
                 label: "Quit Jiffshot".to_owned(),
                 activate: Box::new(|item: &mut Self| item.send(Message::Quit)),
                 ..Default::default()
             }
             .into(),
-        ]
+        );
+        items
     }
 
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
@@ -272,6 +370,13 @@ fn run(
             match receiver.recv_timeout(HOST_CHECK_INTERVAL) {
                 Ok(Message::Open) => on_event(Event::Open),
                 Ok(Message::Capture) => on_event(Event::Capture),
+                Ok(Message::Record) => on_event(Event::Record),
+                Ok(Message::StopRecording) => on_event(Event::StopRecording),
+                Ok(Message::PauseRecording) => on_event(Event::PauseRecording),
+                Ok(Message::CancelRecording) => on_event(Event::CancelRecording),
+                Ok(Message::UpdateMenu) => {
+                    futures_lite::future::block_on(handle.update(|_| {}));
+                }
                 Ok(Message::Quit) => on_event(Event::Quit),
                 Ok(Message::Lost(reason)) => {
                     if state.load(Ordering::Acquire) != STOPPED {
@@ -312,6 +417,7 @@ mod tests {
         let (sender, _receiver) = mpsc::channel();
         let session = Session {
             state: Arc::new(AtomicU8::new(STARTING)),
+            recording: Arc::new(AtomicU8::new(RECORDING_IDLE)),
             sender,
         };
         assert!(!session.is_active());
@@ -328,12 +434,62 @@ mod tests {
         let (sender, _receiver) = mpsc::channel();
         let session = Session {
             state: Arc::new(AtomicU8::new(ACTIVE)),
+            recording: Arc::new(AtomicU8::new(RECORDING_IDLE)),
             sender,
         };
         assert!(mark_lost(&session.state));
         assert!(!session.is_active());
         assert!(!session.activate());
         assert!(!mark_lost(&session.state));
+    }
+
+    #[test]
+    fn tray_menu_exposes_recording_controls_when_recording_or_paused() {
+        use ksni::Tray;
+
+        let labels = |item: &Item| -> Vec<String> {
+            item.menu()
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    ksni::MenuItem::Standard(standard) => Some(standard.label),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (sender, receiver) = mpsc::channel();
+        let state = Arc::new(AtomicU8::new(ACTIVE));
+        let recording = Arc::new(AtomicU8::new(RECORDING_IDLE));
+        let session = Session {
+            state: Arc::clone(&state),
+            recording: Arc::clone(&recording),
+            sender: sender.clone(),
+        };
+        let item = Item {
+            icon: Vec::new(),
+            state,
+            recording,
+            sender,
+        };
+        assert!(labels(&item).contains(&"Record screen".to_owned()));
+        assert!(!labels(&item).contains(&"Stop recording".to_owned()));
+
+        session.set_recording_state(RecordingMenuState::Recording);
+        assert!(matches!(receiver.try_recv(), Ok(Message::UpdateMenu)));
+        let active_labels = labels(&item);
+        assert!(active_labels.contains(&"Stop recording".to_owned()));
+        assert!(active_labels.contains(&"Pause recording".to_owned()));
+        assert!(active_labels.contains(&"Cancel recording".to_owned()));
+
+        session.set_recording_state(RecordingMenuState::Paused);
+        assert!(matches!(receiver.try_recv(), Ok(Message::UpdateMenu)));
+        let paused_labels = labels(&item);
+        assert!(paused_labels.contains(&"Stop recording".to_owned()));
+        assert!(paused_labels.contains(&"Resume recording".to_owned()));
+        assert!(paused_labels.contains(&"Cancel recording".to_owned()));
+
+        session.set_recording_state(RecordingMenuState::Idle);
+        assert!(matches!(receiver.try_recv(), Ok(Message::UpdateMenu)));
+        assert!(labels(&item).contains(&"Record screen".to_owned()));
     }
 
     #[test]
