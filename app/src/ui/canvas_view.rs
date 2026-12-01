@@ -479,16 +479,21 @@ impl CanvasView {
     }
 
     /// Follows the editor's theme for the backdrop around the document:
-    /// `dark` is whether the application shows its dark variant, so that
-    /// "System" follows the system's changes too. Dark until called.
+    /// `dark` is whether the application shows its dark variant, and active
+    /// desktop palettes (such as Omarchy) override the backdrop reactively.
     pub fn follow_theme(&self, dark: Signal<bool>) -> Result<()> {
         let inner = self.inner.clone();
         Effect::new(move || {
-            inner.surface.set_background(Some(if dark.get() {
+            let is_dark = dark.get();
+            let resolved = crate::ui::theme_kit::active_theme();
+            let backdrop = if resolved.custom_palette && resolved.dark == is_dark {
+                resolved.surface.backdrop
+            } else if is_dark {
                 BACKDROP_DARK
             } else {
                 BACKDROP_LIGHT
-            }))
+            };
+            inner.surface.set_background(Some(backdrop))
         })?;
         Ok(())
     }

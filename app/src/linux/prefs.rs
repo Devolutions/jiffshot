@@ -6,7 +6,7 @@ use super::shortcut::{RecordingStartShortcut, ShortcutOptions};
 use crate::app::App;
 use serde_json::{json, Value};
 
-const THEMES: [&str; 3] = ["Dark", "Light", "System"];
+const THEMES: [&str; 4] = ["Dark", "Light", "System", "Omarchy"];
 const FORMATS: [(&str, &str); 7] = [
     ("The one used last", ""),
     ("PNG", "png"),
@@ -44,7 +44,11 @@ fn text(values: &[Value], i: usize) -> String {
 /// The dialog's JSON, opening on `tab`.
 pub fn dialog(app: &App, tab: &str) -> String {
     let s = &app.settings;
-    let theme = THEMES.iter().position(|t| Some(*t) == s.theme.as_deref()).unwrap_or(0);
+    let current_theme = s
+        .theme
+        .as_deref()
+        .unwrap_or(crate::settings::DEFAULT_THEME);
+    let theme = THEMES.iter().position(|t| *t == current_theme).unwrap_or(2);
     let format = FORMATS
         .iter()
         .position(|(_, ext)| *ext == s.export_format.as_deref().unwrap_or(""))
@@ -97,7 +101,7 @@ pub fn apply(app: &mut App, json: &str) {
 
     let editor = values("editor");
     if !editor.is_empty() {
-        let theme = THEMES[index(&editor, 0, 2)];
+        let theme = THEMES[index(&editor, 0, THEMES.len() - 1)];
         if app.settings.theme.as_deref() != Some(theme) {
             app.run(&format!("theme:{theme}"));
         }
@@ -133,5 +137,17 @@ pub fn apply(app: &mut App, json: &str) {
     match errors.first() {
         Some(error) => app.set_status(format!("Could not apply all Preferences: {error}")),
         None => app.set_status("Preferences saved"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themes_list_includes_omarchy_and_indexes_cleanly() {
+        assert_eq!(THEMES, ["Dark", "Light", "System", "Omarchy"]);
+        assert_eq!(THEMES[index(&[json!(3)], 0, THEMES.len() - 1)], "Omarchy");
+        assert_eq!(THEMES[index(&[json!(99)], 0, THEMES.len() - 1)], "Omarchy");
     }
 }

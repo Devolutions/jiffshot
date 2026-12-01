@@ -11,6 +11,7 @@ mod win;
 mod linux;
 
 mod canvas;
+mod desktop_theme;
 mod library_tags;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]

@@ -8,7 +8,7 @@
 //! new dialog, replacing the one showing.
 
 use super::capture_view::parts::{self, post, Input, Subscriptions};
-use super::theme_kit::{bind_window_theme, solid, with_role, ButtonRole, Surface};
+use super::theme_kit::{bind_window_theme, solid, surface_for, with_role, ButtonRole};
 use rustolonia::{
     AnyEl, AppScope, Border, Button, Control, Dock, DockPanel, Effect, FontWeight, HorizontalAlignment, NodeRef, Orientation, ReactiveScope, Result, ScrollBarVisibility,
     ScrollViewer, Signal, StackPanel, TabControl, TabItem, TextBlock, Window, WindowStartupLocation,
@@ -191,7 +191,7 @@ fn build_card(scope: &AppScope, dark: Signal<bool>, heading: &str, controls: Vec
             .font_size(12.5)
             .font_weight(FontWeight::DemiBold)
             .margin((2.0, 0.0, 0.0, 0.0))
-            .foreground(move || solid(Surface::for_theme(dark.get()).secondary_text))
+            .foreground(move || solid(surface_for(dark.get()).secondary_text))
             .build(scope)?,
     )?;
 
@@ -202,7 +202,7 @@ fn build_card(scope: &AppScope, dark: Signal<bool>, heading: &str, controls: Vec
             list_children.add(
                 Border::el()
                     .height(1.0)
-                    .background(move || solid(Surface::for_theme(dark.get()).divider))
+                    .background(move || solid(surface_for(dark.get()).divider))
                     .build(scope)?,
             )?;
         }
@@ -212,8 +212,8 @@ fn build_card(scope: &AppScope, dark: Signal<bool>, heading: &str, controls: Vec
     let card = Border::el()
         .corner_radius(8.0)
         .border_thickness(1.0)
-        .background(move || solid(Surface::for_theme(dark.get()).card))
-        .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+        .background(move || solid(surface_for(dark.get()).card))
+        .border_brush(move || solid(surface_for(dark.get()).border))
         .child(AnyEl::from_control(list))
         .build(scope)?;
     section.children()?.add(card)?;
@@ -392,8 +392,8 @@ fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions
     );
     let footer = Border::el()
         .dock_panel_dock(Dock::Bottom)
-        .background(move || solid(Surface::for_theme(dark.get()).panel))
-        .border_brush(move || solid(Surface::for_theme(dark.get()).border))
+        .background(move || solid(surface_for(dark.get()).panel))
+        .border_brush(move || solid(surface_for(dark.get()).border))
         .border_thickness((0.0, 1.0, 0.0, 0.0))
         .padding((20.0, 12.0))
         .child(

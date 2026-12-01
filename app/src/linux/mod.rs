@@ -30,6 +30,7 @@ pub(crate) mod shared;
 mod shortcut;
 mod signal;
 mod template;
+pub(crate) mod theme;
 pub(crate) mod tray;
 mod video;
 pub(crate) mod x11;

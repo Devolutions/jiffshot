@@ -152,7 +152,10 @@ impl TimelineView {
         let position = self.sink.video_position.get();
         let (start, end) = (self.sink.trim_start.get(), self.sink.trim_end.get());
         let joins = self.sink.video_joins.get();
-        let dark = self.theme.dark.get();
+        let panel_bg = self.theme.argb(Tone::Panel);
+        let well_bg = self.theme.argb(Tone::Well);
+        let text_fg = self.theme.argb(Tone::Text);
+        let muted_fg = self.theme.argb(Tone::Muted);
         let metrics = self.metrics.get();
         let (width, height) = (
             (metrics.width * metrics.scaling).ceil() as u32,
@@ -179,7 +182,7 @@ impl TimelineView {
                 (argb >> 24) as u8,
             )
         };
-        image.fill(color(Tone::Panel.argb(dark)));
+        image.fill(color(panel_bg));
         let mut rect = |x: f64, y: f64, w: f64, h: f64, argb: u32| {
             if let Some(rect) = tiny_skia::Rect::from_xywh(
                 x as f32 * scale,
@@ -196,7 +199,7 @@ impl TimelineView {
             }
         };
         let track_width = (metrics.width - 2.0 * INSET).max(1.0);
-        rect(INSET, 15.0, track_width, 24.0, Tone::Well.argb(dark));
+        rect(INSET, 15.0, track_width, 24.0, well_bg);
         if duration > 0.0 {
             let left = self.x(start.min(end));
             let right = self.x(start.max(end));
@@ -209,15 +212,15 @@ impl TimelineView {
                 rect(self.x(join) - 1.0, 17.0, 2.0, 20.0, 0xFFF9A825);
             }
             let playhead = self.x(position);
-            rect(playhead - 1.0, 3.0, 2.0, 40.0, Tone::Text.argb(dark));
-            rect(playhead - 4.0, 3.0, 8.0, 5.0, Tone::Text.argb(dark));
+            rect(playhead - 1.0, 3.0, 2.0, 40.0, text_fg);
+            rect(playhead - 4.0, 3.0, 8.0, 5.0, text_fg);
             for tick in 0..=10 {
                 rect(
                     INSET + track_width * f64::from(tick) / 10.0,
                     44.0,
                     1.0,
                     5.0,
-                    Tone::Muted.argb(dark),
+                    muted_fg,
                 );
             }
         }

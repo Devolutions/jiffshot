@@ -28,7 +28,7 @@ use super::{shortcut, UiOnly};
 use crate::vm::{MainBinding, MainViewModelSink};
 use rustolonia::{
     AnyEl, AppScope, Border, Button, Dock, DockPanel, DragDropEffects, Effect, El, FileDropEvent, FlyoutBase, FontWeight, HorizontalAlignment, Key,
-    MenuFlyout, NodeRef, Orientation, Path, Result, StackPanel, TextBlock, TextBox, ThemeVariant, ToggleButton, Upcast, VerticalAlignment, Window,
+    MenuFlyout, NodeRef, Orientation, Path, Result, StackPanel, TextBlock, TextBox, ToggleButton, Upcast, VerticalAlignment, Window,
 };
 use std::cell::Cell;
 
@@ -327,27 +327,23 @@ fn with_flyout(button: El<Button>, flyout: El<MenuFlyout>) -> El<Button> {
     })
 }
 
-/// The one color theme, for every window: `theme` ("Dark", "Light" or
-/// "System") sets the application's theme variant, and the window's own
-/// colors follow the variant it ends up with.
-fn follow_theme(scope: &AppScope, window: &Window, sink: MainViewModelSink, theme: Theme) -> Result<()> {
+/// The one color theme, for every window: `theme` ("Dark", "Light", "System",
+/// or "Omarchy" on Linux) sets the application's theme variant and desktop
+/// palette, and the window's own colors follow what it resolves to.
+fn follow_theme(scope: &AppScope, window: &Window, _sink: MainViewModelSink, theme: Theme) -> Result<()> {
     #[cfg(windows)]
     {
         let app = scope.clone();
         let native_window = UiOnly::new(window.clone());
         window.clone().on_loaded(scope, move |_| super::native_theme::apply(&app, native_window.get()))?;
     }
+    #[cfg(windows)]
     let app = scope.clone();
     #[cfg(windows)]
     let native_window = UiOnly::new(window.clone());
     Effect::new(move || {
-        let variant = match sink.theme.get().as_str() {
-            "Light" => ThemeVariant::Light,
-            "System" => ThemeVariant::Default,
-            _ => ThemeVariant::Dark,
-        };
-        app.set_requested_theme_variant(variant)?;
-        theme.dark.set_if_changed(super::capture_view::parts::dark_theme(&app));
+        let resolved = super::theme_kit::active_theme();
+        theme.dark.set_if_changed(resolved.dark);
         #[cfg(windows)]
         super::native_theme::apply(&app, native_window.get());
         Ok(())
@@ -357,7 +353,8 @@ fn follow_theme(scope: &AppScope, window: &Window, sink: MainViewModelSink, them
     #[cfg(windows)]
     let native_window = UiOnly::new(window.clone());
     window.clone().on_actual_theme_variant_changed(scope, move |_| {
-        theme.dark.set_if_changed(super::capture_view::parts::dark_theme(&app));
+        let _ = super::theme_kit::refresh_active_theme(&app);
+        theme.dark.set_if_changed(super::theme_kit::active_theme().dark);
         #[cfg(windows)]
         super::native_theme::apply(&app, native_window.get());
     })?;

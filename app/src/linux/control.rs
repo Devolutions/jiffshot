@@ -71,6 +71,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "video.edit",
         "execute a JSON video edit plan and export MP4/GIF outputs",
     ),
+    ("theme.status", "current color theme and resolved palette"),
+    ("theme.reload", "reload the active desktop or Omarchy theme"),
 ];
 
 const RECORD_START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -412,6 +414,14 @@ fn dispatch(command: &str, args: &Value) -> Reply {
         }
         command if command.starts_with("video.") => {
             jiffshot_video::dispatch(command, args.clone(), &|| false)
+        }
+        "theme.status" => {
+            Args::new(args, &[])?;
+            Ok(super::theme::status())
+        }
+        "theme.reload" => {
+            Args::new(args, &[])?;
+            Ok(super::theme::reload())
         }
         other => Err(Error::new(
             ErrorCode::Unsupported,
@@ -1022,7 +1032,27 @@ mod tests {
         assert!(status["commands"]["record.start"].is_string());
         assert!(status["commands"]["record.resume"].is_string());
         assert!(status["commands"]["video.edit"].is_string());
+        assert!(status["commands"]["theme.status"].is_string());
+        assert!(status["commands"]["theme.reload"].is_string());
         assert_eq!(status["recording"], json!({ "active": false }));
+    }
+
+    #[test]
+    fn theme_commands_report_palette_and_reject_unknown_args() {
+        let status = dispatch("theme.status", &Value::Null).expect("theme.status succeeds");
+        assert!(status["preference"].is_string());
+        assert!(status["dark"].is_boolean());
+        assert!(status["accent"].as_str().is_some_and(|s| s.starts_with('#')));
+        assert!(status["background"]
+            .as_str()
+            .is_some_and(|s| s.starts_with('#')));
+        assert!(status["foreground"]
+            .as_str()
+            .is_some_and(|s| s.starts_with('#')));
+
+        let reloaded = dispatch("theme.reload", &json!({})).expect("theme.reload succeeds");
+        assert!(reloaded["preference"].is_string());
+        assert!(dispatch("theme.reload", &json!({ "unexpected": true })).is_err());
     }
 
     #[test]

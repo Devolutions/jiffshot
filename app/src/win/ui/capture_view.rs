@@ -44,6 +44,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The window's colors.
+#[derive(Clone, Copy)]
 struct Palette {
     back: Color,
     card: Color,
@@ -53,6 +54,9 @@ struct Palette {
     text: Color,
     muted: Color,
     accent: Color,
+    accent_text: Color,
+    accent_foreground: Color,
+    selection: Color,
 }
 
 const LIGHT: Palette = Palette {
@@ -64,6 +68,9 @@ const LIGHT: Palette = Palette {
     text: parts::rgb(0x1F1F1F),
     muted: parts::rgb(0x606060),
     accent: parts::rgb(0x1971C7),
+    accent_text: parts::rgb(0x1971C7),
+    accent_foreground: WHITE,
+    selection: parts::rgb(0x1971C7),
 };
 
 const DARK: Palette = Palette {
@@ -75,6 +82,9 @@ const DARK: Palette = Palette {
     text: parts::rgb(dark_blue::windows_or(dark_blue::TEXT, 0xEDEEF0)),
     muted: parts::rgb(dark_blue::windows_or(dark_blue::SECONDARY_TEXT, 0xA9ADB4)),
     accent: parts::rgb(dark_blue::windows_or(dark_blue::ACCENT, 0x2F7FD6)),
+    accent_text: SELECTED_MODE_ICON_DARK,
+    accent_foreground: WHITE,
+    selection: SELECTED_MODE_DARK,
 };
 
 const TITLE: &str = "Jiffshot Capture";
@@ -98,9 +108,27 @@ const CAPTURE_RED: Color = parts::rgb(0xD13438);
 const CAPTURE_RED_HOVER: Color = parts::rgb(0xB82B2F);
 const CAPTURE_RING: Color = parts::rgb(0xF5B0A8);
 
-/// The palette for the application's current theme.
-fn palette(dark: Signal<bool>) -> &'static Palette {
-    if dark.get() { &DARK } else { &LIGHT }
+/// The palette for the application's current theme (and any active desktop palette).
+fn palette(dark: Signal<bool>) -> Palette {
+    let is_dark = dark.get();
+    let resolved = super::theme_kit::active_theme();
+    if resolved.custom_palette && resolved.dark == is_dark {
+        let s = resolved.surface;
+        return Palette {
+            back: Color::from(s.window),
+            card: Color::from(s.panel),
+            track: Color::from(s.hover),
+            edge: Color::from(s.border),
+            frame: Color::from(s.strong_border),
+            text: Color::from(s.text),
+            muted: Color::from(s.secondary_text),
+            accent: Color::from(s.accent),
+            accent_text: Color::from(s.accent_text),
+            accent_foreground: Color::from(s.accent_foreground),
+            selection: Color::from(if is_dark { s.selection } else { s.accent }),
+        };
+    }
+    if is_dark { DARK } else { LIGHT }
 }
 
 // ---- the JSON (jiffshot_workflow::panel) -----------------------------------
@@ -424,7 +452,11 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     let confirmation = scope.signal(String::new());
     let confirmation_problem = scope.signal(false);
     let edit_last_hover = scope.signal(false);
-    let dark = scope.signal(parts::dark_theme(scope));
+    let dark = scope.signal(super::theme_kit::active_theme().dark);
+    Effect::new(move || {
+        dark.set_if_changed(super::theme_kit::active_theme().dark);
+        Ok(())
+    })?;
     let tab = scope.signal(0_usize);
     let recording = scope.signal(false);
     let timing = scope.signal(CaptureTiming::Manual);
@@ -775,7 +807,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                                 .text("Edit")
                                 .font_size(12.0)
                                 .font_weight(FontWeight::DemiBold)
-                                .foreground(move || if dark.get() { SELECTED_MODE_ICON_DARK } else { palette(dark).accent }),
+                                .foreground(move || palette(dark).accent_text),
                         ),
                     &subs,
                     |_| edit_last_capture(),
@@ -837,7 +869,8 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
         .background(move || palette(dark).back)
         .foreground(move || palette(dark).text)
         .on_actual_theme_variant_changed(move |_| {
-            dark.set_if_changed(parts::dark_theme(&theme_scope));
+            let _ = super::theme_kit::refresh_active_theme(&theme_scope);
+            dark.set_if_changed(super::theme_kit::active_theme().dark);
             post(&theme_scope, "Capture window menu theme", dismiss_menu);
         })
         .on_key_down(on_key)
@@ -1151,9 +1184,12 @@ fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<
 /// One segment of the icon capsule mode switch.
 fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: usize, label: &str, tip: &str) -> El<Button> {
     let on = move || tab.get() == i;
-    let selected_background = move || if dark.get() { SELECTED_MODE_DARK } else { palette(dark).accent };
-    let selected_foreground = move || if dark.get() { SELECTED_MODE_ICON_DARK } else { WHITE };
-    let underline = move || if dark.get() { SELECTED_MODE_ICON_DARK } else { WHITE };
+    let selected_background = move || palette(dark).selection;
+    let selected_foreground = move || {
+        let p = palette(dark);
+        if dark.get() { p.accent_text } else { p.accent_foreground }
+    };
+    let underline = selected_foreground;
     on_click(
         Button::el()
             .grid_column(i as i32)

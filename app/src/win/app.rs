@@ -3591,7 +3591,7 @@ impl App {
                 }
             }
             // Editor Preferences.
-            "theme" if matches!(arg, "Dark" | "Light" | "System") => {
+            "theme" if crate::desktop_theme::is_supported_theme(arg) => {
                 self.settings.set_theme(arg);
             }
             "export-format" => {
@@ -4171,18 +4171,14 @@ impl App {
         crate::video::apply_volume(self);
     }
 
-    /// Dark → Light → System (follows Windows) → Dark.
+    /// Cycles the color theme (Dark → Light → System → [Omarchy on Linux] → Dark).
     pub fn cycle_theme(&mut self) {
-        let next = match self
+        let current = self
             .settings
             .theme
             .as_deref()
-            .unwrap_or(crate::settings::DEFAULT_THEME)
-        {
-            "Dark" => "Light",
-            "Light" => "System",
-            _ => "Dark",
-        };
+            .unwrap_or(crate::settings::DEFAULT_THEME);
+        let next = crate::desktop_theme::next_theme(current);
         self.settings.set_theme(next);
         self.set_status(format!("Theme: {next}"));
     }
