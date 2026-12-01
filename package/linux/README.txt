@@ -19,22 +19,25 @@ The GUI requires an X11 display or XWayland. The current Rustolonia host
 does not support a Wayland-only session without XWayland.
 
 Portable tar.gz:
-  Extract the matching archive and run ./jiffshot-VERSION-linux-ARCH/bin/jiffshot,
+  Extract the matching archive and run ./jiffshot-VERSION-linux-ARCH/bin/jiffshot
+  (or ./jiffshot-VERSION-linux-ARCH/bin/jiffshot-cli for scripting/automation),
   where ARCH is x64 or arm64.
   The directory can be relocated, including to paths containing spaces.
-  Add its bin directory to PATH to use "jiffshot" from a terminal.
+  Add its bin directory to PATH to use "jiffshot" and "jiffshot-cli" from a terminal.
   Desktop and MIME files are included but are not installed automatically.
 
 Debian / Ubuntu:
   sudo apt install ./jiffshot_VERSION_amd64.deb
   On ARM64 use ./jiffshot_VERSION_arm64.deb instead.
-  Start Jiffshot from the application menu or run "jiffshot [image-video-or-jsd]".
+  Start Jiffshot from the application menu, run "jiffshot [image-video-or-jsd]",
+  or use "jiffshot-cli" to drive the running app from scripts and keybindings.
   sudo apt remove jiffshot
 
 Fedora:
   sudo dnf install ./jiffshot-VERSION-1.x86_64.rpm
   On ARM64 use ./jiffshot-VERSION-1.aarch64.rpm instead.
-  Start Jiffshot from the application menu or run "jiffshot [image-video-or-jsd]".
+  Start Jiffshot from the application menu, run "jiffshot [image-video-or-jsd]",
+  or use "jiffshot-cli" to drive the running app from scripts and keybindings.
   sudo dnf remove jiffshot
   H.264 recording and some import formats need extra codec plugins.
   Enable RPM Fusion Free for Fedora 43 and Fedora's Cisco OpenH264 repository,
@@ -65,7 +68,8 @@ Run "jiffshot --capture", "--capture-interactive", "--grab-text", "--scrolling",
 directly. Scrolling and panning are manual, --interval uses saved preferences, and --record
 starts without audio. Capture, screen text, scrolling, panoramic, interval capture and recording
 are also offered as application actions by supporting desktops. Use
-"jiffshot --help" for the Linux CLI.
+"jiffshot --help" for the Linux app CLI, or "jiffshot-cli --help" for the JSON
+automation client (served over $XDG_RUNTIME_DIR/jiffshot/control.sock).
 
 Portable runtime dependencies on Ubuntu 24.04:
   sudo apt install libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
@@ -301,7 +305,7 @@ Settings and captures live in the user's XDG config/Pictures directories;
 installing or removing a package does not modify or delete them.
 
 Building packages from the repository on native Ubuntu 24.04 x64 or ARM64:
-  cargo build --release --locked -p jiffshot --features static-host
+  cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host
   sudo apt install binutils dpkg-dev desktop-file-utils
   # Also install PowerShell 7.4 or newer (pwsh); see
   # https://learn.microsoft.com/powershell/scripting/install/install-ubuntu
@@ -320,7 +324,7 @@ Build the Fedora binary and RPM on native Fedora 43 on each architecture
   sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-43.noarch.rpm
   sudo dnf swap ffmpeg-free ffmpeg --allowerasing
   sudo dnf install gstreamer1-plugins-ugly gstreamer1-plugins-bad-freeworld
-  cargo build --release --locked -p jiffshot --features static-host
+  cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host
   # Also install PowerShell 7.4 or newer (pwsh); see
   # https://learn.microsoft.com/powershell/scripting/install/install-rhel
   pwsh package/linux/build.ps1 -Format rpm -OutputDir package/out/linux-rpm -StaticHost
@@ -344,10 +348,10 @@ Outputs default to package/out/linux. The default formats are tar.gz and DEB.
 Select -Format rpm for the native Fedora build. DEB and RPM cannot be selected
 together, and the builder rejects Ubuntu's incompatible OCR ABI for Fedora RPMs.
 Fedora inputs must require libleptonica.so.6 and must not require liblept.so.5.
-The default shared-host mode requires the executable and three companion
-libraries; -StaticHost packages only the static-host executable. All selected
-inputs must be valid little-endian ELF64 for one supported architecture;
-every private library must be a shared object. -Arch x64 or -Arch arm64 is an
+The default shared-host mode requires jiffshot, jiffshot-cli, and three companion
+libraries; -StaticHost packages jiffshot and jiffshot-cli without companion host
+libraries. All selected inputs must be valid little-endian ELF64 for one supported
+architecture; every private library must be a shared object. -Arch x64 or -Arch arm64 is an
 optional assertion against actual ELF headers, never a relabeling option.
 Tar names/top directories use linux-x64 or linux-arm64; DEB architecture and
 filenames use amd64 or arm64; RPM target and filenames use x86_64 or aarch64.

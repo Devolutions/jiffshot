@@ -9,6 +9,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn main() -> std::process::ExitCode {
-    eprintln!("jiffshot-cli is currently available only on Windows and macOS");
+    eprintln!("jiffshot-cli is currently available only on Windows, macOS, and Linux");
     std::process::ExitCode::FAILURE
 }

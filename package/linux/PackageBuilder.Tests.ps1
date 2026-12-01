@@ -49,7 +49,7 @@ Describe 'Package builder' {
 
         $inputs = Join-Path $script:Work 'release'
         [void][System.IO.Directory]::CreateDirectory($inputs)
-        foreach ($name in $script:RuntimeFiles) {
+        foreach ($name in @($script:RuntimeFiles) + @('jiffshot-cli')) {
             [System.IO.File]::WriteAllBytes((Join-Path $inputs $name), (New-ElfHeader))
         }
         $payload = Join-Path $script:Work 'payload'
@@ -84,7 +84,7 @@ Describe 'Package builder' {
     It 'uses the static host for Linux release packages and still smoke-tests an isolated build' {
         $workflow = Get-WorkflowText 'ci.yml'
         $release = [regex]::Match($workflow, '(?s)- name: Build Linux app(.*?)(?=\r?\n      - )').Groups[1].Value
-        $release | Should -Match 'cargo build --release --locked -p jiffshot --features static-host'
+        $release | Should -Match 'cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host'
         $workflow | Should -Match 'package/linux/build\.ps1 -Arch "\$\{\{ matrix\.arch \}\}" -Format tar\.gz,deb -StaticHost'
         $static = [regex]::Match($workflow, '(?s)- name: Test Linux static host(.*?)(?=\r?\n      - )').Groups[1].Value
         $static | Should -Match 'cargo build --release --locked -p jiffshot --features static-host'
@@ -166,7 +166,8 @@ Describe 'Package builder' {
         $payload = Join-Path $script:Work 'payload'
         [void][System.IO.Directory]::CreateDirectory($inputs)
         $content = Join-Bytes (New-ElfHeader) (Get-AsciiBytes 'original debug data')
-        foreach ($name in $script:RuntimeFiles) {
+        $allBinaries = @($script:RuntimeFiles) + @('jiffshot-cli')
+        foreach ($name in $allBinaries) {
             [System.IO.File]::WriteAllBytes((Join-Path $inputs $name), $content)
         }
         $calls = [System.Collections.Generic.List[object]]::new()
@@ -181,7 +182,8 @@ Describe 'Package builder' {
         for ($index = 0; $index -lt 4; $index++) {
             $calls[$index] | Should -BeExactly @('strip', '--strip-debug', (Join-Path $payload "lib/jiffshot/$($script:RuntimeFiles[$index])"))
         }
-        foreach ($name in $script:RuntimeFiles) {
+        $calls[4] | Should -BeExactly @('strip', '--strip-debug', (Join-Path $payload 'bin/jiffshot-cli'))
+        foreach ($name in $allBinaries) {
             [System.IO.File]::ReadAllBytes((Join-Path $inputs $name)) | Should -Be $content
         }
         foreach ($directory in @($payload) + [System.IO.Directory]::GetDirectories($payload, '*', [System.IO.SearchOption]::AllDirectories)) {
@@ -366,6 +368,9 @@ Describe 'Package contents' -Tag PackageContent {
                 foreach ($directory in '/usr/lib/jiffshot', '/usr/share/doc/jiffshot') {
                     $modes[$directory] | Should -BeExactly 'drwxr-xr-x'
                 }
+                foreach ($executable in '/usr/bin/jiffshot', '/usr/bin/jiffshot-cli') {
+                    $modes[$executable] | Should -BeExactly '-rwxr-xr-x'
+                }
                 [void](Invoke-JiffshotNativeCommand -WorkingDirectory $destination -Command @(
                         'bash', '-o', 'pipefail', '-c', 'rpm2cpio "$1" | cpio -idm --quiet --no-absolute-filenames', 'bash', $artifact))
                 $root = Join-Path $destination 'usr'
@@ -374,11 +379,15 @@ Describe 'Package contents' -Tag PackageContent {
         Get-RelativeFiles $root | Should -BeExactly $script:PackageExpectedFiles
         (Get-UnixMode (Join-Path $root 'bin/jiffshot')) -band 0x1FF | Should -Be 0x1ED
         [System.IO.File]::ReadAllBytes((Join-Path $root 'bin/jiffshot')) | Should -Not -Contain ([byte]13)
-        foreach ($name in $script:PackageRuntimeFiles) {
-            $binary = Join-Path $root "lib/jiffshot/$name"
+        (Get-UnixMode (Join-Path $root 'bin/jiffshot-cli')) -band 0x1FF | Should -Be 0x1ED
+        $elfBinaries = @(
+            $script:PackageRuntimeFiles | ForEach-Object { Join-Path $root "lib/jiffshot/$_" }
+            Join-Path $root 'bin/jiffshot-cli'
+        )
+        foreach ($binary in $elfBinaries) {
             $header = [System.IO.File]::ReadAllBytes($binary)[0..63]
-            $header[0..6] | Should -Be @(0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01) -Because $name
-            $header[18] + 256 * $header[19] | Should -Be $script:Machine -Because $name
+            $header[0..6] | Should -Be @(0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01) -Because $binary
+            $header[18] + 256 * $header[19] | Should -Be $script:Machine -Because $binary
             (Confirm-JiffshotElfBinary -Path $binary).Name | Should -BeExactly $script:Arch
         }
         $desktop = Join-Path $root 'share/applications/com.devolutions.Jiffshot.desktop'

@@ -164,7 +164,7 @@ The detailed feature list below describes the Windows application. The Linux bui
 | Tray | Yes | Yes | Opt-in; needs a tray host |
 | Sharing | Clipboard, file, email, Office, Paint, external program, printer | Clipboard, file, email, printer | Clipboard, file, open-with, email, printer, folder, external program |
 | Drag out / drag into template zones | Yes | Drag out | Drop files into template zones; no drag out |
-| `jiffshot-cli` | Full | Full | `status`, `screenshot`, `ocr`, `open`, `library list/search/tag/pin`, `record` |
+| `jiffshot-cli` | Full | Full | `status`, `screenshot`, `ocr`, `open`, `library`, `record`, manual `steps`, `video` |
 
 ### Flexible Screen Capture
 
@@ -404,7 +404,7 @@ resumes automatically when the normal desktop returns.
 
 ### Automation and AI agents: `jiffshot-cli`
 
-On Linux, `jiffshot-cli` supports `status`, `screenshot`, `open`, `ocr --path`, `library list|search|tag|pin`, and `record start|status|pause|stop|cancel`, served by the running Jiffshot over a private per-user Unix socket in `$XDG_RUNTIME_DIR/jiffshot`. Portal-based screenshots and recordings may require desktop consent. `open PATH` loads a file into the running editor; the editing commands are not yet available. The examples below use Windows.
+On Linux, `jiffshot-cli` ships alongside `jiffshot` in the `.tar.gz` (`bin/jiffshot-cli`), `.deb`, and `.rpm` (`/usr/bin/jiffshot-cli`) packages. It supports `status`, `screenshot`, `open`, `ocr --path`, `library list|search|tag|pin`, `record start|status|pause|resume|annotate|clear|mark|stop|cancel`, manual `steps start|add|status|finish|cancel`, and `video info|verify|frame|export|join|edit` (plus `run` and `call`), served by the running Jiffshot over a private per-user Unix socket in `$XDG_RUNTIME_DIR/jiffshot`. Portal-based screenshots and recordings may require desktop consent. `open PATH` loads a file into the running editor; headless image-document (`doc`) editing and window/input automation commands are not yet available on Linux. The examples below use Windows.
 
 On macOS, the CLI starts Jiffshot in the background without activating it or showing a Dock icon. Opening the editor, Capture, or Preferences promotes the same process to the foreground.
 
@@ -449,8 +449,8 @@ Jiffshot is written in Rust with its UI built on [Rustolonia](https://github.com
 | `crates/jiffshot-capture/` | Monitors and DPI, screen grabs, window targets, clipboard, OCR, media (recording and playback), the library, settings |
 | `crates/jiffshot-doc/` | Documents: annotation objects, rendering, editing and undo, effects, smart tools, `.jsd` and image files |
 | `crates/jiffshot-workflow/` | The capture side: tray, hotkeys, selection overlay, recording, capture panels, post-capture workflow, command-line modes, the control server for `jiffshot-cli` |
-| `crates/jiffshot-control/` | The local control protocol: JSON requests over a per-user named pipe |
-| `crates/jiffshot-cli/` | Windows `jiffshot-cli.exe`: the command-line client for scripts and AI agents |
+| `crates/jiffshot-control/` | The local control protocol: JSON requests over a per-user named pipe (Windows) or Unix socket (macOS and Linux) |
+| `crates/jiffshot-cli/` | `jiffshot-cli`: the command-line client for scripts and AI agents (Windows, macOS, and Linux) |
 | `crates/jiffshot-web/` | The image editor in the browser: `jiffshot-doc` compiled to WebAssembly, with a static page in `www/` (see its [README](crates/jiffshot-web/README.md)) |
 | `app/` | Windows and Linux application entry points, editors, platform integrations, and UI |
 | `package/` | Windows MSI/MSIX packaging and Linux tar.gz, DEB, and RPM package builders |
@@ -521,7 +521,9 @@ directly; scrolling and panning are manual, `--interval` uses saved interval pre
 and `--record` starts without audio. The installed desktop
 entry also offers capture, screen text, scrolling, panoramic, interval and recording actions where the desktop
 supports application actions. Use `--help` for the complete Linux command-line
-usage. The separate `jiffshot-cli` automation client is available on Windows and macOS.
+usage. The separate `jiffshot-cli` automation client is included alongside `jiffshot`
+in Linux packages (and can be built from source with `cargo build --release -p jiffshot-cli`);
+run `jiffshot-cli --help` or `jiffshot-cli status` for the commands available on Linux.
 
 File and folder choosers use the XDG FileChooser portal when available and
 fall back to the native GTK picker when it is unavailable. Other portal errors
@@ -767,7 +769,7 @@ generation step to update.
 On native Ubuntu 24.04 x64 or ARM64, after installing the Linux build dependencies above:
 
 ```sh
-cargo build --release --locked -p jiffshot
+cargo build --release --locked -p jiffshot -p jiffshot-cli
 sudo apt-get install binutils dpkg-dev desktop-file-utils
 # PowerShell 7.4 or newer (pwsh) is required: https://learn.microsoft.com/powershell/scripting/install/install-ubuntu
 pwsh package/linux/build.ps1 -Format tar.gz,deb
@@ -777,24 +779,24 @@ With a custom Cargo target directory, pass `-BuildDir /path/to/target/release`. 
 
 | Format | x64 filename | ARM64 filename | Use |
 | --- | --- | --- | --- |
-| Portable | `Devolutions.Jiffshot-linux-x64-0.4.0.tar.gz` | `Devolutions.Jiffshot-linux-arm64-0.4.0.tar.gz` | Extract, then run `jiffshot-0.4.0-linux-<arch>/bin/jiffshot` |
+| Portable | `Devolutions.Jiffshot-linux-x64-0.4.0.tar.gz` | `Devolutions.Jiffshot-linux-arm64-0.4.0.tar.gz` | Extract, then run `jiffshot-0.4.0-linux-<arch>/bin/jiffshot` or `bin/jiffshot-cli` |
 | Ubuntu package output | `jiffshot_0.4.0_amd64.deb` | `jiffshot_0.4.0_arm64.deb` | `sudo apt install ./<matching-architecture>.deb` |
 | Fedora package output | `jiffshot-0.4.0-1.x86_64.rpm` | `jiffshot-0.4.0-1.aarch64.rpm` | `sudo dnf install ./<matching-architecture>.rpm` |
 
 On GitHub Releases, the native Ubuntu and Fedora packages are named `Devolutions.Jiffshot-linux-<arch>-<version>.deb` and `Devolutions.Jiffshot-linux-<arch>-<version>.rpm`; the platform and architecture are explicit in every release asset filename.
 
-The version is read from the workspace `Cargo.toml`; `-Version` or `JIFFSHOT_VERSION` can assert the expected release version. Architecture is detected from the executable's ELF64 header and must match **every** bundled Rustolonia, SkiaSharp, and HarfBuzzSharp library. Invalid, unsupported, or mixed-architecture inputs are rejected before packaging. Optional `-Arch x64` or `-Arch arm64` asserts this identity; it never relabels or cross-compiles a binary. `SHA256SUMS-linux-x64.txt` or `SHA256SUMS-linux-arm64.txt` covers the formats generated by each invocation; use separate output directories for the Ubuntu and Fedora invocations, which have separate checksum manifests.
+The version is read from the workspace `Cargo.toml`; `-Version` or `JIFFSHOT_VERSION` can assert the expected release version. Architecture is detected from the executable's ELF64 header and must match `jiffshot-cli` and **every** bundled Rustolonia, SkiaSharp, and HarfBuzzSharp library. Invalid, unsupported, or mixed-architecture inputs are rejected before packaging. Optional `-Arch x64` or `-Arch arm64` asserts this identity; it never relabels or cross-compiles a binary. `SHA256SUMS-linux-x64.txt` or `SHA256SUMS-linux-arm64.txt` covers the formats generated by each invocation; use separate output directories for the Ubuntu and Fedora invocations, which have separate checksum manifests.
 
 **Build the RPM natively on Fedora 43 on each architecture**, with Fedora's development dependencies listed in [the Linux packaging instructions](package/linux/README.txt):
 
 ```sh
-cargo build --release --locked -p jiffshot
+cargo build --release --locked -p jiffshot -p jiffshot-cli
 pwsh package/linux/build.ps1 -Format rpm -OutputDir package/out/linux-rpm
 ```
 
 Do not convert the Ubuntu binary into a Fedora RPM: Ubuntu's `liblept.so.5` and Fedora's `libleptonica.so.6` are not interchangeable. Packages inherit their build distro's ABI requirements; these builds do not claim compatibility with older distributions, Debian 13, or other architectures.
 
-Each format contains a relocatable launcher, Jiffshot and its three private native runtime libraries, the SVG icon, desktop entry, `.jsd` MIME registration, and documentation. The launcher preserves file arguments and the caller's working directory, including paths containing spaces. Native packages install under `/usr` and resolve system libraries through the package manager; the portable archive still needs those libraries installed. No .NET SDK is required. Fedora may need additional RPM Fusion media codecs for recording/export; missing GStreamer elements are reported by the app. Removing a native package leaves user captures and settings untouched.
+Each format contains a relocatable launcher, `jiffshot-cli`, Jiffshot (with its three private native runtime libraries in shared-host builds, or statically linked in release builds), the SVG icon, desktop entry, `.jsd` MIME registration, and documentation. The launcher preserves file arguments and the caller's working directory, including paths containing spaces. Native packages install under `/usr` and resolve system libraries through the package manager; the portable archive still needs those libraries installed. No .NET SDK is required. Fedora may need additional RPM Fusion media codecs for recording/export; missing GStreamer elements are reported by the app. Removing a native package leaves user captures and settings untouched.
 
 Jiffshot is dual-licensed under the MIT License or Apache License, Version 2.0, at your option. The RPM records this license expression; bundled native runtimes retain their upstream licensing terms.
 

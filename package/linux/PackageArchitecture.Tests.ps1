@@ -8,7 +8,7 @@ BeforeAll {
     function New-TestInputs([string]$Work, [int]$Machine) {
         $directory = Join-Path $Work "release-$Machine"
         [void][System.IO.Directory]::CreateDirectory($directory)
-        foreach ($name in $script:RuntimeFiles) {
+        foreach ($name in @($script:RuntimeFiles) + @('jiffshot-cli')) {
             [System.IO.File]::WriteAllBytes((Join-Path $directory $name), (Join-Bytes (New-ElfHeader $Machine) (Get-AsciiBytes 'debug data')))
         }
         $directory
@@ -75,9 +75,9 @@ Describe 'ELF architecture' {
         [void](Assert-ThrowsMatch { Confirm-JiffshotElfBinary -Path $binary } "invalid.*$ExpectedError")
     }
 
-    It 'every runtime library must match the <Expected> executable (<Name>)' -ForEach @(
+    It 'every bundled binary must match the <Expected> executable (<Name>)' -ForEach @(
         foreach ($row in @(@(62, 183, 'x64', 'arm64'), @(183, 62, 'arm64', 'x64'))) {
-            foreach ($name in 'librustolonia_host.so', 'libSkiaSharp.so', 'libHarfBuzzSharp.so') {
+            foreach ($name in 'jiffshot-cli', 'librustolonia_host.so', 'libSkiaSharp.so', 'libHarfBuzzSharp.so') {
                 @{ Machine = $row[0]; Other = $row[1]; Expected = $row[2]; Actual = $row[3]; Name = $name }
             }
         }
@@ -114,7 +114,7 @@ Describe 'ELF architecture' {
     }
 
     It 'missing runtime <Name> is rejected' -ForEach @(
-        foreach ($name in 'jiffshot', 'librustolonia_host.so', 'libSkiaSharp.so', 'libHarfBuzzSharp.so') { @{ Name = $name } }
+        foreach ($name in 'jiffshot', 'jiffshot-cli', 'librustolonia_host.so', 'libSkiaSharp.so', 'libHarfBuzzSharp.so') { @{ Name = $name } }
     ) {
         $inputs = New-TestInputs $script:Work 62
         Remove-Item -LiteralPath (Join-Path $inputs $Name)
@@ -162,31 +162,45 @@ Describe 'ELF architecture' {
         Test-Path -LiteralPath $output | Should -BeFalse
     }
 
-    It 'installed validator checks all runtime libraries' {
+    It 'installed validator checks all runtime libraries and jiffshot-cli' {
         $inputs = New-TestInputs $script:Work 183
         $validator = Join-Path $script:Assets 'validate-installed.ps1'
-        $result = Invoke-TestScript $validator @('-Arch', 'arm64', '-RuntimeDir', $inputs)
+        $result = Invoke-TestScript $validator @('-Arch', 'arm64', '-RuntimeDir', $inputs, '-BinDir', $inputs)
         $result.ExitCode | Should -Be 0
         $result.Stdout | Should -BeExactly "Installed runtime: Linux arm64`n"
-        [System.IO.File]::WriteAllBytes((Join-Path $inputs 'libHarfBuzzSharp.so'), (New-ElfHeader 62))
-        $result = Invoke-TestScript $validator @('-Arch', 'arm64', '-RuntimeDir', $inputs)
+        [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot-cli'), (New-ElfHeader 62))
+        $result = Invoke-TestScript $validator @('-Arch', 'arm64', '-RuntimeDir', $inputs, '-BinDir', $inputs)
         $result.ExitCode | Should -Not -Be 0
         $result.Stdout | Should -BeExactly ''
-        $result.Stderr | Should -MatchExactly '(?s)libHarfBuzzSharp\.so.*expected Linux arm64'
+        ($result.Stderr -replace '\x1b\[[0-9;]*[A-Za-z]', '') | Should -MatchExactly '(?s)jiffshot-cli.*expected\s+Linux\s+arm64'
+        [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot-cli'), (New-ElfHeader 183))
+        [System.IO.File]::WriteAllBytes((Join-Path $inputs 'libHarfBuzzSharp.so'), (New-ElfHeader 62))
+        $result = Invoke-TestScript $validator @('-Arch', 'arm64', '-RuntimeDir', $inputs, '-BinDir', $inputs)
+        $result.ExitCode | Should -Not -Be 0
+        $result.Stdout | Should -BeExactly ''
+        ($result.Stderr -replace '\x1b\[[0-9;]*[A-Za-z]', '') | Should -MatchExactly '(?s)libHarfBuzzSharp\.so.*expected\s+Linux\s+arm64'
     }
 
-    It 'installed validator checks only the static executable when requested' {
+    It 'installed validator checks the static executable and jiffshot-cli when requested' {
         $inputs = Join-Path $script:Work 'static-runtime'
+        $bin = Join-Path $script:Work 'static-bin'
         [void][System.IO.Directory]::CreateDirectory($inputs)
+        [void][System.IO.Directory]::CreateDirectory($bin)
         [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot'), (New-ElfHeader 62))
+        [System.IO.File]::WriteAllBytes((Join-Path $bin 'jiffshot-cli'), (New-ElfHeader 62))
         [System.IO.File]::WriteAllText((Join-Path $inputs 'libHarfBuzzSharp.so'), 'not an ELF shared library')
         $validator = Join-Path $script:Assets 'validate-installed.ps1'
 
-        (& $validator -Arch x64 -RuntimeDir $inputs -StaticHost) |
+        (& $validator -Arch x64 -RuntimeDir $inputs -BinDir $bin -StaticHost) |
             Should -BeExactly "Installed runtime: Linux x64"
 
+        [System.IO.File]::WriteAllBytes((Join-Path $bin 'jiffshot-cli'), (New-ElfHeader 183))
+        { & $validator -Arch x64 -RuntimeDir $inputs -BinDir $bin -StaticHost } |
+            Should -Throw '*jiffshot-cli is Linux arm64, expected Linux x64*'
+
+        [System.IO.File]::WriteAllBytes((Join-Path $bin 'jiffshot-cli'), (New-ElfHeader 62))
         [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot'), (New-ElfHeader 183))
-        { & $validator -Arch x64 -RuntimeDir $inputs -StaticHost } |
+        { & $validator -Arch x64 -RuntimeDir $inputs -BinDir $bin -StaticHost } |
             Should -Throw '*jiffshot is Linux arm64, expected Linux x64*'
     }
 }
@@ -230,12 +244,16 @@ Describe 'Architecture packaging' {
             ($members | Where-Object Name -CEQ "$prefix/lib/jiffshot/$runtime").Data | Should -Be $content
             [System.IO.File]::ReadAllBytes((Join-Path $inputs $runtime)) | Should -Be $content
         }
+        ($members | Where-Object Name -CEQ "$prefix/bin/jiffshot-cli").Data | Should -Be $content
+        [System.IO.File]::ReadAllBytes((Join-Path $inputs 'jiffshot-cli')) | Should -Be $content
     }
 
-    It 'static-host tar packages stage and strip only the executable' {
+    It 'static-host tar packages stage and strip only the executables' {
         $inputs = New-TestInputs $script:Work 62
         $content = Join-Bytes (New-ElfHeader 62) (Get-AsciiBytes 'static executable')
+        $cliContent = Join-Bytes (New-ElfHeader 62) (Get-AsciiBytes 'cli executable')
         [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot'), $content)
+        [System.IO.File]::WriteAllBytes((Join-Path $inputs 'jiffshot-cli'), $cliContent)
         foreach ($library in $script:RuntimeFiles | Select-Object -Skip 1) {
             [System.IO.File]::WriteAllText((Join-Path $inputs $library), 'deliberately invalid companion')
         }
@@ -263,9 +281,10 @@ Describe 'Architecture packaging' {
         @($members.Name | Where-Object { $_.StartsWith("$prefix/lib/jiffshot/", [StringComparison]::Ordinal) }) |
             Should -BeExactly @("$prefix/lib/jiffshot/jiffshot")
         ($members | Where-Object Name -CEQ "$prefix/lib/jiffshot/jiffshot").Data | Should -Be $content
-        @($calls | Where-Object { $_[0] -ceq 'strip' }).Count | Should -Be 1
-        $strip = @($calls | Where-Object { $_[0] -ceq 'strip' })[0]
-        [IO.Path]::GetFileName($strip[-1]) | Should -BeExactly 'jiffshot'
+        ($members | Where-Object Name -CEQ "$prefix/bin/jiffshot-cli").Data | Should -Be $cliContent
+        $strips = @($calls | Where-Object { $_[0] -ceq 'strip' })
+        $strips.Count | Should -Be 2
+        @($strips | ForEach-Object { [IO.Path]::GetFileName($_[-1]) }) | Should -BeExactly @('jiffshot', 'jiffshot-cli')
     }
 
     It 'DEB metadata and filename follow the <Arch> ELF architecture' -ForEach @(
@@ -287,7 +306,7 @@ Describe 'Architecture packaging' {
         $control | Should -BeLikeExactly "*`nArchitecture: $Deb`n*"
         [System.IO.File]::ReadAllText((Join-Path $work 'metadata/debian/control')) | Should -BeLikeExactly "*`nArchitecture: $Deb`n*"
         $control | Should -BeLikeExactly '*Depends: libc6 (>= 2.39), libx11-6*'
-        $calls[0] | Should -BeExactly (@('dpkg-shlibdeps', '-O') + @($script:RuntimeFiles | ForEach-Object { "-e$(Join-Path $work "deb/usr/lib/jiffshot/$_")" }))
+        $calls[0] | Should -BeExactly (@('dpkg-shlibdeps', '-O') + @($script:RuntimeFiles | ForEach-Object { "-e$(Join-Path $work "deb/usr/lib/jiffshot/$_")" }) + @("-e$(Join-Path $work 'deb/usr/bin/jiffshot-cli')"))
         $calls[-1][-1] | Should -BeExactly $destination
     }
 
@@ -302,18 +321,20 @@ Describe 'Architecture packaging' {
         Test-Path -LiteralPath (Join-Path $script:Work 'deb/DEBIAN') | Should -BeFalse
     }
 
-    It 'stripped runtime is revalidated before publication' {
+    It 'stripped <Name> is revalidated before publication' -ForEach @(
+        @{ Name = 'jiffshot' }, @{ Name = 'jiffshot-cli' }
+    ) {
         $inputs = New-TestInputs $script:Work 183
-        $output = Join-Path $script:Work 'out'
+        $output = Join-Path $script:Work "out-$Name"
         Mock -ModuleName JiffshotLinuxPackage Confirm-JiffshotPackagingTool { }
         Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand {
-            if ($Command[0] -ceq 'strip') {
+            if ($Command[0] -ceq 'strip' -and [System.IO.Path]::GetFileName($Command[-1]) -ceq $Name) {
                 [System.IO.File]::WriteAllBytes($Command[-1], (New-ElfHeader 62))
             }
         }
         [void](Assert-ThrowsMatch { Invoke-JiffshotLinuxPackageBuild -BuildDir $inputs -OutputDir $output -Format tar.gz } 'expected Linux arm64')
         Test-Path -LiteralPath $output | Should -BeFalse
-        [System.IO.File]::ReadAllBytes((Join-Path $inputs 'jiffshot')) | Should -Be (Join-Bytes (New-ElfHeader 183) (Get-AsciiBytes 'debug data'))
+        [System.IO.File]::ReadAllBytes((Join-Path $inputs $Name)) | Should -Be (Join-Bytes (New-ElfHeader 183) (Get-AsciiBytes 'debug data'))
     }
 
     It 'SOURCE_DATE_EPOCH <Label> is <Outcome>' -ForEach @(
@@ -364,6 +385,8 @@ Describe 'Architecture packaging' {
             $spec | Should -BeLikeExactly "*BuildArch:      $Rpm`n*"
             $spec | Should -BeLikeExactly "*Version:        1.2.3`n*"
             $spec | Should -BeLikeExactly '*License:        MIT OR Apache-2.0*'
+            $spec | Should -BeLikeExactly '*%attr(0755,root,root) /usr/bin/jiffshot*'
+            $spec | Should -BeLikeExactly '*%attr(0755,root,root) /usr/bin/jiffshot-cli*'
             $spec | Should -BeLikeExactly '*%dir /usr/share/doc/jiffshot*'
             $spec | Should -BeLikeExactly '*%license /usr/share/doc/jiffshot/LICENSE-MIT*'
             $spec | Should -BeLikeExactly '*%license /usr/share/doc/jiffshot/LICENSE-APACHE*'
@@ -614,7 +637,7 @@ Describe 'Architecture workflows' {
                 'JIFFSHOT_TEST_ARCH: ${{ matrix.arch }}'
                 'build.ps1 -Arch "${{ matrix.arch }}" -Format'
                 'cargo test --release --locked --workspace'
-                'cargo build --release --locked -p jiffshot --features static-host'
+                'cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host'
                 'pwsh -NoProfile -File package/linux/run-tests.ps1'
                 "name: jiffshot-linux-`${{ matrix.arch }}$Suffix"
                 "key: $CachePrefix-linux-`${{ matrix.arch }}-"
@@ -654,10 +677,12 @@ Describe 'Architecture workflows' {
                 'runs-on: ${{ matrix.runner }}'
                 'sha256sum --check "SHA256SUMS-linux-$4.txt"'
                 'validate-installed.ps1 -Arch "$4" -StaticHost'
+                'jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"'
                 'test "$(uname -m)" = "$2"'
                 'package-removal-sentinel'
                 'apt-get remove -y jiffshot'
                 'dnf remove -y jiffshot'
+                'test ! -e /usr/bin/jiffshot-cli'
                 '--volume "$RUNNER_TEMP/powershell:/opt/microsoft/powershell/7:ro"'
             )) {
             $job.Contains($expected) | Should -BeTrue -Because "install job must contain $expected"

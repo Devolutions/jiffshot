@@ -72,7 +72,7 @@ function Write-Utf8Text([string]$Path, [string]$Text) {
 function Get-JiffshotPackageInfo {
     <#
     .SYNOPSIS
-    Returns the repository root, packaging asset directory, and bundled runtime file names.
+    Returns the repository root, packaging asset directory, and bundled binary names.
     #>
     [CmdletBinding()]
     param()
@@ -80,6 +80,7 @@ function Get-JiffshotPackageInfo {
         Root         = $script:Root
         Assets       = $script:Assets
         RuntimeFiles = [string[]]$script:RuntimeFiles
+        CliBinary    = 'jiffshot-cli'
         Maintainer   = $script:Maintainer
     }
 }
@@ -428,19 +429,21 @@ function Confirm-JiffshotElfBinary {
 function Confirm-JiffshotBuild {
     <#
     .SYNOPSIS
-    Validates the executable and the requested runtime libraries, returning their shared architecture.
+    Validates the executables and the requested runtime libraries, returning their shared architecture.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$BuildDir,
         [string]$Arch,
-        [string[]]$RuntimeFiles = $script:RuntimeFiles
+        [string[]]$RuntimeFiles = $script:RuntimeFiles,
+        [string]$CliBinary = (Join-Path $BuildDir 'jiffshot-cli')
     )
     if ($Arch -and $Arch -cnotin $script:Architectures.Keys) {
         throw (New-PackagingError "unsupported architecture assertion: '$Arch'; expected x64 or arm64")
     }
     $expected = if ($Arch) { $script:Architectures[$Arch] } else { $null }
     $architecture = Confirm-JiffshotElfBinary -Path (Join-Path $BuildDir 'jiffshot') -Expected $expected
+    [void](Confirm-JiffshotElfBinary -Path $CliBinary -Expected $architecture)
     foreach ($name in $RuntimeFiles | Select-Object -Skip 1) {
         [void](Confirm-JiffshotElfBinary -Path (Join-Path $BuildDir $name) -Expected $architecture -Shared)
     }
@@ -509,6 +512,13 @@ function New-JiffshotPayload {
         [void](Invoke-JiffshotNativeCommand -Command @('strip', '--strip-debug', $destination))
         [void](Confirm-JiffshotElfBinary -Path $destination -Expected $detected -Shared:($name -cne 'jiffshot'))
     }
+    $bin = Join-Path $Payload 'bin'
+    New-Directory $bin
+    $cliDestination = Join-Path $bin 'jiffshot-cli'
+    [System.IO.File]::Copy((Join-Path $BuildDir 'jiffshot-cli'), $cliDestination, $true)
+    Set-UnixMode $cliDestination $script:Mode755
+    [void](Invoke-JiffshotNativeCommand -Command @('strip', '--strip-debug', $cliDestination))
+    [void](Confirm-JiffshotElfBinary -Path $cliDestination -Expected $detected)
     $files = @(
         @((Join-Path $script:Assets 'jiffshot'), 'bin/jiffshot', $script:Mode755),
         @((Join-Path $script:Assets 'com.devolutions.Jiffshot.desktop'), 'share/applications/com.devolutions.Jiffshot.desktop', $script:Mode644),
@@ -710,9 +720,11 @@ function New-JiffshotDeb {
     Write-Utf8Text (Join-Path $metadata 'control') (
         "Source: jiffshot`nSection: graphics`nPriority: optional`nMaintainer: $script:Maintainer`n`n" +
         "Package: jiffshot`nArchitecture: $($Architecture.Deb)`nDescription: Jiffshot screen capture and editor`n")
-    # Scan every ELF, including the runtime loaded with dlopen. System package
-    # names and minimum symbol versions come from the build distro's shlibs data.
-    $scan = @('dpkg-shlibdeps', '-O') + @($RuntimeFiles | ForEach-Object { "-e$(Join-Path $root "usr/lib/jiffshot/$_")" })
+    # Scan every ELF, including the CLI and any runtime loaded with dlopen. System
+    # package names and minimum symbol versions come from the build distro's shlibs data.
+    $scan = @('dpkg-shlibdeps', '-O') +
+        @($RuntimeFiles | ForEach-Object { "-e$(Join-Path $root "usr/lib/jiffshot/$_")" }) +
+        @("-e$(Join-Path $root 'usr/bin/jiffshot-cli')")
     $dependencies = ([string](Invoke-JiffshotNativeCommand -Command $scan -WorkingDirectory (Split-Path $metadata -Parent)).Stdout).Trim()
     $prefix = 'shlibs:Depends='
     if (-not $dependencies.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
@@ -885,7 +897,8 @@ function Invoke-JiffshotLinuxPackageBuild {
         }
     }
     finally {
-        [System.Environment]::SetEnvironmentVariable('SOURCE_DATE_EPOCH', $previousEpoch)
+        $restoredEpoch = if ($null -eq $previousEpoch) { [NullString]::Value } else { $previousEpoch }
+        [System.Environment]::SetEnvironmentVariable('SOURCE_DATE_EPOCH', $restoredEpoch)
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Ignore
     }
 }
