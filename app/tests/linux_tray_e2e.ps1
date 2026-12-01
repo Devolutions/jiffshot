@@ -164,7 +164,7 @@ try {
         Assert-E2E ($icon[2].Length -eq 32 * 32 * 4) "unexpected tray icon data length $($icon[2].Length)"
         $trayMenu = Get-E2ETrayMenu $watcher $trayItem
         $menuLabels = @($trayMenu.Keys | Sort-Object -CaseSensitive)
-        Assert-E2E (Test-E2EDeepEqual $menuLabels @('Capture screen or window', 'Open Jiffshot', 'Quit Jiffshot')) "unexpected tray menu: $($menuLabels -join ', ')"
+        Assert-E2E (Test-E2EDeepEqual $menuLabels @('Capture screen or window', 'Open Jiffshot', 'Quit Jiffshot', 'Record screen')) "unexpected tray menu: $($menuLabels -join ', ')"
         Invoke-ClickLabel 'Enable global capture shortcut'
         Wait-E2EUntil { $portal.Bindings.Count -gt 0 } 'the capture shortcut to bind'
         $shortcutSession = $portal.Bindings[$portal.Bindings.Count - 1][0]
