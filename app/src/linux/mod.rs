@@ -19,6 +19,7 @@ mod pointer_fx;
 mod portal;
 mod portal_frame;
 pub(crate) mod prefs;
+mod recording_controls;
 mod recording_hud;
 mod schedule;
 mod screen_text;

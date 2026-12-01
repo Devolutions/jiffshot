@@ -141,9 +141,84 @@ enum Next<T> {
     Closed(Option<zbus::Message>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindingMode {
+    RequireAll,
+    AllowPartial,
+}
+
+pub(super) fn recording_control_actions() -> Vec<(ShortcutAction, String)> {
+    vec![
+        (ShortcutAction::PauseRecording, "SHIFT+F9".to_owned()),
+        (ShortcutAction::StopRecording, "SHIFT+F10".to_owned()),
+    ]
+}
+
+pub(super) fn format_recording_shortcut_hint(
+    bindings: &[(ShortcutAction, String)],
+) -> Option<String> {
+    let stop = bindings.iter().find_map(|(action, trigger)| {
+        (*action == ShortcutAction::StopRecording)
+            .then_some(trigger.trim())
+            .filter(|trigger| !trigger.is_empty())
+    });
+    let pause = bindings.iter().find_map(|(action, trigger)| {
+        (*action == ShortcutAction::PauseRecording)
+            .then_some(trigger.trim())
+            .filter(|trigger| !trigger.is_empty())
+    });
+    match (stop, pause) {
+        (Some(stop), Some(pause)) => Some(format!("Press {stop} to stop, {pause} to pause")),
+        (Some(stop), None) => Some(format!("Press {stop} to stop")),
+        (None, Some(pause)) => Some(format!("Press {pause} to pause")),
+        (None, None) => None,
+    }
+}
+
 pub(super) async fn listen(
     preferred_trigger: String,
     options: ShortcutOptions,
+    stop: Receiver<()>,
+    on_bound: impl FnOnce(Vec<(ShortcutAction, String)>) -> Result<(), String>,
+    on_activated: impl FnMut(ShortcutAction) -> Result<(), String>,
+) -> Result<ShortcutEnd, String> {
+    let preset_count = if options.preset_hotkeys {
+        crate::linux::settings::screen_capture_presets()
+            .map(|presets| presets.len().min(MAX_PRESET_SHORTCUTS))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let actions = shortcut_actions(&preferred_trigger, options, preset_count);
+    listen_actions(
+        actions,
+        BindingMode::RequireAll,
+        stop,
+        on_bound,
+        on_activated,
+    )
+    .await
+}
+
+/// Opens a recording-scoped portal session for stop and pause/resume shortcuts.
+pub(super) async fn listen_recording_controls(
+    stop: Receiver<()>,
+    on_bound: impl FnOnce(Vec<(ShortcutAction, String)>) -> Result<(), String>,
+    on_activated: impl FnMut(ShortcutAction) -> Result<(), String>,
+) -> Result<ShortcutEnd, String> {
+    listen_actions(
+        recording_control_actions(),
+        BindingMode::AllowPartial,
+        stop,
+        on_bound,
+        on_activated,
+    )
+    .await
+}
+
+async fn listen_actions(
+    actions: Vec<(ShortcutAction, String)>,
+    mode: BindingMode,
     stop: Receiver<()>,
     on_bound: impl FnOnce(Vec<(ShortcutAction, String)>) -> Result<(), String>,
     mut on_activated: impl FnMut(ShortcutAction) -> Result<(), String>,
@@ -158,8 +233,8 @@ pub(super) async fn listen(
     let result = listen_in_session(
         &portal,
         &session,
-        &preferred_trigger,
-        options,
+        &actions,
+        mode,
         &stop,
         on_bound,
         &mut on_activated,
@@ -179,8 +254,8 @@ pub(super) async fn listen(
 async fn listen_in_session(
     portal: &GlobalShortcuts<'_>,
     session: &Session<'_, GlobalShortcuts<'_>>,
-    preferred_trigger: &str,
-    options: ShortcutOptions,
+    actions: &[(ShortcutAction, String)],
+    mode: BindingMode,
     stop: &Receiver<()>,
     on_bound: impl FnOnce(Vec<(ShortcutAction, String)>) -> Result<(), String>,
     on_activated: &mut impl FnMut(ShortcutAction) -> Result<(), String>,
@@ -208,14 +283,6 @@ async fn listen_in_session(
         .receive_activated()
         .await
         .map_err(|error| format!("could not listen for global shortcuts: {error}"))?;
-    let preset_count = if options.preset_hotkeys {
-        crate::linux::settings::screen_capture_presets()
-            .map(|presets| presets.len().min(MAX_PRESET_SHORTCUTS))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let actions = shortcut_actions(preferred_trigger, options, preset_count);
     let shortcuts: Vec<_> = actions
         .iter()
         .map(|(action, trigger)| {
@@ -247,22 +314,12 @@ async fn listen_in_session(
     let binding = request
         .response()
         .map_err(|error| format!("global shortcuts were not enabled: {error}"))?;
-    let bindings: Vec<_> = actions
+    let returned: Vec<_> = binding
+        .shortcuts()
         .iter()
-        .map(|(action, _)| {
-            binding
-                .shortcuts()
-                .iter()
-                .find(|shortcut| shortcut.id() == action.id())
-                .map(|shortcut| (*action, shortcut.trigger_description().to_owned()))
-                .ok_or_else(|| {
-                    format!(
-                        "the desktop portal did not bind the {} shortcut",
-                        action.description()
-                    )
-                })
-        })
-        .collect::<Result<_, _>>()?;
+        .map(|shortcut| (shortcut.id(), shortcut.trigger_description()))
+        .collect();
+    let bindings = resolve_bindings(actions, &returned, mode)?;
     on_bound(bindings)?;
 
     loop {
@@ -283,7 +340,7 @@ async fn listen_in_session(
                     &session_path,
                     event.session_handle().as_str(),
                     event.shortcut_id(),
-                    &actions,
+                    actions,
                 ) {
                     on_activated(action)?;
                 }
@@ -298,6 +355,31 @@ async fn listen_in_session(
             }
         }
     }
+}
+
+fn resolve_bindings(
+    actions: &[(ShortcutAction, String)],
+    returned: &[(&str, &str)],
+    mode: BindingMode,
+) -> Result<Vec<(ShortcutAction, String)>, String> {
+    let mut bindings = Vec::with_capacity(actions.len());
+    for (action, _) in actions {
+        let id = action.id();
+        match returned.iter().find(|(returned_id, _)| *returned_id == id) {
+            Some((_, trigger)) => bindings.push((*action, (*trigger).to_owned())),
+            None if mode == BindingMode::RequireAll => {
+                return Err(format!(
+                    "the desktop portal did not bind the {} shortcut",
+                    action.description()
+                ));
+            }
+            None => {}
+        }
+    }
+    if bindings.is_empty() {
+        return Err("the desktop portal did not bind any recording shortcuts".to_owned());
+    }
+    Ok(bindings)
 }
 
 fn shortcut_actions(
@@ -474,5 +556,62 @@ mod tests {
         assert!(RecordingStartShortcut::from_index(-1).is_err());
         assert!(RecordingStartShortcut::from_index(5).is_err());
         assert!(RecordingStartShortcut::from_stored_name("unexpected").is_err());
+    }
+
+    #[test]
+    fn recording_control_actions_use_pause_and_stop_preferred_triggers() {
+        let actions = recording_control_actions();
+        let pairs: Vec<_> = actions
+            .iter()
+            .map(|(action, trigger)| (*action, trigger.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (ShortcutAction::PauseRecording, "SHIFT+F9"),
+                (ShortcutAction::StopRecording, "SHIFT+F10"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_bindings_enforces_mode_and_formats_recording_hints() {
+        let actions = recording_control_actions();
+        assert!(resolve_bindings(
+            &actions,
+            &[("stop-recording", "Shift+F10")],
+            BindingMode::RequireAll
+        )
+        .is_err());
+        let partial = resolve_bindings(
+            &actions,
+            &[("stop-recording", "Shift+F10")],
+            BindingMode::AllowPartial,
+        )
+        .expect("partial mode accepts a subset of bound recording controls");
+        assert_eq!(
+            partial,
+            vec![(ShortcutAction::StopRecording, "Shift+F10".to_owned())]
+        );
+        assert!(resolve_bindings(&actions, &[], BindingMode::AllowPartial).is_err());
+
+        assert_eq!(
+            format_recording_shortcut_hint(&[
+                (ShortcutAction::PauseRecording, "Shift+F9".to_owned()),
+                (ShortcutAction::StopRecording, "Shift+F10".to_owned()),
+            ]),
+            Some("Press Shift+F10 to stop, Shift+F9 to pause".to_owned())
+        );
+        assert_eq!(
+            format_recording_shortcut_hint(&partial),
+            Some("Press Shift+F10 to stop".to_owned())
+        );
+        assert_eq!(
+            format_recording_shortcut_hint(&[
+                (ShortcutAction::PauseRecording, String::new()),
+                (ShortcutAction::StopRecording, "  ".to_owned()),
+            ]),
+            None
+        );
     }
 }

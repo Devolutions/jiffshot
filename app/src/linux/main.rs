@@ -1,6 +1,7 @@
 use super::{
     autostart, capture, clipboard, editor, file_dialog, interval, launch, library, notification,
-    ocr, schedule, screen_text, screenshot, scroll, settings, share, shortcut, template, tray, video,
+    ocr, recording_controls, schedule, screen_text, screenshot, scroll, settings, share, shortcut,
+    template, tray, video,
 };
 use crate::{canvas, ui};
 use crate::vm_support::Published as Signal;
@@ -63,6 +64,7 @@ struct ActiveTray {
 static TRAY: parking_lot::Mutex<Option<ActiveTray>> = parking_lot::Mutex::new(None);
 static NEXT_TRAY_ID: AtomicU64 = AtomicU64::new(0);
 static WINDOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+static QUIT_AFTER_RECORDING: AtomicBool = AtomicBool::new(false);
 const INITIAL_WINDOW_HEIGHT: f64 = 800.0;
 const CONTROLS_HEIGHT_FRACTION: f64 = 0.55;
 const IMAGE_EXPORT_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "bmp", "gif", "webp", "pdf"];
@@ -2109,6 +2111,15 @@ impl TrayUi {
                 );
             }
             tray::Event::Quit if tray_is_active() => {
+                if RECORDING.lock().is_some() && !tray_non_recording_capture_in_progress() {
+                    QUIT_AFTER_RECORDING.store(true, Ordering::Release);
+                    send_recording_command(
+                        capture::RecordingCommand::Stop,
+                        "Finalizing screen recording before quitting…",
+                        self.status,
+                    );
+                    return;
+                }
                 if tray_capture_in_progress() {
                     if let Err(error) = self.show_window() {
                         eprintln!("Could not restore the Jiffshot window: {error}");
@@ -2183,13 +2194,16 @@ fn tray_is_active() -> bool {
         .is_some_and(|tray| tray.session.is_active())
 }
 
-fn tray_capture_in_progress() -> bool {
-    RECORDING.lock().is_some()
-        || SCROLL_CAPTURE.lock().is_some()
+fn tray_non_recording_capture_in_progress() -> bool {
+    SCROLL_CAPTURE.lock().is_some()
         || INTERVAL_CAPTURE.lock().is_some()
         || DELAYED_CAPTURE.lock().is_some()
         || SINGLE_CAPTURES_ACTIVE.load(Ordering::Acquire) != 0
         || SCHEDULED_CAPTURE_ACTIVE.load(Ordering::Acquire)
+}
+
+fn tray_capture_in_progress() -> bool {
+    RECORDING.lock().is_some() || tray_non_recording_capture_in_progress()
 }
 
 fn disable_tray(status: Signal<String>) {
@@ -3869,6 +3883,9 @@ fn enable_global_capture_shortcut(scope: &AppScope, ui: ShortcutUi) {
             options,
             receiver,
             move |bindings| {
+                if options.recording_controls {
+                    recording_controls::set_persistent_recording_shortcuts(Some(bindings.clone()));
+                }
                 let message = if bindings.len() == 1 {
                     format!("Global capture shortcut enabled: {}", bindings[0].1)
                 } else {
@@ -3949,6 +3966,7 @@ fn enable_global_capture_shortcut(scope: &AppScope, ui: ShortcutUi) {
         .await;
 
         *GLOBAL_SHORTCUT_STOP.lock() = None;
+        recording_controls::set_persistent_recording_shortcuts(None);
         let (message, failed) = match result {
             Ok(shortcut::ShortcutEnd::Stopped) => ("Global shortcuts disabled.".to_owned(), false),
             Ok(shortcut::ShortcutEnd::ClosedByDesktop) => {
@@ -5390,10 +5408,12 @@ fn toggle_screen_recording(
     ));
     let task_scope = scope.clone();
     let task_status = status;
+    let control_actions = classic_recording_control_actions(task_scope.clone(), task_status);
     if let Err(error) = std::thread::Builder::new()
         .name("jiffshot-screen-recording".to_owned())
         .spawn(move || {
             let state_scope = task_scope.clone();
+            let state_actions = control_actions.clone();
             let result = futures_lite::future::block_on(capture::record_monitor_with_audio(
                 receiver,
                 audio,
@@ -5401,15 +5421,7 @@ fn toggle_screen_recording(
                 cursor,
                 frame_rate,
                 move |state| {
-                    if let Some(tray) = TRAY.lock().as_ref() {
-                        tray.session.set_recording_state(match state {
-                            capture::RecordingState::Recording => {
-                                tray::RecordingMenuState::Recording
-                            }
-                            capture::RecordingState::Paused => tray::RecordingMenuState::Paused,
-                            _ => tray::RecordingMenuState::Idle,
-                        });
-                    }
+                    sync_classic_recording_controls(Some(state), &state_actions);
                     let message = match state {
                         capture::RecordingState::Starting => {
                             "Screen recording is still starting; try again."
@@ -5427,10 +5439,7 @@ fn toggle_screen_recording(
                     }
                 },
             ));
-            if let Some(tray) = TRAY.lock().as_ref() {
-                tray.session
-                    .set_recording_state(tray::RecordingMenuState::Idle);
-            }
+            sync_classic_recording_controls(None, &control_actions);
             let automatic_copy = result
                 .as_ref()
                 .ok()
@@ -5438,6 +5447,7 @@ fn toggle_screen_recording(
                 .map(|path| share::copy_automatically(path));
             let recent = capture::recent_captures();
             let posted_status = task_status;
+            let finish_scope = task_scope.clone();
             if let Err(post_error) = task_scope.post(move || {
                 *RECORDING.lock() = None;
                 let library_error = match recent {
@@ -5468,14 +5478,26 @@ fn toggle_screen_recording(
                 if let Some(result) = automatic_copy {
                     append_automatic_copy_result(&mut message, result);
                 }
-                report_capture_result(posted_status, "Screen recording", message, urgency);
+                let quit = QUIT_AFTER_RECORDING.swap(false, Ordering::AcqRel);
+                if quit {
+                    notification::send("Screen recording", message.clone(), urgency);
+                    posted_status.set_if_changed(message);
+                    TRAY.lock().take();
+                    if let Err(error) = finish_scope.shutdown() {
+                        eprintln!("Could not quit Jiffshot after recording: {error}");
+                    }
+                } else {
+                    report_capture_result(posted_status, "Screen recording", message, urgency);
+                }
             }) {
                 *RECORDING.lock() = None;
+                QUIT_AFTER_RECORDING.store(false, Ordering::Release);
                 eprintln!("Could not report the screen recording result: {post_error}");
             }
         })
     {
         *RECORDING.lock() = None;
+        QUIT_AFTER_RECORDING.store(false, Ordering::Release);
         report_capture_result(
             status,
             "Screen recording failed",
@@ -5483,6 +5505,90 @@ fn toggle_screen_recording(
             notification::Urgency::Critical,
         );
     }
+}
+
+fn classic_recording_control_actions(
+    scope: AppScope,
+    status: Signal<String>,
+) -> recording_controls::Actions {
+    let stop_scope = scope.clone();
+    let pause_scope = scope.clone();
+    let cancel_scope = scope.clone();
+    let open_scope = scope.clone();
+    let quit_scope = scope.clone();
+    let status_scope = scope;
+    recording_controls::Actions {
+        on_stop: Arc::new(move || {
+            let _ = stop_scope.post(move || {
+                send_recording_command(
+                    capture::RecordingCommand::Stop,
+                    "Finalizing screen recording…",
+                    status,
+                );
+            });
+        }),
+        on_toggle_pause: Arc::new(move || {
+            let _ = pause_scope.post(move || toggle_recording_pause(status));
+        }),
+        on_cancel: Arc::new(move || {
+            let _ = cancel_scope.post(move || {
+                send_recording_command(
+                    capture::RecordingCommand::Cancel,
+                    "Cancelling screen recording…",
+                    status,
+                );
+            });
+        }),
+        on_open: Arc::new(move || {
+            let scope = open_scope.clone();
+            let _ = open_scope.post(move || {
+                if let Some(window) = scope.main_window() {
+                    if window.window_state().ok() == Some(rustolonia::WindowState::Minimized) {
+                        let _ = window.set_window_state(rustolonia::WindowState::Normal);
+                    }
+                    if scope.show_window(&window, true).is_ok() {
+                        WINDOW_HIDDEN.store(false, Ordering::Release);
+                    }
+                }
+            });
+        }),
+        on_quit: Arc::new(move || {
+            let scope = quit_scope.clone();
+            let _ = quit_scope.post(move || {
+                if RECORDING.lock().is_some() && !tray_non_recording_capture_in_progress() {
+                    QUIT_AFTER_RECORDING.store(true, Ordering::Release);
+                    send_recording_command(
+                        capture::RecordingCommand::Stop,
+                        "Finalizing screen recording before quitting…",
+                        status,
+                    );
+                } else if !tray_capture_in_progress() {
+                    TRAY.lock().take();
+                    let _ = scope.shutdown();
+                }
+            });
+        }),
+        on_status: Arc::new(move |message| {
+            let _ = status_scope.post(move || status.set_if_changed(message));
+        }),
+    }
+}
+
+fn sync_classic_recording_controls(
+    state: Option<capture::RecordingState>,
+    actions: &recording_controls::Actions,
+) {
+    let has_persistent_tray = TRAY.lock().is_some();
+    recording_controls::on_recording_state(
+        state,
+        has_persistent_tray,
+        |tray_status| {
+            if let Some(active) = TRAY.lock().as_ref() {
+                active.session.set_recording_state(tray_status);
+            }
+        },
+        actions,
+    );
 }
 
 fn toggle_recording_pause(status: Signal<String>) {

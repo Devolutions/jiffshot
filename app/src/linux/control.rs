@@ -80,9 +80,17 @@ const RECORD_FINISH_TIMEOUT: Duration = Duration::from_secs(300);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
 const HANDOFF_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const RECORDING_CANCELLED_MESSAGE: &str = "the recording was cancelled";
 
 type Reply = Result<Value, Error>;
 type Outcome = Result<Option<PathBuf>, String>;
+
+/// Outcome of requesting a new recording through the control layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartOutcome {
+    Started,
+    Cancelled,
+}
 
 /// Result of claiming single-instance ownership on Linux.
 pub enum Instance {
@@ -101,19 +109,22 @@ struct ActiveRecording {
     finished: Receiver<Outcome>,
 }
 
-type RecordingObserver = Box<dyn Fn(Option<RecordingState>) + Send + Sync>;
+type RecordingObserver = Arc<dyn Fn(Option<RecordingState>) + Send + Sync>;
 
 static RECORDING: Mutex<Option<ActiveRecording>> = Mutex::new(None);
 static RECORDING_OBSERVER: Mutex<Option<RecordingObserver>> = Mutex::new(None);
 
 /// Registers a callback invoked whenever the active recording's state changes,
 /// or with `None` once the recording finishes.
-pub(crate) fn set_recording_observer(observer: impl Fn(Option<RecordingState>) + Send + Sync + 'static) {
-    *lock(&RECORDING_OBSERVER) = Some(Box::new(observer));
+pub(crate) fn set_recording_observer(
+    observer: impl Fn(Option<RecordingState>) + Send + Sync + 'static,
+) {
+    *lock(&RECORDING_OBSERVER) = Some(Arc::new(observer));
 }
 
 fn notify_recording_state(state: Option<RecordingState>) {
-    if let Some(observer) = lock(&RECORDING_OBSERVER).as_ref() {
+    let observer = lock(&RECORDING_OBSERVER).clone();
+    if let Some(observer) = observer {
         observer(state);
     }
 }
@@ -300,15 +311,26 @@ pub fn recording_active() -> bool {
 
 /// Starts a recording with the given audio source ("none", "system",
 /// "microphone" or "both") and cursor visibility.
-pub fn start_recording_with(audio: &str, cursor: bool, webcam: bool) -> Result<(), String> {
+pub fn start_recording_with(
+    audio: &str,
+    cursor: bool,
+    webcam: bool,
+) -> Result<StartOutcome, String> {
     let args = if cursor {
         json!({"audio": audio, "cursor": true, "webcam": webcam})
     } else {
         json!({"audio": audio, "no_cursor": true, "webcam": webcam})
     };
-    dispatch("record.start", &args)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    match dispatch("record.start", &args) {
+        Ok(_) => Ok(StartOutcome::Started),
+        Err(error)
+            if error.code == ErrorCode::Conflict
+                && error.message == RECORDING_CANCELLED_MESSAGE =>
+        {
+            Ok(StartOutcome::Cancelled)
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Stops the recording; `None` when it was cancelled.
@@ -469,6 +491,8 @@ pub struct LaunchHandlerCleanup;
 impl Drop for LaunchHandlerCleanup {
     fn drop(&mut self) {
         *lock(&LAUNCH_HANDLER) = None;
+        *lock(&RECORDING_OBSERVER) = None;
+        super::recording_controls::clear();
     }
 }
 
@@ -733,22 +757,42 @@ fn record_start(args: &Args) -> Reply {
     drop(slot);
 
     // The portal may ask for consent, so wait until recording really begins.
+    wait_for_recording_start(&state, &RECORDING, RECORD_START_TIMEOUT)?;
+    Ok(recording_status())
+}
+
+fn wait_for_recording_start(
+    state: &Arc<Mutex<RecordingState>>,
+    slot: &Mutex<Option<ActiveRecording>>,
+    timeout: Duration,
+) -> Result<(), Error> {
     let started = Instant::now();
     loop {
-        if *lock(&state) == RecordingState::Recording {
-            return Ok(recording_status());
+        if *lock(state) == RecordingState::Recording {
+            return Ok(());
         }
-        let finished_early = lock(&RECORDING)
-            .as_ref()
-            .and_then(|recording| recording.finished.try_recv().ok());
-        if let Some(outcome) = finished_early {
-            *lock(&RECORDING) = None;
+        let early = {
+            let mut active = lock(slot);
+            match active.as_ref() {
+                Some(recording) if Arc::ptr_eq(&recording.state, state) => {
+                    match recording.finished.try_recv().ok() {
+                        Some(outcome) => {
+                            *active = None;
+                            Some(outcome)
+                        }
+                        None => None,
+                    }
+                }
+                _ => Some(Ok(None)),
+            }
+        };
+        if let Some(outcome) = early {
             return Err(match outcome {
                 Err(error) => Error::new(ErrorCode::Unavailable, error),
-                Ok(_) => Error::new(ErrorCode::Conflict, "the recording was cancelled"),
+                Ok(_) => Error::new(ErrorCode::Conflict, RECORDING_CANCELLED_MESSAGE),
             });
         }
-        if started.elapsed() > RECORD_START_TIMEOUT {
+        if started.elapsed() > timeout {
             return Err(Error::new(
                 ErrorCode::Timeout,
                 "the recording has not started; check for a pending desktop prompt, then use record.status",
@@ -1223,6 +1267,76 @@ mod tests {
         });
         assert!(enqueue_recording_finish(&mut slot, RecordingCommand::Stop).is_err());
         assert!(slot.is_none());
+    }
+
+    #[test]
+    fn forwarded_record_launch_toggles_active_recording_off() {
+        let _guard = lock(&LAUNCH_HANDLER_TEST_LOCK);
+        let (commands, receiver) = async_channel::bounded(2);
+        let state = Arc::new(Mutex::new(RecordingState::Recording));
+        let (done, finished) = mpsc::channel();
+        let slot = Arc::new(Mutex::new(Some(ActiveRecording {
+            commands,
+            state,
+            finished,
+        })));
+        let recorder = std::thread::spawn(move || {
+            let command = receiver.recv_blocking().expect("stop command");
+            assert!(matches!(command, RecordingCommand::Stop));
+            done.send(Ok(Some(PathBuf::from("/tmp/recorded.mp4"))))
+                .expect("send outcome");
+        });
+
+        let _cleanup = LaunchHandlerCleanup;
+        let handler_slot = Arc::clone(&slot);
+        let stopped_path = Arc::new(Mutex::new(None));
+        let recorded_path = Arc::clone(&stopped_path);
+        set_launch_handler(move |request| {
+            if matches!(request, Launch::Record) {
+                let active =
+                    enqueue_recording_finish(&mut lock(&handler_slot), RecordingCommand::Stop)?;
+                let outcome = active
+                    .finished
+                    .recv_timeout(Duration::from_secs(2))
+                    .map_err(internal)?
+                    .map_err(internal)?;
+                *lock(&recorded_path) = outcome;
+            }
+            Ok(())
+        });
+
+        let response = dispatch("launch", &json!({ "action": "record" }))
+            .expect("second --record handoff should dispatch");
+        assert_eq!(response["handed_off"], true);
+        assert_eq!(response["action"], "record");
+        assert_eq!(
+            *lock(&stopped_path),
+            Some(PathBuf::from("/tmp/recorded.mp4"))
+        );
+        assert!(lock(&slot).is_none());
+        recorder.join().unwrap();
+    }
+
+    #[test]
+    fn wait_for_recording_start_cancels_when_stop_clears_slot() {
+        let (commands, _receiver) = async_channel::bounded(1);
+        let state = Arc::new(Mutex::new(RecordingState::Starting));
+        let (_done, finished) = mpsc::channel();
+        let slot = Arc::new(Mutex::new(Some(ActiveRecording {
+            commands,
+            state: Arc::clone(&state),
+            finished,
+        })));
+        let clearer = Arc::clone(&slot);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = enqueue_recording_finish(&mut lock(&clearer), RecordingCommand::Stop);
+        });
+        let error = wait_for_recording_start(&state, &slot, Duration::from_secs(2))
+            .expect_err("stopping a starting recording must unblock record.start immediately");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.message, RECORDING_CANCELLED_MESSAGE);
+        worker.join().unwrap();
     }
 
     #[test]
