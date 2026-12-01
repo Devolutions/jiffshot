@@ -16,12 +16,14 @@ pub enum Launch {
     Panoramic,
     Interval,
     Record,
+    Ocr(PathBuf),
     Help,
     Version,
 }
 
 pub const USAGE: &str = "\
 Usage: jiffshot [FILE]
+       jiffshot --ocr FILE
        jiffshot --capture | --capture-interactive | --grab-text | --scrolling | --scrolling-horizontal | --panoramic | --interval | --record
        jiffshot --background
        jiffshot --help | --version
@@ -35,6 +37,7 @@ Usage: jiffshot [FILE]
   --panoramic             Start manual panoramic capture
   --interval              Start interval capture with saved preferences
   --record                Start screen recording without audio, or stop an active recording
+  --ocr FILE              Print recognized OCR text lines from an image
   --help                  Show this help
   --version               Show the application version
 
@@ -51,6 +54,15 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Launch, St
             return Err("only one file can be opened at a time".to_owned());
         }
         return Ok(Launch::Editor(path));
+    }
+    if first == OsStr::new("--ocr") {
+        let Some(path) = arguments.next() else {
+            return Err("--ocr requires an image file path".to_owned());
+        };
+        if arguments.next().is_some() {
+            return Err("--ocr accepts only one image file path".to_owned());
+        }
+        return Ok(Launch::Ocr(PathBuf::from(path)));
     }
 
     let launch = match first.to_str() {
@@ -98,6 +110,10 @@ mod tests {
             (vec!["--panoramic"], Launch::Panoramic),
             (vec!["--interval"], Launch::Interval),
             (vec!["--record"], Launch::Record),
+            (
+                vec!["--ocr", "shot.png"],
+                Launch::Ocr(PathBuf::from("shot.png")),
+            ),
             (vec!["--help"], Launch::Help),
             (vec!["-h"], Launch::Help),
             (vec!["--version"], Launch::Version),
@@ -129,6 +145,8 @@ mod tests {
             vec!["--background", "--capture"],
             vec!["--capture-interactive", "--record"],
             vec!["--interval", "--capture"],
+            vec!["--ocr"],
+            vec!["--ocr", "one.png", "two.png"],
             vec!["one.png", "two.png"],
             vec!["--", "one.png", "two.png"],
         ] {

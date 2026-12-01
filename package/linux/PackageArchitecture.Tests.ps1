@@ -409,19 +409,23 @@ Describe 'Architecture packaging' {
         [void](Assert-ThrowsMatch { New-JiffshotRpm -Payload $payload -Work $script:Work -Version '1.2.3' -Epoch 0 -Architecture (Get-Architecture arm64) } 'did not produce jiffshot-1.2.3-1.aarch64.rpm')
     }
 
-    It 'RPM ABI guard rejects <Label> OCR linkage' -ForEach @(
-        @{ Label = 'missing'; Needed = '' }
-        @{ Label = 'ubuntu'; Needed = '[liblept.so.5]' }
-        @{ Label = 'mixed'; Needed = "[liblept.so.5]`n[libleptonica.so.6]" }
+    It 'portable OCR guard rejects <Label> hard-coded SONAME linkage' -ForEach @(
+        @{ Label = 'ubuntu-lept'; Needed = 'NEEDED Shared library: [liblept.so.5]' }
+        @{ Label = 'fedora-lept'; Needed = 'NEEDED Shared library: [libleptonica.so.6]' }
+        @{ Label = 'fedora-tess'; Needed = 'NEEDED Shared library: [libtesseract.so.5.5]' }
+        @{ Label = 'ubuntu-tess'; Needed = 'NEEDED Shared library: [libtesseract.so.5]' }
+        @{ Label = 'mixed'; Needed = "[liblept.so.5]`n[libleptonica.so.6]`n[libtesseract.so.5]" }
     ) {
         Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = $Needed } }
-        [void](Assert-ThrowsMatch { Confirm-JiffshotRpmInput -BuildDir '/release' } 'native Fedora build linked to libleptonica.so.6')
+        [void](Assert-ThrowsMatch { Confirm-JiffshotPortableOcr -BuildDir '/release' } 'load Tesseract at runtime')
+        [void](Assert-ThrowsMatch { Confirm-JiffshotRpmInput -BuildDir '/release' } 'load Tesseract at runtime')
     }
 
-    It 'RPM ABI guard accepts the Fedora OCR linkage' {
-        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = '[libleptonica.so.6]' } }
+    It 'portable OCR guard accepts a binary without hard-coded OCR linkage' {
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = "NEEDED Shared library: [libgstreamer-1.0.so.0]`nNEEDED Shared library: [libc.so.6]" } }
+        Confirm-JiffshotPortableOcr -BuildDir '/release'
         Confirm-JiffshotRpmInput -BuildDir '/release'
-        Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 2 -Exactly -ParameterFilter {
             ($Command -join "`0") -ceq (@('readelf', '--dynamic', '/release/jiffshot') -join "`0")
         }
     }
@@ -450,6 +454,42 @@ Describe 'Architecture packaging' {
         Should -Invoke -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand -Times 1 -Exactly -ParameterFilter {
             ($Command -join "`0") -ceq (@('readelf', '--syms', '--wide', '/release/jiffshot') -join "`0")
         }
+    }
+
+    It 'Arch PKGBUILD renders cleanly with validated checksums and runtime dependencies' {
+        $version = Get-JiffshotPackageVersion
+        $x64Hash = 'a' * 64
+        $arm64Hash = 'b' * 64
+        $destination = Join-Path $script:Work 'arch/PKGBUILD'
+        $renderedPath = New-JiffshotArchPkgbuild -OutputPath $destination -Version $version -Sha256X64 $x64Hash -Sha256Arm64 $arm64Hash
+        $renderedPath | Should -BeExactly $destination
+        $content = [System.IO.File]::ReadAllText($destination)
+        $content | Should -Not -Contain "`r"
+        $content | Should -BeLikeExactly "*pkgname=jiffshot-bin`n*"
+        $content | Should -BeLikeExactly "*pkgver=$version`n*"
+        $content | Should -BeLikeExactly "*license=('MIT OR Apache-2.0')`n*"
+        $content | Should -BeLikeExactly "*options=('!strip' '!debug')`n*"
+        $content | Should -BeLikeExactly "*sha256sums_x86_64=('$x64Hash')`n*"
+        $content | Should -BeLikeExactly "*sha256sums_aarch64=('$arm64Hash')`n*"
+        $content | Should -BeLikeExactly '*install -Dm755 "${src}/bin/jiffshot-cli" "${pkgdir}/usr/bin/jiffshot-cli"*'
+        $content | Should -Not -Match '@[A-Z0-9_]+@'
+        foreach ($dep in 'tesseract', 'tesseract-data-eng', 'gst-plugins-ugly', 'gst-plugins-bad', 'gst-libav', 'gst-plugin-pipewire', 'gtk3', 'ttf-dejavu') {
+            $content | Should -BeLikeExactly "*'$dep'*"
+        }
+        [void](Assert-ThrowsMatch { New-JiffshotArchPkgbuild -OutputPath $destination -Sha256X64 'not-a-hash' } '64-character lowercase SHA-256')
+    }
+
+    It 'Arch PKGBUILD CLI computes tarball SHA-256 and renders output' {
+        $tarball = Join-Path $script:Work 'fake.tar.gz'
+        $bytes = Get-AsciiBytes 'arch tarball fixture'
+        [System.IO.File]::WriteAllBytes($tarball, $bytes)
+        $destination = Join-Path $script:Work 'PKGBUILD'
+        $result = Invoke-TestScript (Join-Path $script:Assets 'render-pkgbuild.ps1') @(
+            '-OutputPath', $destination, '-TarballX64', $tarball)
+        $result.ExitCode | Should -Be 0 -Because $result.Stderr
+        $content = [System.IO.File]::ReadAllText($destination)
+        $content | Should -BeLikeExactly "*sha256sums_x86_64=('$((Get-BytesSha256 $bytes))')`n*"
+        $content | Should -BeLikeExactly "*sha256sums_aarch64=('SKIP')`n*"
     }
 }
 
@@ -717,13 +757,33 @@ Describe 'Architecture workflows' {
     }
 
     It '<JobName> installs PowerShell before its first pwsh script' -ForEach @(
-        @{ JobName = 'linux' }, @{ JobName = 'linux-rpm' }, @{ JobName = 'linux-package-install' }
+        @{ JobName = 'linux' }, @{ JobName = 'linux-rpm' }, @{ JobName = 'linux-package-install' }, @{ JobName = 'linux-arch-package' }
     ) {
         $job = Get-WorkflowJob $JobName
         $setup = $job.IndexOf('uses: ./.github/actions/setup-pwsh')
         $setup | Should -BeGreaterOrEqual 0
         $setup | Should -BeLessThan $job.IndexOf('pwsh -NoProfile -File')
         $job.IndexOf('uses: actions/checkout@') | Should -BeLessThan $setup
+    }
+
+    It 'Arch verification job packages, installs, tests OCR, and uninstalls in archlinux container' {
+        $job = Get-WorkflowJob 'linux-arch-package'
+        foreach ($expected in @(
+                'needs: [linux]'
+                'runs-on: ubuntu-24.04'
+                'name: jiffshot-linux-x64'
+                'package/linux/render-pkgbuild.ps1'
+                'archlinux:latest'
+                'makepkg --noconfirm'
+                'pacman -U --noconfirm'
+                'liblept|libleptonica|libtesseract|not found'
+                'validate-installed.ps1 -Arch x64 -StaticHost'
+                'jiffshot --ocr /work/docs/images/editor.png'
+                'pacman -R --noconfirm jiffshot-bin'
+                'package-removal-sentinel'
+            )) {
+            $job.Contains($expected) | Should -BeTrue -Because "linux-arch-package must contain $expected"
+        }
     }
 
     It 'the PowerShell setup action pins and verifies its downloads' {

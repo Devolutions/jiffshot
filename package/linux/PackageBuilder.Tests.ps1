@@ -76,7 +76,7 @@ Describe 'Package builder' {
         $jobs = $workflow.Split("`njobs:`n", 2)[1]
         $names = @([regex]::Matches($jobs, '(?m)^  ([a-zA-Z0-9_-]+):[ \t]*$') | ForEach-Object { $_.Groups[1].Value })
         @($names | Sort-Object -Unique -CaseSensitive).Count | Should -Be $names.Count -Because "duplicate CI job IDs: $($names -join ', ')"
-        foreach ($name in 'linux', 'linux-rpm', 'linux-package-install') {
+        foreach ($name in 'linux', 'linux-rpm', 'linux-package-install', 'linux-arch-package') {
             $names | Should -Contain $name
         }
     }
@@ -155,11 +155,14 @@ Describe 'Package builder' {
             Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*separate native builds*'
     }
 
-    It 'RPM input rejects the Ubuntu OCR ABI and accepts the Fedora ABI' {
-        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = 'NEEDED Shared library: [liblept.so.5]' } }
-        { Confirm-JiffshotRpmInput -BuildDir '/release' } |
-            Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*native Fedora build*'
-        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = 'NEEDED Shared library: [libleptonica.so.6]' } }
+    It 'portable OCR guard rejects hard-coded OCR SONAMEs and accepts dynamic loading' {
+        foreach ($needed in 'NEEDED Shared library: [liblept.so.5]', 'NEEDED Shared library: [libleptonica.so.6]', 'NEEDED Shared library: [libtesseract.so.5.5]') {
+            Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = $needed } }
+            { Confirm-JiffshotPortableOcr -BuildDir '/release' } |
+                Should -Throw -ExceptionType ([System.IO.InvalidDataException]) -ExpectedMessage '*load Tesseract at runtime*'
+        }
+        Mock -ModuleName JiffshotLinuxPackage Invoke-JiffshotNativeCommand { [pscustomobject]@{ Stdout = "NEEDED Shared library: [libgstreamer-1.0.so.0]`nNEEDED Shared library: [libc.so.6]" } }
+        { Confirm-JiffshotPortableOcr -BuildDir '/release' } | Should -Not -Throw
         { Confirm-JiffshotRpmInput -BuildDir '/release' } | Should -Not -Throw
     }
 
@@ -378,12 +381,12 @@ Describe 'Package contents' -Tag PackageContent {
                 (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--queryformat', '%{LICENSE}', $artifact)).Stdout |
                     Should -BeExactly 'MIT OR Apache-2.0'
                 $requires = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--requires', $artifact)).Stdout
-                $requires | Should -MatchExactly '(?m)^libtesseract\.so\.5(?:\.\d+)*\(\)\(64bit\)$'
-                foreach ($dependency in 'libfontconfig.so.1()(64bit)', 'libX11.so.6()(64bit)', 'gtk3', 'pipewire-gstreamer') {
+                foreach ($dependency in 'libfontconfig.so.1()(64bit)', 'libX11.so.6()(64bit)', 'gtk3', 'tesseract', 'tesseract-langpack-eng', 'pipewire-gstreamer') {
                     $requires.Contains($dependency) | Should -BeTrue -Because $dependency
                 }
-                $requires.Contains('libleptonica.so.6()(64bit)') | Should -BeTrue
-                $requires.Contains('liblept.so.5') | Should -BeFalse
+                foreach ($forbidden in 'liblept.so.5', 'libleptonica.so.6', 'libtesseract.so') {
+                    $requires.Contains($forbidden) | Should -BeFalse -Because "RPM must not pin $forbidden"
+                }
                 $modes = @{}
                 $listing = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--queryformat', "[%{FILENAMES} %{FILEMODES:perms}`n]", $artifact)).Stdout
                 foreach ($line in $listing.Split("`n", [System.StringSplitOptions]::RemoveEmptyEntries)) {
@@ -417,6 +420,10 @@ Describe 'Package contents' -Tag PackageContent {
         }
         if ($env:JIFFSHOT_TEST_STATIC_HOST -ceq '1') {
             Confirm-JiffshotSystemFontconfig -BuildDir (Join-Path $root 'lib/jiffshot')
+        }
+        $dynamic = (Invoke-JiffshotNativeCommand -Command @('readelf', '--dynamic', (Join-Path $root 'lib/jiffshot/jiffshot'))).Stdout
+        foreach ($forbidden in '[liblept.so', '[libleptonica.so', '[libtesseract.so') {
+            $dynamic.Contains($forbidden) | Should -BeFalse -Because "packaged binary must not pin $forbidden"
         }
         $desktop = Join-Path $root 'share/applications/com.devolutions.Jiffshot.desktop'
         [void](Invoke-JiffshotNativeCommand -Command @('desktop-file-validate', $desktop))

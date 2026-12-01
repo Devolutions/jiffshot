@@ -360,6 +360,29 @@ pub(crate) fn run() -> Result<()> {
             println!("jiffshot {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        launch::Launch::Ocr(path) => {
+            let document = match jiffshot_doc::io::open(&path) {
+                Ok(document) => document,
+                Err(error) => {
+                    eprintln!("jiffshot: could not open {}: {error}", path.display());
+                    std::process::exit(1);
+                }
+            };
+            let lines = match ocr::Recognizer::new()
+                .and_then(|mut recognizer| recognizer.recognize(&document.flatten()))
+            {
+                Ok(lines) => lines,
+                Err(error) => {
+                    eprintln!("jiffshot: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let text = editor::recognized_text(&lines);
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            return Ok(());
+        }
         _ => {}
     }
     let _control = match super::control::claim_or_forward(&launch) {
@@ -1622,6 +1645,7 @@ pub(crate) fn run() -> Result<()> {
             ),
             launch::Launch::Background
             | launch::Launch::Editor(None)
+            | launch::Launch::Ocr(_)
             | launch::Launch::Help
             | launch::Launch::Version => {}
             action => dispatch_launch_action(
@@ -1736,6 +1760,7 @@ fn dispatch_launch_action(
         ),
         launch::Launch::Editor(_)
         | launch::Launch::Background
+        | launch::Launch::Ocr(_)
         | launch::Launch::Help
         | launch::Launch::Version => {}
     }

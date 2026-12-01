@@ -1,0 +1,79 @@
+# Maintainer: Devolutions <service@devolutions.net>
+pkgname=jiffshot-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Screen capture, recording, and non-destructive image editor'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Devolutions/jiffshot'
+license=('MIT OR Apache-2.0')
+provides=('jiffshot')
+conflicts=('jiffshot')
+depends=(
+  'desktop-file-utils'
+  'fontconfig'
+  'gst-libav'
+  'gst-plugin-pipewire'
+  'gst-plugins-bad'
+  'gst-plugins-base'
+  'gst-plugins-good'
+  'gst-plugins-ugly'
+  'gstreamer'
+  'gtk3'
+  'hicolor-icon-theme'
+  'icu'
+  'libice'
+  'libsm'
+  'libx11'
+  'libxcursor'
+  'libxi'
+  'libxrandr'
+  'openssl'
+  'shared-mime-info'
+  'tesseract'
+  'tesseract-data-eng'
+  'ttf-dejavu'
+)
+optdepends=(
+  'xdg-desktop-portal: screen capture, recording, file chooser, and global shortcuts'
+  'pipewire: screen capture and audio recording'
+)
+options=('!strip' '!debug')
+source_x86_64=("Devolutions.Jiffshot-linux-x64-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/Devolutions.Jiffshot-linux-x64-${pkgver}.tar.gz")
+source_aarch64=("Devolutions.Jiffshot-linux-arm64-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/Devolutions.Jiffshot-linux-arm64-${pkgver}.tar.gz")
+sha256sums_x86_64=('@SHA256_X64@')
+sha256sums_aarch64=('@SHA256_ARM64@')
+
+package() {
+  local arch_name
+  case "$CARCH" in
+    x86_64) arch_name='x64' ;;
+    aarch64) arch_name='arm64' ;;
+    *)
+      printf 'Unsupported architecture: %s\n' "$CARCH" >&2
+      return 1
+      ;;
+  esac
+
+  local src="${srcdir}/jiffshot-${pkgver}-linux-${arch_name}"
+  install -Dm755 "${src}/bin/jiffshot" "${pkgdir}/usr/bin/jiffshot"
+  install -Dm755 "${src}/bin/jiffshot-cli" "${pkgdir}/usr/bin/jiffshot-cli"
+  install -dm755 "${pkgdir}/usr/lib/jiffshot"
+  local file
+  for file in "${src}/lib/jiffshot"/*; do
+    install -Dm755 "$file" "${pkgdir}/usr/lib/jiffshot/$(basename "$file")"
+  done
+  install -Dm644 "${src}/share/applications/com.devolutions.Jiffshot.desktop" \
+    "${pkgdir}/usr/share/applications/com.devolutions.Jiffshot.desktop"
+  install -Dm644 "${src}/share/icons/hicolor/scalable/apps/com.devolutions.Jiffshot.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/com.devolutions.Jiffshot.svg"
+  install -Dm644 "${src}/share/mime/packages/com.devolutions.Jiffshot.xml" \
+    "${pkgdir}/usr/share/mime/packages/com.devolutions.Jiffshot.xml"
+  install -Dm644 "${src}/share/doc/jiffshot/README-linux.txt" \
+    "${pkgdir}/usr/share/doc/jiffshot/README-linux.txt"
+  install -Dm644 "${src}/share/doc/jiffshot/README.md" \
+    "${pkgdir}/usr/share/doc/jiffshot/README.md"
+  install -Dm644 "${src}/share/doc/jiffshot/LICENSE-MIT" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-MIT"
+  install -Dm644 "${src}/share/doc/jiffshot/LICENSE-APACHE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-APACHE"
+}

@@ -5,16 +5,18 @@ The packages use Rustolonia's static host and do not bundle companion
 Rustolonia, SkiaSharp, or HarfBuzzSharp libraries. They do not bundle system
 libraries or codecs. No .NET SDK is required to run the application.
 
-The release tar.gz and Debian package are built on Ubuntu 24.04 and target
-Ubuntu 24.04. The RPM is built separately on Fedora 43 and targets Fedora 43.
-Packages built elsewhere inherit that build distro's ELF ABI requirements.
-In particular, do not repackage an Ubuntu binary as a Fedora RPM: their
-Leptonica libraries have different SONAMEs. Build natively for each target.
-Both x64 and ARM64 are configured for all three formats; other architectures and
-older distributions are not currently supported. Rustolonia v12.1.5 publishes
-linux-x64 and linux-arm64 runtime host assets. Host asset availability alone
-does not validate an application build: native CI must build, test and package
-the complete packages on each architecture.
+The release tar.gz and Debian package are built on Ubuntu 24.04 (glibc 2.39)
+and target Ubuntu 24.04 and newer glibc-compatible distributions. The RPM is
+built natively on Fedora 43 and targets Fedora 43. Tesseract OCR is loaded
+dynamically at runtime (dlopen) rather than linked to distro-specific
+liblept/libleptonica/libtesseract SONAMEs, so the portable tar.gz and Arch
+PKGBUILD (jiffshot-bin) run across distributions such as Ubuntu 24.04, Fedora
+43, and Arch Linux / Omarchy without symlink workarounds.
+Both x64 and ARM64 are configured for the Linux packages; other architectures
+and distributions older than glibc 2.39 are not currently supported. Rustolonia
+v12.2.0 publishes linux-x64 and linux-arm64 runtime host assets. Host asset
+availability alone does not validate an application build: native CI must
+build, test and package the complete packages on each architecture.
 The GUI requires an X11 display or XWayland. The current Rustolonia host
 does not support a Wayland-only session without XWayland.
 
@@ -63,22 +65,41 @@ Fedora:
   verify decoded sample counts, tone boundaries/tails and repeated-edit sync,
   not just installed factory names or padded elementary-AAC frame counts.
 
+Arch Linux / Omarchy:
+  A jiffshot-bin PKGBUILD template is provided at package/linux/PKGBUILD
+  (rendered with package/linux/render-pkgbuild.ps1 from the release tar.gz
+  checksums). Build and install from the rendered PKGBUILD with:
+    makepkg -si
+  Or install the runtime dependencies and run the portable tar.gz directly:
+    sudo pacman -S --needed gtk3 icu openssl fontconfig ttf-dejavu \
+      tesseract tesseract-data-eng \
+      gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+      gst-plugins-ugly gst-libav gst-plugin-pipewire \
+      xdg-desktop-portal pipewire desktop-file-utils shared-mime-info hicolor-icon-theme
+  On a stock Omarchy installation, most of these packages are already present
+  and typically only gst-plugins-ugly is needed for H.264 recording (x264enc).
+  Arch's gst-plugins-bad provides fdkaacenc for AAC audio encoding.
+  sudo pacman -R jiffshot-bin
+
 Run "jiffshot --capture", "--capture-interactive", "--grab-text", "--scrolling",
-"--scrolling-horizontal", "--panoramic", "--interval", or "--record" to start an action
-directly. Scrolling and panning are manual, --interval uses saved preferences, and --record
-starts without audio. Capture, screen text, scrolling, panoramic, interval capture and recording
-are also offered as application actions by supporting desktops. Use
-"jiffshot --help" for the Linux app CLI, or "jiffshot-cli --help" for the JSON
-automation client (served over $XDG_RUNTIME_DIR/jiffshot/control.sock).
+"--scrolling-horizontal", "--panoramic", "--interval", "--record", or
+"--ocr FILE" to start an action directly. Scrolling and panning are manual,
+--interval uses saved preferences, --record starts without audio, and
+--ocr FILE prints recognized OCR text lines from an image to stdout. Capture,
+screen text, scrolling, panoramic, interval capture and recording are also
+offered as application actions by supporting desktops. Use "jiffshot --help"
+for the Linux app CLI, or "jiffshot-cli --help" for the JSON automation client
+(served over $XDG_RUNTIME_DIR/jiffshot/control.sock).
 
 Portable runtime dependencies on Ubuntu 24.04:
   sudo apt install libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
-    libtesseract5 liblept5 libfontconfig1 libice6 libsm6 libx11-6 \
+    libtesseract5 libfontconfig1 libice6 libsm6 libx11-6 \
     libxcursor1 libxi6 libxrandr2 libgtk-3-0t64 libicu74 libssl3t64 fonts-dejavu-core \
     tesseract-ocr-eng gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire \
     gstreamer1.0-pulseaudio
-  (The native .deb resolves its exact ELF dependencies automatically.)
+  (The native .deb resolves its exact ELF dependencies automatically and declares
+  libtesseract5 and tesseract-ocr-eng for runtime-loaded OCR.)
 
 Linux recording dependencies:
   Recording needs pipewiresrc, videoconvert, x264enc, h264parse, and mp4mux.
@@ -313,7 +334,7 @@ Building packages from the repository on native Ubuntu 24.04 x64 or ARM64:
 
 Build the Fedora binary and RPM on native Fedora 43 on each architecture
 (or in a Fedora 43 container on a matching native runner):
-  sudo dnf install gcc-c++ clang-devel leptonica-devel tesseract-devel \
+  sudo dnf install gcc-c++ \
     pkgconf-pkg-config gstreamer1-devel gstreamer1-plugins-base-devel \
     binutils rpm-build desktop-file-utils dnf5-plugins libicu
   sudo dnf config-manager setopt fedora-cisco-openh264.enabled=1
@@ -346,8 +367,11 @@ Override the release directory (including CARGO_TARGET_DIR builds):
 
 Outputs default to package/out/linux. The default formats are tar.gz and DEB.
 Select -Format rpm for the native Fedora build. DEB and RPM cannot be selected
-together, and the builder rejects Ubuntu's incompatible OCR ABI for Fedora RPMs.
-Fedora inputs must require libleptonica.so.6 and must not require liblept.so.5.
+together, and the builder verifies that the executable does not link directly
+to distro-specific OCR SONAMEs (liblept, libleptonica, or libtesseract).
+Render the Arch Linux jiffshot-bin PKGBUILD with:
+  pwsh package/linux/render-pkgbuild.ps1 -OutputPath package/out/linux/PKGBUILD \
+    -TarballX64 package/out/linux/Devolutions.Jiffshot-linux-x64-VERSION.tar.gz
 The default shared-host mode requires jiffshot, jiffshot-cli, and three companion
 libraries; -StaticHost packages jiffshot and jiffshot-cli without companion host
 libraries. All selected inputs must be valid little-endian ELF64 for one supported
@@ -373,8 +397,8 @@ Package tests (Pester 5):
   # Omit JIFFSHOT_TEST_STATIC_HOST for packages built with the shared host.
   # Content tests default to the native machine; CI explicitly asserts the arch.
   # Synthetic ARM64 ELF unit tests do not execute an ARM64 runtime.
-CI also verifies clean installation/removal and desktop/MIME registration on
-Ubuntu 24.04 and Fedora 43.
+CI also verifies clean installation/removal, runtime OCR loading, and
+desktop/MIME registration on Ubuntu 24.04, Fedora 43, and Arch Linux.
 
 The source CI also tests global shortcuts, responsive file loading, native
 file-picker fallback, image and GIF export and effects, saved-capture sharing,

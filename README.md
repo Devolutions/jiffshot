@@ -516,9 +516,9 @@ cargo run --release -p jiffshot
 
 The installed `jiffshot` command accepts a single image, video or `.jsd` path.
 Use `jiffshot --capture`, `--capture-interactive`, `--grab-text`, `--scrolling`,
-`--scrolling-horizontal`, `--panoramic`, `--interval`, or `--record` to start a capture action
+`--scrolling-horizontal`, `--panoramic`, `--interval`, `--record`, or `--ocr FILE` to start a capture action
 directly; scrolling and panning are manual, `--interval` uses saved interval preferences,
-and `--record` starts without audio (or stops an active recording when invoked a second time). The installed desktop
+`--record` starts without audio (or stops an active recording when invoked a second time), and `--ocr FILE` prints recognized OCR text lines from an image. The installed desktop
 entry also offers capture, screen text, scrolling, panoramic, interval and recording actions where the desktop
 supports application actions. Use `--help` for the complete Linux command-line
 usage. The separate `jiffshot-cli` automation client is included alongside `jiffshot`
@@ -529,10 +529,17 @@ File and folder choosers use the XDG FileChooser portal when available and
 fall back to the native GTK picker when it is unavailable. Other portal errors
 are reported; canceling a chooser does not change the document.
 
-The Linux editor exposes the document engine's annotation and selection tools, undo/redo, zoom, pixel grid, tool-variant cycling, and horizontal, vertical, or grid image combining. Enable **Templates** to create an editable layout with a theme, optional captions, numbers and footer. Select a zone and choose **Paste into zone** to add an image from the clipboard; use the zone controls to fit, crop, clear or swap images (Shift-click selects two zones). Drag-and-drop into template zones is not currently supported on Linux. Enable **Editor properties and effects** to edit the selected text, callout, or step label and adjust annotation colors, stroke width, font, opacity, and emphasis. Style changes also set the current tool's defaults when nothing is selected. This panel also offers **Auto trim**, **Copy recognized text**, **Smart redact**, and **Simplify UI**. Simplify flattens annotations and replaces recognized text with editable bars, and can be undone. Smart redact covers whole recognized lines containing sensitive patterns, but OCR can miss text: review the result before sharing. Redactions in `.jsd` remain removable and do not erase the underlying image; export a flattened image when the underlying content must not be included. Whole-image effects are undoable. For effects with a numeric setting, enter a value in **Effect parameter** using the indicated units and range; leave it blank for the default. Changing the selected effect clears the value. Border and color replacement use the current stroke and fill colors. **Watermark** selects an image and places it in the bottom-right corner at 35% opacity by default; **Capture info** adds available sidecar capture time, window and process metadata, or the current local time when none is available. **Spotlight & magnify** uses the selected annotation's area, or the image center when nothing is selected. It replaces the selected annotation with the effect; Undo restores it. Linux OCR and Text Replace use the system Tesseract engine; install its development libraries and English language data to enable OCR:
+The Linux editor exposes the document engine's annotation and selection tools, undo/redo, zoom, pixel grid, tool-variant cycling, and horizontal, vertical, or grid image combining. Enable **Templates** to create an editable layout with a theme, optional captions, numbers and footer. Select a zone and choose **Paste into zone** to add an image from the clipboard; use the zone controls to fit, crop, clear or swap images (Shift-click selects two zones). Drag-and-drop into template zones is not currently supported on Linux. Enable **Editor properties and effects** to edit the selected text, callout, or step label and adjust annotation colors, stroke width, font, opacity, and emphasis. Style changes also set the current tool's defaults when nothing is selected. This panel also offers **Auto trim**, **Copy recognized text**, **Smart redact**, and **Simplify UI**. Simplify flattens annotations and replaces recognized text with editable bars, and can be undone. Smart redact covers whole recognized lines containing sensitive patterns, but OCR can miss text: review the result before sharing. Redactions in `.jsd` remain removable and do not erase the underlying image; export a flattened image when the underlying content must not be included. Whole-image effects are undoable. For effects with a numeric setting, enter a value in **Effect parameter** using the indicated units and range; leave it blank for the default. Changing the selected effect clears the value. Border and color replacement use the current stroke and fill colors. **Watermark** selects an image and places it in the bottom-right corner at 35% opacity by default; **Capture info** adds available sidecar capture time, window and process metadata, or the current local time when none is available. **Spotlight & magnify** uses the selected annotation's area, or the image center when nothing is selected. It replaces the selected annotation with the effect; Undo restores it. Linux OCR and Text Replace dynamically load the system Tesseract library at runtime (`dlopen`), avoiding distro-specific `liblept`/`libtesseract` SONAME pinning; install Tesseract and English language data to enable OCR (no Tesseract/Leptonica development headers or `libclang` are required to compile):
 
 ```sh
-sudo apt-get install clang libclang-dev libleptonica-dev libtesseract-dev tesseract-ocr-eng
+# Ubuntu / Debian
+sudo apt-get install libtesseract5 tesseract-ocr-eng
+
+# Fedora
+sudo dnf install tesseract tesseract-langpack-eng
+
+# Arch Linux / Omarchy
+sudo pacman -S --needed tesseract tesseract-data-eng
 ```
 
 The **Editor properties and effects** panel also provides controls to select all, clear the selection, duplicate, delete, group, ungroup, reorder, or flatten annotations. Keyboard shortcuts are `Ctrl+A` (select all), `Ctrl+D` (duplicate), `Delete`, `Ctrl+T` (flatten all), and `Ctrl+Shift+I/G/U/F/B/T` (invert selection, group, ungroup, bring forward, send backward, or flatten selected). Text fields keep their normal editing shortcuts.
@@ -794,7 +801,19 @@ cargo build --release --locked -p jiffshot -p jiffshot-cli
 pwsh package/linux/build.ps1 -Format rpm -OutputDir package/out/linux-rpm
 ```
 
-Do not convert the Ubuntu binary into a Fedora RPM: Ubuntu's `liblept.so.5` and Fedora's `libleptonica.so.6` are not interchangeable. Packages inherit their build distro's ABI requirements; these builds do not claim compatibility with older distributions, Debian 13, or other architectures.
+**Arch Linux / Omarchy:** Tesseract OCR is loaded dynamically at runtime (`dlopen`), so the portable release `.tar.gz` has no distro-pinned `liblept`/`libtesseract` SONAMEs and runs on Arch Linux and Arch-based distributions such as Omarchy. Install runtime dependencies with:
+
+```sh
+sudo pacman -S --needed gtk3 icu openssl fontconfig ttf-dejavu \
+  tesseract tesseract-data-eng \
+  gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+  gst-plugins-ugly gst-libav gst-plugin-pipewire \
+  xdg-desktop-portal pipewire desktop-file-utils shared-mime-info hicolor-icon-theme
+```
+
+On a stock Omarchy installation, most of these are already present and typically only `gst-plugins-ugly` is needed for H.264 recording. An AUR-ready `jiffshot-bin` template is provided in [`package/linux/PKGBUILD`](package/linux/PKGBUILD); render it with `pwsh package/linux/render-pkgbuild.ps1 -OutputPath PKGBUILD -TarballX64 <tarball>` and build/install with `makepkg -si`. CI builds and verifies this Arch package—including `ldd`, `--ocr`, GStreamer plugins, desktop/MIME registration, and removal—in an `archlinux:latest` container.
+
+Packages inherit their build distro's glibc and base library ABI requirements (Ubuntu 24.04 builds require glibc 2.39 or newer); these builds do not claim compatibility with older distributions or other architectures.
 
 Each format contains a relocatable launcher, `jiffshot-cli`, Jiffshot (with its three private native runtime libraries in shared-host builds, or statically linked in release builds), the SVG icon, desktop entry, `.jsd` MIME registration, and documentation. The launcher preserves file arguments and the caller's working directory, including paths containing spaces. Native packages install under `/usr` and resolve system libraries through the package manager; the portable archive still needs those libraries installed. No .NET SDK is required. Fedora may need additional RPM Fusion media codecs for recording/export; missing GStreamer elements are reported by the app. Removing a native package leaves user captures and settings untouched.
 

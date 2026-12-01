@@ -18,6 +18,7 @@ Requires:       libicu
 Requires:       openssl-libs
 Requires:       fontconfig
 Requires:       dejavu-sans-fonts
+Requires:       tesseract
 Requires:       tesseract-langpack-eng
 Requires:       gstreamer1 >= 1.24
 Requires:       gstreamer1-plugins-base >= 1.24
