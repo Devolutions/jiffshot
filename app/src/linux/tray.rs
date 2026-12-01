@@ -18,8 +18,9 @@ const HOST_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum RecordingMenuState {
+    #[default]
     Idle,
     Recording,
     Paused,
@@ -77,12 +78,19 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn start(on_event: impl Fn(Event) + Send + 'static) -> Result<Self, String> {
-        let icon = tray_icon()?;
+        Self::start_with_recording(RecordingMenuState::Idle, on_event)
+    }
+
+    pub(crate) fn start_with_recording(
+        initial_recording: RecordingMenuState,
+        on_event: impl Fn(Event) + Send + 'static,
+    ) -> Result<Self, String> {
+        let icons = tray_icons()?;
         let state = Arc::new(AtomicU8::new(STARTING));
-        let recording = Arc::new(AtomicU8::new(RECORDING_IDLE));
+        let recording = Arc::new(AtomicU8::new(initial_recording.as_u8()));
         let (sender, receiver) = mpsc::channel();
         let item = Item {
-            icon,
+            icons,
             state: Arc::clone(&state),
             recording: Arc::clone(&recording),
             sender: sender.clone(),
@@ -123,8 +131,14 @@ impl Drop for Session {
     }
 }
 
+struct TrayIcons {
+    idle: Vec<u8>,
+    recording: Vec<u8>,
+    paused: Vec<u8>,
+}
+
 struct Item {
-    icon: Vec<u8>,
+    icons: TrayIcons,
     state: Arc<AtomicU8>,
     recording: Arc<AtomicU8>,
     sender: mpsc::Sender<Message>,
@@ -136,6 +150,18 @@ impl Item {
             eprintln!("Could not deliver a tray action: the tray worker has stopped");
         }
     }
+
+    fn recording_state(&self) -> RecordingMenuState {
+        RecordingMenuState::from_u8(self.recording.load(Ordering::Acquire))
+    }
+
+    fn current_icon(&self) -> &[u8] {
+        match self.recording_state() {
+            RecordingMenuState::Idle => &self.icons.idle,
+            RecordingMenuState::Recording => &self.icons.recording,
+            RecordingMenuState::Paused => &self.icons.paused,
+        }
+    }
 }
 
 impl ksni::Tray for Item {
@@ -144,14 +170,40 @@ impl ksni::Tray for Item {
     }
 
     fn title(&self) -> String {
-        "Jiffshot".to_owned()
+        match self.recording_state() {
+            RecordingMenuState::Idle => "Jiffshot".to_owned(),
+            RecordingMenuState::Recording => "Jiffshot — Recording".to_owned(),
+            RecordingMenuState::Paused => "Jiffshot — Recording paused".to_owned(),
+        }
+    }
+
+    fn status(&self) -> ksni::Status {
+        match self.recording_state() {
+            RecordingMenuState::Idle => ksni::Status::Active,
+            RecordingMenuState::Recording | RecordingMenuState::Paused => {
+                ksni::Status::NeedsAttention
+            }
+        }
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let description = match self.recording_state() {
+            RecordingMenuState::Idle => String::new(),
+            RecordingMenuState::Recording => "Screen recording in progress".to_owned(),
+            RecordingMenuState::Paused => "Screen recording paused".to_owned(),
+        };
+        ksni::ToolTip {
+            title: self.title(),
+            description,
+            ..Default::default()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon {
             width: 32,
             height: 32,
-            data: self.icon.clone(),
+            data: self.current_icon().to_vec(),
         }]
     }
 
@@ -162,74 +214,75 @@ impl ksni::Tray for Item {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
 
-        let mut items: Vec<ksni::MenuItem<Self>> = vec![
-            StandardItem {
-                label: "Open Jiffshot".to_owned(),
-                activate: Box::new(|item: &mut Self| item.send(Message::Open)),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "Capture screen or window".to_owned(),
-                activate: Box::new(|item: &mut Self| item.send(Message::Capture)),
-                ..Default::default()
-            }
-            .into(),
-        ];
-        match RecordingMenuState::from_u8(self.recording.load(Ordering::Acquire)) {
-            RecordingMenuState::Idle => {
-                items.push(
-                    StandardItem {
-                        label: "Record screen".to_owned(),
-                        activate: Box::new(|item: &mut Self| item.send(Message::Record)),
-                        ..Default::default()
-                    }
-                    .into(),
-                );
-            }
+        match self.recording_state() {
+            RecordingMenuState::Idle => vec![
+                StandardItem {
+                    label: "Open Jiffshot".to_owned(),
+                    activate: Box::new(|item: &mut Self| item.send(Message::Open)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Capture screen or window".to_owned(),
+                    activate: Box::new(|item: &mut Self| item.send(Message::Capture)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Record screen".to_owned(),
+                    activate: Box::new(|item: &mut Self| item.send(Message::Record)),
+                    ..Default::default()
+                }
+                .into(),
+                ksni::MenuItem::Separator,
+                StandardItem {
+                    label: "Quit Jiffshot".to_owned(),
+                    activate: Box::new(|item: &mut Self| item.send(Message::Quit)),
+                    ..Default::default()
+                }
+                .into(),
+            ],
             RecordingMenuState::Recording | RecordingMenuState::Paused => {
-                let paused = RecordingMenuState::from_u8(self.recording.load(Ordering::Acquire))
-                    == RecordingMenuState::Paused;
-                items.push(
+                let pause_label = match self.recording_state() {
+                    RecordingMenuState::Paused => "Resume recording",
+                    RecordingMenuState::Recording | RecordingMenuState::Idle => "Pause recording",
+                };
+                vec![
                     StandardItem {
                         label: "Stop recording".to_owned(),
                         activate: Box::new(|item: &mut Self| item.send(Message::StopRecording)),
                         ..Default::default()
                     }
                     .into(),
-                );
-                items.push(
                     StandardItem {
-                        label: if paused {
-                            "Resume recording".to_owned()
-                        } else {
-                            "Pause recording".to_owned()
-                        },
+                        label: pause_label.to_owned(),
                         activate: Box::new(|item: &mut Self| item.send(Message::PauseRecording)),
                         ..Default::default()
                     }
                     .into(),
-                );
-                items.push(
                     StandardItem {
                         label: "Cancel recording".to_owned(),
                         activate: Box::new(|item: &mut Self| item.send(Message::CancelRecording)),
                         ..Default::default()
                     }
                     .into(),
-                );
+                    ksni::MenuItem::Separator,
+                    StandardItem {
+                        label: "Open Jiffshot".to_owned(),
+                        activate: Box::new(|item: &mut Self| item.send(Message::Open)),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ksni::MenuItem::Separator,
+                    StandardItem {
+                        label: "Quit Jiffshot".to_owned(),
+                        activate: Box::new(|item: &mut Self| item.send(Message::Quit)),
+                        ..Default::default()
+                    }
+                    .into(),
+                ]
             }
         }
-        items.push(ksni::MenuItem::Separator);
-        items.push(
-            StandardItem {
-                label: "Quit Jiffshot".to_owned(),
-                activate: Box::new(|item: &mut Self| item.send(Message::Quit)),
-                ..Default::default()
-            }
-            .into(),
-        );
-        items
     }
 
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
@@ -240,6 +293,59 @@ impl ksni::Tray for Item {
         }
         false
     }
+}
+
+fn tray_icons() -> Result<TrayIcons, String> {
+    let idle = tray_icon()?;
+    let recording = badge_tray_icon(&idle, RecordingMenuState::Recording);
+    let paused = badge_tray_icon(&idle, RecordingMenuState::Paused);
+    Ok(TrayIcons {
+        idle,
+        recording,
+        paused,
+    })
+}
+
+fn badge_tray_icon(base: &[u8], status: RecordingMenuState) -> Vec<u8> {
+    const SIZE: i32 = 32;
+    const CENTER_X: i32 = 24;
+    const CENTER_Y: i32 = 24;
+    const OUTER_RADIUS_SQ: i32 = 49;
+    const INNER_RADIUS_SQ: i32 = 25;
+    const WHITE_RING: [u8; 4] = [255, 255, 255, 255];
+    const RECORDING_RED: [u8; 4] = [255, 229, 57, 53];
+    const PAUSED_AMBER: [u8; 4] = [255, 245, 158, 11];
+    const PAUSED_BAR: [u8; 4] = [255, 30, 41, 59];
+
+    let mut pixels = base.to_vec();
+    let fill = match status {
+        RecordingMenuState::Idle => return pixels,
+        RecordingMenuState::Recording => RECORDING_RED,
+        RecordingMenuState::Paused => PAUSED_AMBER,
+    };
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x - CENTER_X;
+            let dy = y - CENTER_Y;
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq > OUTER_RADIUS_SQ {
+                continue;
+            }
+            let pixel = if dist_sq > INNER_RADIUS_SQ {
+                WHITE_RING
+            } else if status == RecordingMenuState::Paused
+                && (21..=27).contains(&y)
+                && (matches!(x, 22 | 23 | 25 | 26))
+            {
+                PAUSED_BAR
+            } else {
+                fill
+            };
+            let offset = ((y * SIZE + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&pixel);
+        }
+    }
+    pixels
 }
 
 fn tray_icon() -> Result<Vec<u8>, String> {
@@ -375,7 +481,7 @@ fn run(
                 Ok(Message::PauseRecording) => on_event(Event::PauseRecording),
                 Ok(Message::CancelRecording) => on_event(Event::CancelRecording),
                 Ok(Message::UpdateMenu) => {
-                    futures_lite::future::block_on(handle.update(|_| {}));
+                    let _ = futures_lite::future::block_on(handle.update(|_| {}));
                 }
                 Ok(Message::Quit) => on_event(Event::Quit),
                 Ok(Message::Lost(reason)) => {
@@ -465,7 +571,7 @@ mod tests {
             sender: sender.clone(),
         };
         let item = Item {
-            icon: Vec::new(),
+            icons: tray_icons().expect("tray icons should build"),
             state,
             recording,
             sender,
@@ -529,5 +635,97 @@ mod tests {
             assert_eq!(*argb, [rgba[3], rgba[0], rgba[1], rgba[2]]);
         }
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != 0));
+    }
+
+    fn menu_labels(item: &Item) -> Vec<String> {
+        use ksni::Tray;
+        item.menu()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                ksni::MenuItem::Standard(standard) => Some(standard.label),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tray_menu_title_status_and_icon_reflect_recording_state() {
+        use ksni::Tray;
+
+        let (sender, receiver) = mpsc::channel();
+        let recording = Arc::new(AtomicU8::new(RECORDING_IDLE));
+        let mut item = Item {
+            icons: tray_icons().expect("tray icons should build"),
+            recording: Arc::clone(&recording),
+            state: Arc::new(AtomicU8::new(ACTIVE)),
+            sender,
+        };
+
+        assert_eq!(
+            menu_labels(&item),
+            vec![
+                "Open Jiffshot",
+                "Capture screen or window",
+                "Record screen",
+                "Quit Jiffshot",
+            ]
+        );
+        assert_eq!(item.title(), "Jiffshot");
+        assert_eq!(item.status(), ksni::Status::Active);
+        assert_eq!(item.tool_tip().description, "");
+        let idle_pixmap = item.icon_pixmap()[0].data.clone();
+
+        recording.store(RECORDING_ACTIVE, Ordering::Release);
+        assert_eq!(
+            menu_labels(&item),
+            vec![
+                "Stop recording",
+                "Pause recording",
+                "Cancel recording",
+                "Open Jiffshot",
+                "Quit Jiffshot",
+            ]
+        );
+        assert!(item.title().contains("Recording"));
+        assert_eq!(item.status(), ksni::Status::NeedsAttention);
+        assert!(item.tool_tip().description.contains("in progress"));
+        let recording_pixmap = item.icon_pixmap()[0].data.clone();
+        assert_ne!(recording_pixmap, idle_pixmap);
+        assert_eq!(recording_pixmap.len(), 32 * 32 * 4);
+        let center = ((24 * 32 + 24) * 4) as usize;
+        assert_eq!(&recording_pixmap[center..center + 4], &[255, 229, 57, 53]);
+
+        // Activating Stop, Pause, and Cancel menu items delivers the expected worker messages.
+        let mut recording_menu = item.menu();
+        if let ksni::MenuItem::Standard(stop) = &mut recording_menu[0] {
+            (stop.activate)(&mut item);
+        }
+        if let ksni::MenuItem::Standard(pause) = &mut recording_menu[1] {
+            (pause.activate)(&mut item);
+        }
+        if let ksni::MenuItem::Standard(cancel) = &mut recording_menu[2] {
+            (cancel.activate)(&mut item);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Message::StopRecording)));
+        assert!(matches!(receiver.try_recv(), Ok(Message::PauseRecording)));
+        assert!(matches!(receiver.try_recv(), Ok(Message::CancelRecording)));
+
+        recording.store(RECORDING_PAUSED, Ordering::Release);
+        assert_eq!(
+            menu_labels(&item),
+            vec![
+                "Stop recording",
+                "Resume recording",
+                "Cancel recording",
+                "Open Jiffshot",
+                "Quit Jiffshot",
+            ]
+        );
+        assert!(item.title().contains("paused"));
+        assert_eq!(item.status(), ksni::Status::NeedsAttention);
+        assert!(item.tool_tip().description.contains("paused"));
+        let paused_pixmap = item.icon_pixmap()[0].data.clone();
+        assert_ne!(paused_pixmap, idle_pixmap);
+        assert_ne!(paused_pixmap, recording_pixmap);
     }
 }

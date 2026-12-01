@@ -67,25 +67,14 @@ impl Delivery {
 }
 
 static RECORDING_OPEN_IN_EDITOR: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-static TRAY_SESSION: std::sync::Mutex<Option<std::sync::Weak<super::tray::Session>>> =
-    std::sync::Mutex::new(None);
+static RECORDING_STOP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static TRAY: std::sync::Mutex<Option<super::tray::Session>> = std::sync::Mutex::new(None);
 
-fn update_tray_recording(state: Option<super::capture::RecordingState>) {
-    use super::capture::RecordingState;
-    use super::tray::RecordingMenuState;
+pub struct TrayGuard;
 
-    let menu_state = match state {
-        Some(RecordingState::Recording) => RecordingMenuState::Recording,
-        Some(RecordingState::Paused) => RecordingMenuState::Paused,
-        _ => RecordingMenuState::Idle,
-    };
-    if let Some(session) = TRAY_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-    {
-        session.set_recording_state(menu_state);
+impl Drop for TrayGuard {
+    fn drop(&mut self) {
+        *TRAY.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 }
 
@@ -225,46 +214,65 @@ pub(crate) fn toggle_recording() {
     toggle_recording_with("none", true, false, None);
 }
 
-/// Stops an active recording and delivers the finalized MP4 to the editor or library.
-pub(crate) fn stop_recording() {
-    std::thread::spawn(move || {
-        if !control::recording_active() {
-            return;
+fn deliver_stopped_recording(result: Result<Option<PathBuf>, String>, open_in_editor: bool) {
+    match result {
+        Ok(Some(path)) if open_in_editor => app::post(move |app| app.incoming(path)),
+        Ok(Some(path)) => app::post(move |app| {
+            app.refresh_library();
+            let message = format!("Recording saved to {}", path.display());
+            app.set_status(message.clone());
+            super::notification::send(
+                "Recording saved",
+                message,
+                super::notification::Urgency::Normal,
+            );
+        }),
+        Ok(None) => report("Recording cancelled".into()),
+        Err(error) => {
+            let message = format!("Could not stop the recording: {error}");
+            report(message.clone());
+            super::notification::send(
+                "Recording failed",
+                message,
+                super::notification::Urgency::Critical,
+            );
         }
-        let open = RECORDING_OPEN_IN_EDITOR
+    }
+}
+
+fn stop_recording_and_deliver(open_override: Option<bool>) {
+    let open = open_override.unwrap_or_else(|| {
+        RECORDING_OPEN_IN_EDITOR
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
-            .unwrap_or_else(|| super::settings::open_in_editor().unwrap_or(true));
-        match control::stop_recording() {
-            Ok(Some(path)) if open => app::post(move |app| app.incoming(path)),
-            Ok(Some(path)) => app::post(move |app| {
-                app.refresh_library();
-                let message = format!("Recording saved to {}", path.display());
-                app.set_status(message.clone());
-                super::notification::send(
-                    "Recording saved",
-                    message,
-                    super::notification::Urgency::Normal,
-                );
-            }),
-            Ok(None) => report("Recording cancelled".into()),
-            Err(error) => {
-                let message = format!("Could not stop the recording: {error}");
-                report(message.clone());
-                super::notification::send(
-                    "Recording failed",
-                    message,
-                    super::notification::Urgency::Critical,
-                );
-            }
+            .unwrap_or_else(|| super::settings::open_in_editor().unwrap_or(true))
+    });
+    report("Finalizing screen recording…".into());
+    let result = control::stop_recording();
+    deliver_stopped_recording(result, open);
+}
+
+/// Stops an active recording and delivers the finalized MP4 to the editor or library.
+pub(crate) fn stop_recording() {
+    std::thread::spawn(|| {
+        let Ok(_stop_guard) = RECORDING_STOP_LOCK.try_lock() else {
+            report("Finalizing screen recording…".into());
+            return;
+        };
+        if !control::recording_active() {
+            return;
         }
+        stop_recording_and_deliver(None);
     });
 }
 
 /// Pauses or resumes the active recording.
 pub(crate) fn pause_recording() {
-    std::thread::spawn(move || {
+    std::thread::spawn(|| {
+        if !control::recording_active() {
+            return;
+        }
         if let Err(error) = control::record_pause() {
             report(format!("Could not change recording pause state: {error}"));
         }
@@ -273,7 +281,10 @@ pub(crate) fn pause_recording() {
 
 /// Cancels and discards the active recording.
 pub(crate) fn cancel_recording() {
-    std::thread::spawn(move || {
+    std::thread::spawn(|| {
+        let Ok(_stop_guard) = RECORDING_STOP_LOCK.try_lock() else {
+            return;
+        };
         if !control::recording_active() {
             return;
         }
@@ -296,39 +307,67 @@ pub(crate) fn cancel_recording() {
     });
 }
 
+fn recording_control_actions() -> super::recording_controls::Actions {
+    use std::sync::Arc;
+    super::recording_controls::Actions {
+        on_stop: Arc::new(stop_recording),
+        on_toggle_pause: Arc::new(pause_recording),
+        on_cancel: Arc::new(cancel_recording),
+        on_open: Arc::new(|| app::post(|app| app.show_editor())),
+        on_quit: Arc::new(quit_gracefully),
+        on_status: Arc::new(report),
+    }
+}
+
 pub(crate) fn toggle_recording_with(
     audio: &'static str,
     cursor: bool,
     webcam: bool,
     open_in_editor: Option<bool>,
 ) {
-    if control::recording_active() {
-        stop_recording();
-        return;
-    }
     std::thread::spawn(move || {
-        let open = open_in_editor
-            .unwrap_or_else(|| super::settings::open_in_editor().unwrap_or(true));
-        *RECORDING_OPEN_IN_EDITOR
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(open);
-        report("Choose a screen in the desktop dialog…".into());
-        match control::start_recording_with(audio, cursor, webcam) {
-            Ok(()) => {
-                report("Recording… use the on-screen controls or Record to stop".into());
-            }
-            Err(error) => {
-                let _ = RECORDING_OPEN_IN_EDITOR
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .take();
-                let message = format!("Could not start recording: {error}");
-                report(message.clone());
-                super::notification::send(
-                    "Recording failed",
-                    message,
-                    super::notification::Urgency::Critical,
-                );
+        let Ok(stop_guard) = RECORDING_STOP_LOCK.try_lock() else {
+            report("Finalizing screen recording…".into());
+            return;
+        };
+        if control::recording_active() {
+            stop_recording_and_deliver(None);
+            drop(stop_guard);
+        } else {
+            drop(stop_guard);
+            let open = open_in_editor
+                .unwrap_or_else(|| super::settings::open_in_editor().unwrap_or(true));
+            *RECORDING_OPEN_IN_EDITOR
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(open);
+            report("Choose a screen in the desktop dialog…".into());
+            match control::start_recording_with(audio, cursor, webcam) {
+                Ok(control::StartOutcome::Started) => {
+                    report(
+                        "Recording… use the on-screen controls, tray, notification, or jiffshot --record to stop"
+                            .into(),
+                    );
+                }
+                Ok(control::StartOutcome::Cancelled) => {
+                    let _ = RECORDING_OPEN_IN_EDITOR
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .take();
+                    report("Recording cancelled".into());
+                }
+                Err(error) => {
+                    let _ = RECORDING_OPEN_IN_EDITOR
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .take();
+                    let message = format!("Could not start recording: {error}");
+                    report(message.clone());
+                    super::notification::send(
+                        "Recording failed",
+                        message,
+                        super::notification::Urgency::Critical,
+                    );
+                }
             }
         }
     });
@@ -336,6 +375,12 @@ pub(crate) fn toggle_recording_with(
 
 fn quit_gracefully() {
     std::thread::spawn(|| {
+        let _stop_guard = RECORDING_STOP_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if control::recording_active() {
+            report("Finalizing screen recording before quitting…".into());
+        }
         control::stop_recording_for_shutdown();
         if let Some(scope) = app::scope() {
             let shutdown_scope = scope.clone();
@@ -361,9 +406,27 @@ pub fn install_capture_handler() {
         CaptureRequest::Video => toggle_recording(),
         CaptureRequest::CaptureWindow => app::post(|_| super::capture_window::show()),
     });
-    control::set_recording_observer(|state| {
+    let actions = recording_control_actions();
+    control::set_recording_observer(move |state| {
         super::recording_hud::update(state);
-        update_tray_recording(state);
+        let has_persistent_tray = TRAY
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some();
+        super::recording_controls::on_recording_state(
+            state,
+            has_persistent_tray,
+            |tray_status| {
+                if let Some(session) = TRAY
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .as_ref()
+                {
+                    session.set_recording_state(tray_status);
+                }
+            },
+            &actions,
+        );
         super::capture_window::refresh();
     });
     super::signal::on_shutdown(|| {
@@ -405,32 +468,38 @@ fn handle_forwarded_launch(launch: super::launch::Launch) {
 
 /// Starts the status-notifier tray when it is enabled. Capture opens the
 /// Capture window and Quit finalizes any active recording before exiting; the
-/// returned session must stay alive.
-pub fn start_tray() -> Option<std::sync::Arc<super::tray::Session>> {
+/// returned guard must stay alive.
+pub fn start_tray() -> Option<TrayGuard> {
     if !super::settings::tray_enabled().unwrap_or(false) {
         return None;
     }
     use super::tray::Event;
-    let session = std::sync::Arc::new(
-        super::tray::Session::start(|event| match event {
-            Event::Ready => {}
-            Event::Open => app::post(|app| app.show_editor()),
-            Event::Capture => app::post(|_| super::capture_window::show()),
-            Event::Record => toggle_recording(),
-            Event::StopRecording => stop_recording(),
-            Event::PauseRecording => pause_recording(),
-            Event::CancelRecording => cancel_recording(),
-            Event::Quit => quit_gracefully(),
-            Event::Unavailable(error) => eprintln!("jiffshot: tray unavailable: {error}"),
-        })
-        .map_err(|error| eprintln!("jiffshot: {error}"))
-        .ok()?,
-    );
-    session.activate();
-    *TRAY_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(std::sync::Arc::downgrade(&session));
-    Some(session)
+    let session = super::tray::Session::start(|event| match event {
+        Event::Ready => {
+            if let Some(session) = TRAY
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .as_ref()
+            {
+                session.activate();
+            }
+        }
+        Event::Open => app::post(|app| app.show_editor()),
+        Event::Capture => app::post(|_| super::capture_window::show()),
+        Event::Record => toggle_recording(),
+        Event::StopRecording => stop_recording(),
+        Event::PauseRecording => pause_recording(),
+        Event::CancelRecording => cancel_recording(),
+        Event::Quit => quit_gracefully(),
+        Event::Unavailable(error) => {
+            *TRAY.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+            eprintln!("jiffshot: tray unavailable: {error}");
+        }
+    })
+    .map_err(|error| eprintln!("jiffshot: {error}"))
+    .ok()?;
+    *TRAY.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(session);
+    Some(TrayGuard)
 }
 
 /// Fires the daily capture while the application runs.
@@ -474,7 +543,12 @@ pub fn start_shortcuts() {
             trigger,
             options,
             receiver,
-            |_| Ok(()),
+            move |bindings| {
+                if options.recording_controls {
+                    super::recording_controls::set_persistent_recording_shortcuts(Some(bindings));
+                }
+                Ok(())
+            },
             move |action| {
                 match action {
                     ShortcutAction::Capture => app::post(|_| super::capture_window::show()),
@@ -482,16 +556,8 @@ pub fn start_shortcuts() {
                         Some(audio) => toggle_recording_with(audio_name(audio), true, false, None),
                         None => report("The recording start shortcut is disabled.".into()),
                     },
-                    ShortcutAction::PauseRecording => {
-                        if let Err(error) = control::record_pause() {
-                            report(format!("Could not change recording pause state: {error}"));
-                        }
-                    }
-                    ShortcutAction::StopRecording => {
-                        if control::recording_active() {
-                            toggle_recording_with("none", true, false, None);
-                        }
-                    }
+                    ShortcutAction::PauseRecording => pause_recording(),
+                    ShortcutAction::StopRecording => stop_recording(),
                     ShortcutAction::Preset(index) => {
                         let preset = super::settings::screen_capture_presets()
                             .ok()
@@ -512,6 +578,7 @@ pub fn start_shortcuts() {
                 Ok(())
             },
         ));
+        super::recording_controls::set_persistent_recording_shortcuts(None);
         if let Err(error) = result {
             eprintln!("jiffshot: global shortcuts unavailable: {error}");
         }

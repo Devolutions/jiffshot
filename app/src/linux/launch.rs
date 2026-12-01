@@ -34,7 +34,7 @@ Usage: jiffshot [FILE]
   --scrolling-horizontal  Start manual horizontal scrolling capture
   --panoramic             Start manual panoramic capture
   --interval              Start interval capture with saved preferences
-  --record                Start screen recording without audio
+  --record                Start screen recording without audio, or stop an active recording
   --help                  Show this help
   --version               Show the application version
 

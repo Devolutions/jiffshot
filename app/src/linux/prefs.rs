@@ -80,7 +80,7 @@ pub fn dialog(app: &App, tab: &str) -> String {
                 check("Recording pause and stop shortcuts", settings::global_recording_shortcuts().unwrap_or(false)),
                 choice("Recording start shortcut", &start, start_index),
                 check("Capture preset shortcuts (Ctrl+Alt+1 to 9 for the first presets)", settings::global_preset_shortcuts().unwrap_or(false)),
-                note("The desktop may ask you to confirm or change the keys; shortcut changes apply the next time Jiffshot starts."),
+                note("The desktop may ask you to confirm or change the keys; recording pause/stop shortcuts are also requested automatically while recording."),
             ]},
         ],
     })
