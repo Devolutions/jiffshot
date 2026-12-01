@@ -3157,6 +3157,13 @@ impl App {
         if let Some(window) = window {
             crate::ui::before_show(&self.scope, &window);
             let _ = window.show();
+            #[cfg(target_os = "linux")]
+            {
+                if window.window_state().ok() == Some(rustolonia::WindowState::Minimized) {
+                    let _ = window.set_window_state(rustolonia::WindowState::Normal);
+                }
+                let _ = self.scope.activate_window(&window);
+            }
             #[cfg(windows)]
             if let Ok(handle) = self.scope.platform_handle(&window) {
                 winutil::set_main_hwnd(handle);

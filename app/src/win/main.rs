@@ -613,12 +613,7 @@ impl MainViewModel for Model {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn run() -> rustolonia::Result<()> {
-    let files: Vec<std::path::PathBuf> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .map(std::path::PathBuf::from)
-        .collect();
+pub(crate) fn run(launch: crate::linux::launch::Launch) -> rustolonia::Result<()> {
     crate::linux::shared::install_capture_handler();
     let _tray = crate::linux::shared::start_tray();
     crate::linux::shared::start_shortcuts();
@@ -626,8 +621,13 @@ pub(crate) fn run() -> rustolonia::Result<()> {
     let mut editor = Editor::new(Document::blank(1280, 720, Rgba::WHITE));
     editor.analyzer = Some(Box::new(ocr::Recognizer));
     *canvas::EDITOR.lock() = Some(editor);
+    let _launch_cleanup = crate::linux::control::LaunchHandlerCleanup;
     let result = App::load_from_env()?.run(move |scope| {
-        let opening = files.first().cloned().or_else(|| {
+        let initial_file = match &launch {
+            crate::linux::launch::Launch::Editor(Some(path)) => Some(path.clone()),
+            _ => None,
+        };
+        let opening = initial_file.or_else(|| {
             scope
                 .activation_items()
                 .ok()?
@@ -639,11 +639,11 @@ pub(crate) fn run() -> rustolonia::Result<()> {
         ui::mount_main_window(scope, Model, true)?;
         let window = ui::mount_capture_window(scope, crate::linux::capture_window::CaptureModel)?;
         crate::linux::capture_window::set_window(window);
-        if let Some(flag) = std::env::args().nth(1) {
-            crate::linux::shared::run_launch_action(&flag);
-        }
+        crate::linux::shared::install_launch_handler(scope.clone());
+        crate::linux::shared::run_launch(&launch);
         Ok(())
     });
+    drop(_launch_cleanup);
     ui::detach_all();
     result
 }

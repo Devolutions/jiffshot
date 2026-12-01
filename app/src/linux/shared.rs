@@ -271,7 +271,33 @@ pub fn install_capture_handler() {
         CaptureRequest::Video => toggle_recording(),
         CaptureRequest::CaptureWindow => app::post(|_| super::capture_window::show()),
     });
-    control::set_open_handler(|path| app::post(move |app| app.incoming(path)));
+}
+
+/// Registers how the shared editor handles forwarded launches and control
+/// socket `open` requests once the Avalonia UI is mounted.
+pub fn install_launch_handler(scope: rustolonia::AppScope) {
+    control::set_launch_handler(move |launch| {
+        scope
+            .post(move || handle_forwarded_launch(launch))
+            .map_err(|error| {
+                jiffshot_control::Error::new(
+                    jiffshot_control::ErrorCode::Unavailable,
+                    format!("the editor is not running: {error}"),
+                )
+            })
+    });
+}
+
+fn handle_forwarded_launch(launch: super::launch::Launch) {
+    match launch {
+        super::launch::Launch::Editor(None) => {
+            let _ = app::act(|app| app.show_editor());
+        }
+        super::launch::Launch::Editor(Some(path)) => {
+            let _ = app::act(move |app| app.incoming(path));
+        }
+        other => run_launch(&other),
+    }
 }
 
 /// Starts the status-notifier tray when it is enabled. Capture opens the
@@ -285,7 +311,16 @@ pub fn start_tray() -> Option<super::tray::Session> {
         Event::Ready => {}
         Event::Open => app::post(|app| app.show_editor()),
         Event::Capture => app::post(|_| super::capture_window::show()),
-        Event::Quit => std::process::exit(0),
+        Event::Quit => app::post(|_| {
+            if let Some(scope) = app::scope() {
+                if let Err(error) = crate::ui::shutdown(&scope) {
+                    eprintln!("jiffshot: could not quit cleanly: {error}");
+                    std::process::exit(0);
+                }
+            } else {
+                std::process::exit(0);
+            }
+        }),
         Event::Unavailable(error) => eprintln!("jiffshot: tray unavailable: {error}"),
     })
     .map_err(|error| eprintln!("jiffshot: {error}"))
@@ -390,27 +425,28 @@ fn audio_name(audio: super::capture::RecordingAudio) -> &'static str {
 }
 
 /// Runs the capture or recording requested on the command line.
-pub fn run_launch_action(flag: &str) {
-    match flag {
-        "--capture" => capture_overlay(super::overlay::Mode::Normal, false, 0),
-        "--record" => toggle_recording(),
-        "--capture-interactive" => capture_desktop(),
-        "--grab-text" => capture_text(),
-        "--scrolling" => capture_scrolling(super::scroll::Mode::Scrolling(
+pub fn run_launch(launch: &super::launch::Launch) {
+    use super::launch::Launch;
+    match launch {
+        Launch::Capture => capture_overlay(super::overlay::Mode::Normal, false, 0),
+        Launch::Record => toggle_recording(),
+        Launch::InteractiveCapture => capture_desktop(),
+        Launch::GrabText => capture_text(),
+        Launch::Scrolling => capture_scrolling(super::scroll::Mode::Scrolling(
             super::scroll::Direction::Vertical,
         )),
-        "--scrolling-horizontal" => capture_scrolling(super::scroll::Mode::Scrolling(
+        Launch::HorizontalScrolling => capture_scrolling(super::scroll::Mode::Scrolling(
             super::scroll::Direction::Horizontal,
         )),
-        "--panoramic" => capture_scrolling(super::scroll::Mode::Panoramic),
+        Launch::Panoramic => capture_scrolling(super::scroll::Mode::Panoramic),
         // Like the classic UI, the command line uses the saved interval preferences.
-        "--interval" => match super::settings::interval_preferences()
+        Launch::Interval => match super::settings::interval_preferences()
             .and_then(|preferences| Ok((preferences, super::settings::capture_cursor()?)))
         {
             Ok((preferences, cursor)) => capture_interval_with(preferences, cursor.included()),
             Err(error) => report(format!("Could not start interval capture: {error}")),
         },
-        _ => {}
+        Launch::Editor(_) | Launch::Background | Launch::Help | Launch::Version => {}
     }
 }
 

@@ -344,12 +344,20 @@ pub(crate) fn run() -> Result<()> {
         }
         _ => {}
     }
-    let _control = super::control::start();
+    let _control = match super::control::claim_or_forward(&launch) {
+        Ok(super::control::Instance::Primary(server)) => server,
+        Ok(super::control::Instance::HandedOff) => return Ok(()),
+        Err(error) => {
+            eprintln!("jiffshot: {error}");
+            std::process::exit(1);
+        }
+    };
     if !matches!(launch, launch::Launch::Background)
         && std::env::var_os("JIFFSHOT_CLASSIC_UI").is_none()
     {
-        return crate::shared_main::run();
+        return crate::shared_main::run(launch);
     }
+    let _launch_cleanup = super::control::LaunchHandlerCleanup;
     App::load_from_env()?.run(move |scope| {
         crate::ui::capture_visibility::install(scope)?;
         let document = Document::blank(1280, 720, Rgba::WHITE);
@@ -1533,70 +1541,29 @@ pub(crate) fn run() -> Result<()> {
                 status.set_if_changed(format!("Could not start daily capture schedule: {error}"));
             }
         }
-        let open_scope = scope.clone();
-        let open_canvas = std::sync::Arc::new(canvas.clone());
-        super::control::set_open_handler(move |path| {
-            let scope = open_scope.clone();
-            let canvas = open_canvas.clone();
-            if let Err(error) = open_scope.post(move || {
-                open_capture(&scope, path, (*canvas).clone(), library, status);
-            }) {
-                eprintln!("jiffshot: could not open file from control request: {error}");
-            }
+        let launch_tray = tray_ui.clone();
+        super::control::set_launch_handler(move |request| {
+            let tray_ui = launch_tray.clone();
+            let post_scope = tray_ui.scope.clone();
+            post_scope
+                .post(move || {
+                    dispatch_forwarded_launch(
+                        &tray_ui,
+                        request,
+                        horizontal_scrolling,
+                        interval_visible,
+                    );
+                })
+                .map_err(|error| {
+                    jiffshot_control::Error::new(
+                        jiffshot_control::ErrorCode::Unavailable,
+                        format!("the editor is not running: {error}"),
+                    )
+                })
         });
         let launch_scope = scope.clone();
         let launch_canvas = canvas.clone();
         scope.post(move || match launch {
-            launch::Launch::Capture => {
-                capture_screen(&launch_scope, launch_canvas, status, captures, library)
-            }
-            launch::Launch::InteractiveCapture => {
-                capture_interactive(&launch_scope, launch_canvas, status, captures, library)
-            }
-            launch::Launch::GrabText => grab_screen_text(&launch_scope, status),
-            launch::Launch::Scrolling
-            | launch::Launch::HorizontalScrolling
-            | launch::Launch::Panoramic => {
-                let mode = match launch {
-                    launch::Launch::HorizontalScrolling => {
-                        horizontal_scrolling.set_if_changed(true);
-                        scroll::Mode::Scrolling(scroll::Direction::Horizontal)
-                    }
-                    launch::Launch::Panoramic => scroll::Mode::Panoramic,
-                    _ => scroll::Mode::Scrolling(scroll::Direction::Vertical),
-                };
-                toggle_scrolling_capture(
-                    &launch_scope,
-                    launch_canvas,
-                    status,
-                    captures,
-                    library,
-                    mode,
-                );
-            }
-            launch::Launch::Interval => {
-                interval_visible.set_if_changed(true);
-                match settings::interval_preferences() {
-                    Ok(preferences) => toggle_interval_capture(
-                        &launch_scope,
-                        status,
-                        captures,
-                        library,
-                        &preferences.seconds().to_string(),
-                        preferences.skip_identical(),
-                    ),
-                    Err(error) => status
-                        .set_if_changed(format!("Could not load interval preferences: {error}")),
-                }
-            }
-            launch::Launch::Record => toggle_screen_recording(
-                &launch_scope,
-                status,
-                captures,
-                library,
-                capture::RecordingAudio::Disabled,
-                false,
-            ),
             launch::Launch::Editor(Some(path)) => {
                 if let Some(pending) = initial_load {
                     start_document_load(
@@ -1614,13 +1581,124 @@ pub(crate) fn run() -> Result<()> {
                 "Login startup opened the editor; enable the tray to start hidden.".to_owned(),
             ),
             launch::Launch::Background
-            |
-            launch::Launch::Editor(None)
+            | launch::Launch::Editor(None)
             | launch::Launch::Help
             | launch::Launch::Version => {}
+            action => dispatch_launch_action(
+                &launch_scope,
+                launch_canvas,
+                status,
+                captures,
+                library,
+                horizontal_scrolling,
+                interval_visible,
+                action,
+            ),
         })?;
         Ok(())
     })
+}
+
+fn dispatch_forwarded_launch(
+    tray_ui: &TrayUi,
+    launch: launch::Launch,
+    horizontal_scrolling: Signal<bool>,
+    interval_visible: Signal<bool>,
+) {
+    match launch {
+        launch::Launch::Editor(None) => {
+            if let Err(error) = tray_ui.show_window() {
+                tray_ui
+                    .status
+                    .set_if_changed(format!("Could not open the Jiffshot window: {error}"));
+            }
+        }
+        launch::Launch::Editor(Some(path)) => {
+            if let Err(error) = tray_ui.show_window() {
+                tray_ui
+                    .status
+                    .set_if_changed(format!("Could not open the Jiffshot window: {error}"));
+            }
+            open_capture(
+                &tray_ui.scope,
+                path,
+                tray_ui.canvas.as_ref().clone(),
+                tray_ui.library,
+                tray_ui.status,
+            );
+        }
+        other => dispatch_launch_action(
+            &tray_ui.scope,
+            tray_ui.canvas.as_ref().clone(),
+            tray_ui.status,
+            tray_ui.captures,
+            tray_ui.library,
+            horizontal_scrolling,
+            interval_visible,
+            other,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_launch_action(
+    scope: &AppScope,
+    canvas: ui::UiOnly<ui::canvas_view::CanvasView>,
+    status: Signal<String>,
+    captures: Signal<Vec<PathBuf>>,
+    library: LibraryControls,
+    horizontal_scrolling: Signal<bool>,
+    interval_visible: Signal<bool>,
+    launch: launch::Launch,
+) {
+    match launch {
+        launch::Launch::Capture => capture_screen(scope, canvas, status, captures, library),
+        launch::Launch::InteractiveCapture => {
+            capture_interactive(scope, canvas, status, captures, library)
+        }
+        launch::Launch::GrabText => grab_screen_text(scope, status),
+        launch::Launch::Scrolling
+        | launch::Launch::HorizontalScrolling
+        | launch::Launch::Panoramic => {
+            let mode = match launch {
+                launch::Launch::HorizontalScrolling => {
+                    horizontal_scrolling.set_if_changed(true);
+                    scroll::Mode::Scrolling(scroll::Direction::Horizontal)
+                }
+                launch::Launch::Panoramic => scroll::Mode::Panoramic,
+                _ => scroll::Mode::Scrolling(scroll::Direction::Vertical),
+            };
+            toggle_scrolling_capture(scope, canvas, status, captures, library, mode);
+        }
+        launch::Launch::Interval => {
+            interval_visible.set_if_changed(true);
+            match settings::interval_preferences() {
+                Ok(preferences) => toggle_interval_capture(
+                    scope,
+                    status,
+                    captures,
+                    library,
+                    &preferences.seconds().to_string(),
+                    preferences.skip_identical(),
+                ),
+                Err(error) => {
+                    status.set_if_changed(format!("Could not load interval preferences: {error}"))
+                }
+            }
+        }
+        launch::Launch::Record => toggle_screen_recording(
+            scope,
+            status,
+            captures,
+            library,
+            capture::RecordingAudio::Disabled,
+            false,
+        ),
+        launch::Launch::Editor(_)
+        | launch::Launch::Background
+        | launch::Launch::Help
+        | launch::Launch::Version => {}
+    }
 }
 
 fn theme_variant(theme: &str) -> ThemeVariant {
@@ -1997,11 +2075,16 @@ impl TrayUi {
     }
 
     fn show_window(&self) -> std::result::Result<(), String> {
-        self.window
+        let window = self
+            .window
             .get()
             .get()
-            .ok_or_else(|| "the editor window is unavailable".to_owned())?
-            .show()
+            .ok_or_else(|| "the editor window is unavailable".to_owned())?;
+        if window.window_state().ok() == Some(rustolonia::WindowState::Minimized) {
+            let _ = window.set_window_state(rustolonia::WindowState::Normal);
+        }
+        self.scope
+            .show_window(&window, true)
             .map_err(|error| error.to_string())?;
         WINDOW_HIDDEN.store(false, Ordering::Release);
         Ok(())

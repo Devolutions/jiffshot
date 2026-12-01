@@ -772,4 +772,115 @@ mod tests {
         fs::remove_dir(directory.join(private)).unwrap();
         fs::remove_dir(directory).unwrap();
     }
+
+    #[test]
+    #[ignore]
+    fn isolated_sigterm_server_child() {
+        let _server =
+            serve_owned(|request| Response::ok(&request.id, json!({ "pid": std::process::id() })))
+                .unwrap();
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn isolated_stale_recovery_child() {
+        let socket = socket_path().unwrap();
+        assert!(socket.exists(), "stale socket should still exist on disk");
+        assert_eq!(
+            connect(Duration::from_secs(1)).unwrap_err().code,
+            ErrorCode::Unavailable
+        );
+        let server =
+            serve_owned(|request| Response::ok(&request.id, json!({ "recovered": true }))).unwrap();
+        assert_eq!(
+            call("status", Value::Null, Duration::from_secs(1)).unwrap(),
+            json!({ "recovered": true })
+        );
+        server.shutdown().unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn stale_socket_after_sigterm_is_replaced_by_next_server() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let directory = PathBuf::from(format!(
+            "/tmp/jiffshot-control-sigterm-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let (variable, private) = if cfg!(target_os = "linux") {
+            ("XDG_RUNTIME_DIR", "jiffshot")
+        } else {
+            ("JIFFSHOT_LOCAL_DIR", "ipc")
+        };
+        let socket = directory.join(private).join("control.sock");
+        let lock = directory.join(private).join("control.lock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unix::tests::isolated_sigterm_server_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(variable, &directory)
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(stream) = connect_at(&socket, Duration::from_millis(100)) {
+                let request = Request::new("status", Value::Null);
+                let response =
+                    send_on(stream, &request, Duration::from_secs(1), Instant::now()).unwrap();
+                assert_eq!(
+                    response.into_result().unwrap(),
+                    json!({ "pid": child.id() })
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "child server did not bind {}",
+                socket.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // SAFETY: child.id() is a live child process owned by this test.
+        assert_eq!(
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "child should terminate on SIGTERM");
+        assert!(socket.exists(), "SIGTERM leaves a stale control.sock");
+        assert!(lock.exists(), "control.lock remains on disk");
+
+        let recovered = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unix::tests::isolated_stale_recovery_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(variable, &directory)
+            .output()
+            .unwrap();
+        assert!(
+            recovered.status.success(),
+            "recovery child failed:\n{}\n{}",
+            String::from_utf8_lossy(&recovered.stdout),
+            String::from_utf8_lossy(&recovered.stderr)
+        );
+        fs::remove_file(&lock).unwrap();
+        fs::remove_dir(directory.join(private)).unwrap();
+        fs::remove_dir(&directory).unwrap();
+    }
 }
