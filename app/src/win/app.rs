@@ -2404,10 +2404,16 @@ impl App {
         }
     }
 
-    /// Opens the Capture window; the editor stays open.
+    /// Opens the Capture window and minimizes the editor out of the way.
     pub fn open_capture_window(&mut self) {
         if let Err(error) = winutil::open_capture_window() {
             self.set_status(error);
+            return;
+        }
+        if let Some(window) = self.scope.main_window() {
+            if let Err(error) = window.set_window_state(rustolonia::WindowState::Minimized) {
+                self.set_status(format!("Could not minimize the editor: {error}"));
+            }
         }
     }
 

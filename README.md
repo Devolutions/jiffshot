@@ -119,6 +119,9 @@ the Jiffshot switch shows its registration, not whether Windows has
 independently disabled it. Before uninstalling an MSI or moving or removing a
 portable copy, turn the switch off for each Windows user who registered it.
 
+The editor's **Capture** button opens the Capture window and minimizes the editor
+so it is out of the way, without closing the current document.
+
 On Windows, macOS, and Linux, screenshots and recordings automatically hide
 Jiffshot's visible windows, including the editor and preferences. Windows that
 were visible are restored afterward, including after cancellation or failure;
