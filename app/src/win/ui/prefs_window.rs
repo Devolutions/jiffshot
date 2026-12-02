@@ -72,7 +72,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn showing_for_selftest() -> bool {
     with(|state| state.open.is_some()).unwrap_or(false)
 }
@@ -84,6 +84,24 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 #[cfg(target_os = "macos")]
 fn share_checkbox(value: std::result::Result<Option<bool>, String>) -> std::result::Result<Value, String> {
     value?.map(Value::Bool).ok_or_else(|| "a Share destination has no selected state".to_owned())
+}
+
+#[cfg(windows)]
+fn taskbar_checkbox(value: std::result::Result<Option<bool>, String>) -> std::result::Result<Value, String> {
+    value?.map(Value::Bool).ok_or_else(|| "the taskbar setting has no selected state".to_owned())
+}
+
+#[cfg(windows)]
+pub(super) fn editor_values(inputs: &[Input]) -> std::result::Result<Value, String> {
+    let mut values = parts::values(inputs);
+    if let Some(input) = inputs.get(5) {
+        let Input::Switch(toggle) = input else {
+            return Err("the taskbar preference is invalid; reopen Preferences".into());
+        };
+        let checked = toggle.is_checked().map_err(|error| format!("could not read the taskbar setting: {error}"));
+        values[5] = taskbar_checkbox(checked)?;
+    }
+    Ok(values)
 }
 
 #[cfg(target_os = "macos")]
@@ -137,6 +155,7 @@ fn row_subtitle(tab_id: &str, row: &parts::Row) -> Option<&'static str> {
         ("editor", "Show tool names in the toolbar") => Some("Display captions below tool icons in the top toolbar"),
         ("editor", "Show the side bar (Quick Styles and properties)") => Some("Show Quick Styles and tool settings along the right side of the editor"),
         ("editor", "Show the Recent Captures tray") => Some("Dock recent library items along the bottom of the editor"),
+        ("editor", "Show Capture and Editor separately in the taskbar") => Some("Give each window its own Windows taskbar icon"),
         ("editor", "Export as") => Some("Default file format selected when exporting an image"),
         ("library", "Library folder") => Some("Directory where new screenshots and recordings are stored"),
         ("hotkeys", "Capture") => Some("Start an interactive region, window, or full-screen capture"),
@@ -166,10 +185,15 @@ fn group_tab_rows(tab_id: &str, rows: &[parts::Row]) -> Vec<CardGroup> {
             ]
         }
         "capture" => vec![CardGroup { heading: "General Capture", indices: (0..len).collect() }],
-        "editor" if len >= 5 => vec![
-            CardGroup { heading: "Appearance & Workspace", indices: (0..4).collect() },
-            CardGroup { heading: "Export", indices: (4..len).collect() },
-        ],
+        "editor" if len >= 5 => {
+            let taskbar = (5..len).find(|&index| {
+                matches!(&rows[index], parts::Row::Check { label, .. } if label == "Show Capture and Editor separately in the taskbar")
+            });
+            vec![
+                CardGroup { heading: "Appearance & Workspace", indices: (0..4).chain(taskbar).collect() },
+                CardGroup { heading: "Export", indices: (4..len).filter(|&index| Some(index) != taskbar).collect() },
+            ]
+        }
         "editor" => vec![CardGroup { heading: "Editor", indices: (0..len).collect() }],
         "library" => vec![CardGroup { heading: "Storage Location", indices: (0..len).collect() }],
         "share" => vec![CardGroup { heading: "External Destinations", indices: (0..len).collect() }],
@@ -337,8 +361,30 @@ fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions
         subs,
         move |_| {
             // The values to send, by tab.
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             let values: Map<String, Value> = tabs.iter().map(|(id, inputs)| (id.clone(), parts::values(inputs))).collect();
+            #[cfg(windows)]
+            let values: Map<String, Value> = {
+                let mut values = Map::new();
+                for (id, inputs) in &tabs {
+                    let value = if id == "editor" {
+                        match editor_values(inputs) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                crate::app::post(move |app| {
+                                    app.set_status(format!("Could not apply Preferences: {error}"));
+                                    app.toast("Preferences not applied", &error, true);
+                                });
+                                return;
+                            }
+                        }
+                    } else {
+                        parts::values(inputs)
+                    };
+                    values.insert(id.clone(), value);
+                }
+                values
+            };
             #[cfg(target_os = "macos")]
             let values: Map<String, Value> = {
                 let mut values = Map::new();
@@ -455,6 +501,19 @@ fn close_later() {
     });
 }
 
+#[cfg(all(test, windows))]
+mod taskbar_tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_checkbox_errors_do_not_become_a_disabled_setting() {
+        assert_eq!(taskbar_checkbox(Ok(Some(true))).unwrap(), Value::Bool(true));
+        assert_eq!(taskbar_checkbox(Ok(Some(false))).unwrap(), Value::Bool(false));
+        assert!(taskbar_checkbox(Ok(None)).is_err());
+        assert_eq!(taskbar_checkbox(Err("read failed".into())).unwrap_err(), "read failed");
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
@@ -511,6 +570,19 @@ mod grouping_tests {
         let editor_groups = group_tab_rows("editor", &editor);
         assert_eq!(editor_groups.len(), 2);
         assert_bijection(&editor_groups, 5);
+
+        let mut editor_with_taskbar = editor;
+        editor_with_taskbar.push(check_row("Show Capture and Editor separately in the taskbar"));
+        let editor_groups = group_tab_rows("editor", &editor_with_taskbar);
+        assert_eq!(editor_groups[0].indices, vec![0, 1, 2, 3, 5]);
+        assert_eq!(editor_groups[1].indices, vec![4]);
+        assert_bijection(&editor_groups, 6);
+
+        editor_with_taskbar.push(check_row("Another export option"));
+        let editor_groups = group_tab_rows("editor", &editor_with_taskbar);
+        assert_eq!(editor_groups[0].indices, vec![0, 1, 2, 3, 5]);
+        assert_eq!(editor_groups[1].indices, vec![4, 6]);
+        assert_bijection(&editor_groups, 7);
 
         let hotkeys = vec![
             note_row("active"),

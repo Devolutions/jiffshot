@@ -29,6 +29,8 @@ struct State {
     timelapse: bool,
     window: Option<rustolonia::Window>,
     scope: Option<AppScope>,
+    #[cfg(windows)]
+    separate_taskbar_windows: bool,
     serial: u64,
     /// The options panel to open again when the window is next shown
     /// (after Select region on screen…).
@@ -82,6 +84,8 @@ thread_local! {
         timelapse: false,
         window: None,
         scope: None,
+        #[cfg(windows)]
+        separate_taskbar_windows: false,
         serial: 0,
         #[cfg(windows)]
         reopen_panel: None,
@@ -103,7 +107,45 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 /// Stores the application scope so the Capture window can be mounted lazily
 /// on first open.
 pub fn init(scope: &AppScope) {
-    with(|s| s.scope = Some(scope.clone()));
+    #[cfg(windows)]
+    let separate = app::with(|app| app.settings.separate_taskbar_windows)
+        .expect("the application is installed before the Capture window");
+    with(|s| {
+        s.scope = Some(scope.clone());
+        #[cfg(windows)]
+        {
+            s.separate_taskbar_windows = separate;
+        }
+    });
+}
+
+#[cfg(windows)]
+fn apply_taskbar_grouping(scope: &AppScope, window: &rustolonia::Window, separate: bool) -> std::result::Result<(), String> {
+    let hwnd = scope.platform_handle(window).map_err(|error| format!("the Capture window handle is unavailable: {error}"))?;
+    crate::ui::taskbar::set_separate(hwnd, separate)
+}
+
+#[cfg(windows)]
+pub(crate) fn set_separate_taskbar_windows(separate: bool) -> std::result::Result<(), String> {
+    let (current, scope, window) = with(|s| (s.separate_taskbar_windows, s.scope.clone(), s.window.clone()));
+    if current == separate {
+        return Ok(());
+    }
+    if let Some(window) = window {
+        let scope = scope.ok_or_else(|| "the Capture window scope is unavailable".to_owned())?;
+        apply_taskbar_grouping(&scope, &window, separate)?;
+    }
+    with(|s| s.separate_taskbar_windows = separate);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn report_taskbar_error(error: String) {
+    jiffshot_workflow::log(&format!("Could not change taskbar grouping: {error}"));
+    app::post(move |app| {
+        app.set_status(format!("Could not change taskbar grouping: {error}"));
+        app.toast("Could not change taskbar grouping", &error, true);
+    });
 }
 
 /// Remembers the window mounted for this model (hidden until shown).
@@ -157,6 +199,12 @@ pub fn show(scope: &AppScope) {
         }
     });
     let Some(window) = ensure_mounted(scope) else { return };
+    #[cfg(windows)]
+    if with(|s| s.separate_taskbar_windows) {
+        if let Err(error) = apply_taskbar_grouping(scope, &window, true) {
+            report_taskbar_error(error);
+        }
+    }
     publish_view();
     let _ = window.show();
     if let Ok(hwnd) = scope.platform_handle(&window) {

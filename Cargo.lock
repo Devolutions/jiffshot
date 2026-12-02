@@ -1340,6 +1340,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny-skia",
+ "windows",
  "windows-sys 0.59.0",
  "x11rb",
  "zbus",

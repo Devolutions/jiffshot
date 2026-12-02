@@ -34,6 +34,7 @@
 //! sharing with a disposable application bundle.
 //! `JIFFSHOT_UITEST_SHARE_PREFS` checks an actual stale Preferences submission.
 //! `JIFFSHOT_UITEST_PANEL_SHUTDOWN` checks quitting with a pending share panel.
+//! On Windows, `JIFFSHOT_UITEST_TASKBAR` checks the taskbar preference.
 //!
 //! The steps run one after another on the UI thread, each followed by a pause
 //! so the windows can render; screenshots come from the windows themselves
@@ -834,6 +835,10 @@ fn script() -> Script {
     if env("JIFFSHOT_UITEST_LIBRARY_LATENCY").is_some() {
         return library_latency_script();
     }
+    #[cfg(windows)]
+    if env("JIFFSHOT_UITEST_TASKBAR").is_some() {
+        return taskbar_script();
+    }
     if env("JIFFSHOT_UITEST_IDLE").is_some() {
         return idle_memory_script();
     }
@@ -1275,6 +1280,165 @@ fn script() -> Script {
         windows_steps(&mut s, drop);
     }
     s
+}
+
+#[cfg(windows)]
+fn taskbar_script() -> Script {
+    let phase = env("JIFFSHOT_UITEST_TASKBAR").expect("the taskbar test phase is set");
+    let restart = match phase.as_str() {
+        "initial" | "lazy" => false,
+        "restart" => true,
+        _ => panic!("JIFFSHOT_UITEST_TASKBAR must be initial, lazy, or restart"),
+    };
+    assert!(env("JIFFSHOT_UITEST_IDLE").is_some(), "the taskbar test requires lazy Capture window creation");
+
+    let mut script = Script(VecDeque::new());
+    if phase == "lazy" {
+        script.wait(800).step(|_| {
+            assert_eq!(crate::app::with(|app| app.settings.separate_taskbar_windows), Some(false));
+            assert!(crate::capture_window::window().is_none(), "Capture must start unmounted");
+            run("prefs:editor");
+            500
+        });
+        script.step(|_| {
+            change_taskbar_preference(false, true);
+            assert!(crate::capture_window::window().is_none(), "changing Preferences must not mount Capture");
+            crate::app::act(|app| app.show_capture_window()).expect("show Capture");
+            700
+        });
+        script.step(|test| {
+            assert_taskbar_windows(true);
+            test.line("an enabled preference was applied when Capture was first created");
+            0
+        });
+        return script;
+    }
+    script.wait(800).step(move |test| {
+        assert_eq!(
+            crate::app::with(|app| app.settings.separate_taskbar_windows),
+            Some(restart),
+            "unexpected taskbar preference at startup",
+        );
+        assert!(crate::capture_window::window().is_none(), "Capture must start unmounted");
+        crate::app::act(|app| app.show_capture_window()).expect("show Capture");
+        test.line(if restart { "reopened with separate taskbar windows" } else { "opened with the default taskbar grouping" });
+        700
+    });
+    script.step(move |test| {
+        assert_taskbar_windows(restart);
+        test.note = taskbar_capture_handle().to_string();
+        run("prefs:editor");
+        500
+    });
+    script.step(move |test| {
+        change_taskbar_preference(restart, !restart);
+        assert_taskbar_windows(!restart);
+        assert_eq!(taskbar_capture_handle().to_string(), test.note, "changing the preference replaced the Capture window");
+        run("prefs:editor");
+        500
+    });
+    if !restart {
+        script.step(|test| {
+            change_taskbar_preference(true, false);
+            assert_taskbar_windows(false);
+            assert_eq!(taskbar_capture_handle().to_string(), test.note, "restoring grouping replaced the Capture window");
+            run("prefs:editor");
+            500
+        });
+        script.step(|test| {
+            change_taskbar_preference(false, true);
+            assert_taskbar_windows(true);
+            test.line("default grouping and live preference changes were saved");
+            0
+        });
+    } else {
+        script.step(|test| {
+            assert_taskbar_preference(false);
+            test.line("the saved preference survived restart and was turned off live");
+            0
+        });
+    }
+    script
+}
+
+#[cfg(windows)]
+fn taskbar_capture_handle() -> isize {
+    let scope = super::scope().expect("the application scope is unavailable");
+    let capture = crate::capture_window::window().expect("Capture is unavailable");
+    assert!(capture.is_visible().expect("read Capture visibility"), "Capture is not visible");
+    scope.platform_handle(&capture).expect("the Capture window has no native handle")
+}
+
+#[cfg(windows)]
+fn assert_taskbar_windows(separate: bool) {
+    fn identity(hwnd: isize) -> Option<String> {
+        use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+        use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+
+        // SAFETY: hwnd belongs to a live window on this UI thread.
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(hwnd as _)) }
+            .expect("read the window property store");
+        // SAFETY: the property key and store are valid.
+        let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.expect("read the taskbar identity");
+        (!value.is_empty()).then(|| windows::core::BSTR::try_from(&value).expect("read the taskbar identity string").to_string())
+    }
+
+    let scope = super::scope().expect("the application scope is unavailable");
+    let editor = scope.main_window().expect("the editor is unavailable");
+    assert!(editor.is_visible().expect("read editor visibility"), "the editor is not visible");
+    let editor = scope.platform_handle(&editor).expect("the editor has no native handle");
+    assert_eq!(identity(editor), None, "the editor's taskbar identity changed");
+    assert_eq!(
+        identity(taskbar_capture_handle()).as_deref(),
+        separate.then_some("Devolutions.Jiffshot.Capture"),
+        "Capture has the wrong taskbar identity",
+    );
+    assert_eq!(crate::settings::Settings::load().separate_taskbar_windows, separate, "the preference was not saved");
+}
+
+#[cfg(windows)]
+fn taskbar_preference_rows(expected: bool) -> Vec<super::capture_view::parts::Row> {
+    use super::capture_view::parts;
+    use serde_json::Value;
+
+    assert!(super::prefs_window::showing_for_selftest(), "Preferences did not open");
+    let encoded = sink().prefs.get_untracked();
+    let dialog: Value = serde_json::from_str(parts::payload(&encoded).expect("Preferences payload")).expect("Preferences JSON");
+    let rows = dialog["tabs"].as_array().expect("Preferences tabs")
+        .iter().find(|tab| tab["id"] == "editor").expect("Editor preferences")["rows"].clone();
+    assert_eq!(rows[4]["label"], "Export as", "the existing Export setting moved");
+    assert_eq!(rows[5]["label"], crate::prefs::TASKBAR_OPTION);
+    assert_eq!(rows[5]["value"], expected, "Preferences did not reflect the saved taskbar setting");
+    serde_json::from_value(rows).expect("Editor preference rows")
+}
+
+#[cfg(windows)]
+fn assert_taskbar_preference(expected: bool) {
+    let _ = taskbar_preference_rows(expected);
+}
+
+#[cfg(windows)]
+fn change_taskbar_preference(expected: bool, separate: bool) {
+    use super::capture_view::parts::{self, Form, Input, Subscriptions};
+    use rustolonia::{NodeRef, Window};
+    use serde_json::json;
+
+    let rows = taskbar_preference_rows(expected);
+    let scope = super::scope().expect("the application scope is unavailable");
+    let mut inputs = Vec::new();
+    let owner = NodeRef::<Window>::new();
+    let subscriptions = Subscriptions::default();
+    let _controls: Vec<_> = rows.iter().map(|row| {
+        parts::row(&scope, Form::Prefs, row, owner, &mut inputs, &subscriptions).expect("build an Editor preference")
+    }).collect();
+    let Some(Input::Switch(toggle)) = inputs.get(5) else {
+        panic!("the taskbar preference must be a toggle switch");
+    };
+    assert_eq!(toggle.is_checked().expect("read the taskbar toggle"), Some(expected));
+    toggle.set_checked(Some(separate)).expect("change the taskbar toggle");
+    let values = super::prefs_window::editor_values(&inputs).expect("read Editor preferences");
+    assert_eq!(values[5], separate, "the taskbar toggle did not submit its new state");
+    run(format!("prefs-apply:{}", json!({"editor": values})));
 }
 
 fn new_from_clipboard_script() -> Script {
