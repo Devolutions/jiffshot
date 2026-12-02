@@ -32,6 +32,8 @@ pub struct Settings {
     pub video: VideoPrefs,
     pub library_view: LibraryView,
     pub layout: Layout,
+    /// Show the Capture window as a separate taskbar group on Windows.
+    pub separate_taskbar_windows: bool,
     /// The extension Export used last.
     pub export_format: Option<String>,
     /// The folder of the file saved or exported last; save dialogs start
@@ -250,7 +252,7 @@ impl Settings {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn try_save(&self) -> std::io::Result<()> {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         jiffshot_capture::config::try_set_section("editor", value)
@@ -420,5 +422,17 @@ mod tests {
         assert_eq!(settings.theme.as_deref().unwrap_or(DEFAULT_THEME), "System");
         #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(crate::prefs::THEMES.iter().position(|t| *t == DEFAULT_THEME), Some(2));
+    }
+
+    #[test]
+    fn taskbar_preference_defaults_to_grouped_and_survives_serialization() {
+        let legacy: Settings = serde_json::from_str(r#"{"layout":{"labels":false}}"#).unwrap();
+        assert!(!legacy.separate_taskbar_windows);
+        assert!(!legacy.layout.labels);
+
+        let separate = Settings { separate_taskbar_windows: true, ..legacy };
+        let restored: Settings = serde_json::from_value(serde_json::to_value(separate).unwrap()).unwrap();
+        assert!(restored.separate_taskbar_windows);
+        assert!(!restored.layout.labels);
     }
 }

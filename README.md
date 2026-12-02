@@ -252,6 +252,7 @@ The detailed feature list below describes the Windows application. The Linux bui
 - **Copy & Drag Out:** Right-click any capture in the Library or the Recent Captures tray and choose **Copy** to put the image (with its edits) on the clipboard; videos and multiple picked captures are copied as files. Drag captures from the tray or Library straight into other applications such as Explorer, Outlook, Teams, or a browser. On macOS, see the platform notes below.
 - **Editable `.jsd` Documents & Multi-Format Export:** Edits to library captures are saved automatically as non-destructive `.jsd` companion files, so annotations stay movable and editable whenever you reopen a capture. To bound memory use when opening files, an image is limited to 160 MiB and 33.2 megapixels; `.jsd` archives are limited to 256 MiB and 33.2 megapixels total across the background and embedded images. Export flat files to **PNG**, **JPEG**, **PDF**, **BMP**, **GIF**, and **WebP**.
 - **One Preferences Dialog:** Configure Capture behavior, Editor layout and theme, Library location, Share destinations, and global Hotkeys from a single grouped-card window (`Ctrl+,`).
+- **Windows taskbar:** Capture and Editor share one taskbar icon by default. Enable **Preferences ▸ Editor ▸ Show Capture and Editor separately in the taskbar** to give each window its own icon.
 
 <p align="center">
   <img src="docs/images/preferences.png" alt="Jiffshot Preferences Dialog" width="600" />
@@ -904,6 +905,7 @@ timings and asserts that unchanged refreshes rebuild no tiles and capture delive
 creates only one.
 
 The editor drives its own UI when `JIFFSHOT_UITEST=DIR` is set (with `JIFFSHOT_UITEST_IMAGE`, `JIFFSHOT_UITEST_VIDEO`, an isolated `JIFFSHOT_LIBRARY` and, to leave your settings alone, scratch `APPDATA` and `LOCALAPPDATA`), writing screenshots of every window and `ui-log.txt` to `DIR`. Set `JIFFSHOT_UITEST_CAPTURE_ONLY=1` to check just the Capture window and chooser, or `JIFFSHOT_UITEST_HUD_ONLY=1` to check the recording toolbar, including restoring hidden controls. Set `JIFFSHOT_UITEST_KEEP=1` to leave the Capture window open for inspection. To exercise library edits, set `JIFFSHOT_LIBRARY` to an existing folder inside `DIR`; otherwise those steps are skipped to protect the normal library. `cargo run -p jiffshot-doc --example synthetic -- OUT.png` writes the test image its coordinates assume.
+On Windows, set `JIFFSHOT_UITEST_IDLE=1` and run `JIFFSHOT_UITEST_TASKBAR=initial`, then `restart` with the same scratch `APPDATA` and `LOCALAPPDATA`, to check live taskbar grouping and persistence. Use `lazy` with fresh scratch settings to check enabling it before Capture is created.
 Set `JIFFSHOT_UITEST_CAPTURE_WORKFLOW=1` with an empty isolated library inside
 `JIFFSHOT_UITEST` to check the auto-open control, editor-free image confirmation,
 repeated captures, cancellation, confirmation expiry and the Edit action using

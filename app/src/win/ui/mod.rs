@@ -38,6 +38,8 @@ mod selftest;
 pub(crate) mod theme_kit;
 #[cfg(any(windows, target_os = "macos"))]
 mod toast;
+#[cfg(windows)]
+pub(crate) mod taskbar;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 

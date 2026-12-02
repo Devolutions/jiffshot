@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 pub const THEMES: [&str; 3] = ["Dark", "Light", "System"];
+#[cfg(windows)]
+pub(crate) const TASKBAR_OPTION: &str = "Show Capture and Editor separately in the taskbar";
 /// Export formats: label, extension ("" for the one used last).
 const FORMATS: [(&str, &str); 7] =
     [("The one used last", ""), ("PNG", "png"), ("JPEG", "jpg"), ("PDF", "pdf"), ("BMP", "bmp"), ("GIF", "gif"), ("WebP", "webp")];
@@ -89,6 +91,8 @@ pub fn dialog(app: &App, tab: &str) -> String {
                     check_row("Show the side bar (Quick Styles and properties)", s.layout.side_bar),
                     check_row("Show the Recent Captures tray", s.layout.tray),
                     choice("Export as", &FORMATS.map(|(label, _)| label), format),
+                    #[cfg(windows)]
+                    check_row(TASKBAR_OPTION, s.separate_taskbar_windows),
                 ],
             },
             Tab {
@@ -226,6 +230,32 @@ fn apply_editor(app: &mut App, editor: &[Value], library: &[Value]) {
         let format = FORMATS[(editor.get(4).and_then(Value::as_u64).unwrap_or(0) as usize).min(FORMATS.len() - 1)].1;
         if app.settings.export_format.as_deref().unwrap_or("") != format {
             app.run(&format!("export-format:{format}"));
+        }
+        if let Some(value) = editor.get(5) {
+            match value.as_bool() {
+                Some(separate) if separate != app.settings.separate_taskbar_windows => {
+                    match crate::capture_window::set_separate_taskbar_windows(separate) {
+                        Ok(()) => {
+                            app.settings.separate_taskbar_windows = separate;
+                            if let Err(error) = app.settings.try_save() {
+                                let message = format!("The taskbar setting applies only for this session: {error}");
+                                app.set_status(&message);
+                                app.toast("Could not save taskbar setting", &message, true);
+                            }
+                        }
+                        Err(error) => {
+                            app.set_status(format!("Could not change taskbar grouping: {error}"));
+                            app.toast("Could not change taskbar grouping", &error, true);
+                        }
+                    }
+                }
+                None => {
+                    let error = "The taskbar preference is invalid; reopen Preferences.";
+                    app.set_status(error);
+                    app.toast("Could not change taskbar grouping", error, true);
+                }
+                _ => {}
+            }
         }
     }
     let folder = string(library, 0);
