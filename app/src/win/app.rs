@@ -979,7 +979,7 @@ pub struct App {
     status: String,
     object_clipboard: Option<ObjectClipboard>,
     library_items: Vec<library::Item>,
-    library_selected: std::collections::HashSet<PathBuf>,
+    library_selected: Vec<PathBuf>,
     #[cfg(target_os = "macos")]
     library_copy_generation: u64,
     library_entries: Vec<library::Entry>,
@@ -1490,6 +1490,8 @@ impl App {
         let status = self.status.clone();
         self.put_str("Status", &status, |k, v| k.set_status(v));
         let has_sel = s.kind.is_some();
+        let library_delete_enabled = self.settings.library_view.expanded
+            && !self.library_selected.is_empty();
         let safe_selection = s.kind.as_deref() != Some("Image region")
             || !with_editor(|e| e.region_overlaps_annotations()).unwrap_or(false);
         self.put_flag("UndoEnabled", self.video.as_ref().map_or(s.undo.is_some(), |v| v.can_undo()), |k, v| {
@@ -1522,7 +1524,9 @@ impl App {
                 MainViewModelSink::set_send_to_back_enabled,
             ),
         ] {
-            let enabled = if matches!(name, "DeleteEnabled" | "CutEnabled") {
+            let enabled = if name == "DeleteEnabled" && self.settings.library_view.expanded {
+                library_delete_enabled
+            } else if matches!(name, "DeleteEnabled" | "CutEnabled") {
                 self.video
                     .as_ref()
                     .map_or(has_sel && safe_selection, |v| v.can_cut())
@@ -2567,9 +2571,9 @@ impl App {
         // Captures picked in the library go in; otherwise templates start
         // with empty drop zones and combining asks for images.
         let selected: Vec<_> = self
-            .library_items
+            .library_selected
             .iter()
-            .filter(|i| self.library_selected.contains(&i.path))
+            .filter_map(|path| self.library_items.iter().find(|item| &item.path == path))
             .collect();
         let mut picked = Vec::with_capacity(selected.len());
         for item in &selected {
@@ -2611,8 +2615,9 @@ impl App {
                 "Combine stacked" => combine::Arrangement::Vertical,
                 _ => combine::Arrangement::Grid,
             };
-            if let Some(doc) = combine::combine(&picked, arrangement, 24.0, Rgba::WHITE) {
+            if let Some(doc) = combine::combine(&picked, arrangement, 24.0, Rgba::TRANSPARENT) {
                 self.load(doc, None, None);
+                self.set_tool(Tool::Move);
                 with_editor(|e| e.checkpoint("Combine", None));
             }
             return;
@@ -2637,19 +2642,22 @@ impl App {
             }
             let doc = match name.as_str() {
                 "Combine side by side" => {
-                    combine::combine(&images, combine::Arrangement::Horizontal, 24.0, Rgba::WHITE)
+                    combine::combine(&images, combine::Arrangement::Horizontal, 24.0, Rgba::TRANSPARENT)
                 }
                 "Combine stacked" => {
-                    combine::combine(&images, combine::Arrangement::Vertical, 24.0, Rgba::WHITE)
+                    combine::combine(&images, combine::Arrangement::Vertical, 24.0, Rgba::TRANSPARENT)
                 }
                 "Combine grid" => {
-                    combine::combine(&images, combine::Arrangement::Grid, 24.0, Rgba::WHITE)
+                    combine::combine(&images, combine::Arrangement::Grid, 24.0, Rgba::TRANSPARENT)
                 }
                 other => combine::template_with(other, &images, &options),
             };
             match doc {
                 Some(doc) => {
                     app.load(doc, None, None);
+                    if name.starts_with("Combine") {
+                        app.set_tool(Tool::Move);
+                    }
                     with_editor(|e| e.checkpoint("Template", None));
                     app.set_status(format!("{name}: {} image(s)", images.len()));
                 }
@@ -4485,6 +4493,12 @@ impl App {
                 if let Some(old) = previous.remove(&item.path) {
                     item.reuse_from(&old);
                 }
+                let selection_order = self
+                    .library_selected
+                    .iter()
+                    .position(|path| path == &item.path)
+                    .map_or(0, |index| index + 1);
+                item.set_selection_order(selection_order);
                 item
             })
             .collect();
@@ -4581,12 +4595,8 @@ impl App {
     /// The captures an item action applies to: the selection when the item
     /// is part of it, else the item alone.
     fn library_targets(&self, path: &Path) -> Vec<PathBuf> {
-        if self.library_selected.contains(path) {
-            self.library_items
-                .iter()
-                .filter(|i| self.library_selected.contains(&i.path))
-                .map(|i| i.path.clone())
-                .collect()
+        if self.library_selected.iter().any(|selected| selected == path) {
+            self.library_selected.clone()
         } else {
             vec![path.to_path_buf()]
         }
@@ -4805,13 +4815,12 @@ impl App {
         let targets = self.library_targets(path);
         match what {
             "select" => {
-                if !self.library_selected.remove(path) {
-                    self.library_selected.insert(path.to_path_buf());
+                if let Some(index) = self.library_selected.iter().position(|p| p == path) {
+                    self.library_selected.remove(index);
+                } else {
+                    self.library_selected.push(path.to_path_buf());
                 }
-                let on = self.library_selected.contains(path);
-                if let Some(item) = self.library_items.iter().find(|i| i.path == path) {
-                    item.set_selected(on);
-                }
+                self.update_library_selection_order();
                 let count = self.library_selected.len() as f64;
                 self.put_num("LibrarySelected", count, |k, v| {
                     k.set_library_selected(v as i64)
@@ -4930,8 +4939,10 @@ impl App {
                         if self.path.as_deref() == Some(old_edits.as_path()) {
                             self.path = Some(new_edits.clone());
                         }
-                        if self.library_selected.remove(path) {
-                            self.library_selected.insert(new.clone());
+                        if let Some(index) =
+                            self.library_selected.iter().position(|selected| selected == path)
+                        {
+                            self.library_selected[index] = new.clone();
                         }
                         let mut settings_changed = false;
                         for recent in &mut self.settings.recent {
@@ -5041,12 +5052,7 @@ impl App {
 
     /// Images or videos picked in the library, combined into one.
     pub fn combine_selected(&mut self) {
-        let picked: Vec<PathBuf> = self
-            .library_items
-            .iter()
-            .filter(|i| self.library_selected.contains(&i.path))
-            .map(|i| i.path.clone())
-            .collect();
+        let picked = self.library_selected.clone();
         if picked.len() < 2 {
             return self.set_status(crate::ui::shortcut(
                 "Ctrl+click two or more captures in the library first.",
@@ -5074,24 +5080,69 @@ impl App {
                 }
             }
         }
-        if let Some(doc) = combine::combine(&images, combine::Arrangement::Grid, 24.0, Rgba::WHITE)
+        if let Some(doc) = combine::combine(&images, combine::Arrangement::Grid, 24.0, Rgba::TRANSPARENT)
         {
             self.load(doc, None, None);
+            self.set_tool(Tool::Move);
             with_editor(|e| e.checkpoint("Combine", None));
-            self.set_status(format!("Combined {} images", images.len()));
+            self.set_status(format!(
+                "Combined {} images. Drag each image to rearrange it.",
+                images.len()
+            ));
         } else {
             self.set_status("Could not combine the selected images.");
         }
     }
 
+    pub fn copy_library_selection(&mut self) {
+        let Some(path) = self.library_selected.first().cloned() else {
+            return;
+        };
+        self.library_action(&path, "copy", None);
+    }
+
+    pub fn library_view_expanded(&self) -> bool {
+        self.settings.library_view.expanded
+    }
+
+    pub fn delete_library_selection(&mut self) {
+        let Some(path) = self.library_selected.first().cloned() else {
+            return;
+        };
+        self.library_action(&path, "delete", None);
+    }
+
+    pub fn select_all_library(&mut self) {
+        for item in &self.library_items {
+            if !self.library_selected.contains(&item.path) {
+                self.library_selected.push(item.path.clone());
+            }
+        }
+        self.update_library_selection_order();
+        let count = self.library_selected.len() as f64;
+        self.put_num("LibrarySelected", count, |k, v| {
+            k.set_library_selected(v as i64)
+        });
+    }
+
     pub fn clear_library_selection(&mut self) {
         self.library_selected.clear();
-        for i in &self.library_items {
-            i.set_selected(false);
-        }
+        self.update_library_selection_order();
         self.put_num("LibrarySelected", 0.0, |k, v| {
             k.set_library_selected(v as i64)
         });
+    }
+
+    fn update_library_selection_order(&self) {
+        for item in &self.library_items {
+            let order = self
+                .library_selected
+                .iter()
+                .position(|path| path == &item.path)
+                .map_or(0, |index| index + 1);
+            item.set_selected(order > 0);
+            item.set_selection_order(order);
+        }
     }
 
     /// Brings back everything closed from the tray.

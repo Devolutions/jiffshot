@@ -110,7 +110,7 @@ fn file_menu(ctx: &Ctx) -> MenuEntry {
             cmd("_Save", s.save_enabled.local(), |m| m.save(), Some("Ctrl+S")),
             cmd("Save _as…", s.save_as_enabled.local(), |m| m.save_as(), Some("Ctrl+Shift+S")),
             cmd("_Export image…", s.export_enabled.local(), |m| m.export(), Some("Ctrl+E")),
-            cmd("Copy _all", s.copy_image_enabled.local(), |m| m.copy_image(), Some("Ctrl+Shift+C")),
+            cmd("Copy _image", s.copy_image_enabled.local(), |m| m.copy_image(), Some("Ctrl+Shift+C")),
             cmd("_Print…", s.print_enabled.local(), |m| m.print(), Some("Ctrl+P")),
             cmd("D_uplicate file", s.duplicate_file_enabled.local(), |m| m.duplicate_file(), Some("Ctrl+Shift+D")),
             cmd("_Close", s.close_file_enabled.local(), |m| m.close_file(), Some("Ctrl+W")),
@@ -228,13 +228,13 @@ fn image_menu(ctx: &Ctx) -> MenuEntry {
     )
 }
 
-/// The Share menu: the share destinations, then Copy all, Export and Print.
+/// The Share menu: the share destinations, then Copy image, Export and Print.
 fn share_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
     MenuEntry::dynamic("_Share", move || s.shares.get(), move |shares| {
         let mut items = share_items(shares);
         items.push(sep());
-        items.push(cmd("Copy all", s.copy_image_enabled.local(), |m| m.copy_image(), None));
+        items.push(cmd("Copy image", s.copy_image_enabled.local(), |m| m.copy_image(), None));
         items.push(cmd("Export…", s.export_enabled.local(), |m| m.export(), None));
         items.push(cmd("Print…", s.print_enabled.local(), |m| m.print(), None));
         items

@@ -361,10 +361,23 @@ const SHORTCUTS: [(&str, &str); 28] = [
     ("Ctrl+W", "Close"),
     ("Ctrl+Shift+V", "New from clipboard"),
     ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-    ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"),
-    (if cfg!(target_os = "macos") { "Backspace / Cmd+Backspace / Delete" } else { "Delete" }, "Delete selection"),
-    ("Ctrl+Shift+C", "Copy all"),
-    ("Ctrl+A / Ctrl+D", "Select all / deselect"),
+    (
+        "Ctrl+C / Ctrl+X / Ctrl+V",
+        "Copy / cut / paste (picked library copy on Windows/macOS)",
+    ),
+    (
+        if cfg!(target_os = "macos") {
+            "Backspace / Cmd+Backspace / Delete"
+        } else {
+            "Delete"
+        },
+        "Delete selection or picked captures in Library view",
+    ),
+    ("Ctrl+Shift+C", "Copy image"),
+    (
+        "Ctrl+A / Ctrl+D",
+        "Select all / deselect (Ctrl+A picks visible captures outside search)",
+    ),
     ("Ctrl+Shift+I", "Invert selection"),
     ("Ctrl+Shift+G / U", "Group / ungroup"),
     ("Ctrl+Shift+F / B", "Bring forward / send backward"),
@@ -377,7 +390,7 @@ const SHORTCUTS: [(&str, &str); 28] = [
     ("Ctrl+L", "Library view"),
     ("Ctrl+,", "Editor preferences"),
     ("Shift+drag a corner", "Stretch a picture freely / keep a shape's proportions"),
-    ("Esc", "Deselect"),
+    ("Esc", "Deselect / clear picked captures in Library view"),
     ("F1", "These shortcuts"),
 ];
 

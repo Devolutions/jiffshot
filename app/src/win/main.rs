@@ -386,6 +386,9 @@ impl MainViewModel for Model {
     command!(toggle_library_view, |app| app
         .library_view(|v| v.expanded = !v.expanded));
     command!(combine_selected, |app| app.combine_selected());
+    command!(copy_library_selection, |app| app.copy_library_selection());
+    command!(delete_library_selection, |app| app
+        .delete_library_selection());
     command!(clear_library_selection, |app| app.clear_library_selection());
     command!(show_closed, |app| app.show_closed());
     command!(reset_toolbar, |app| app.run("toolbar:reset"));
@@ -494,7 +497,13 @@ impl MainViewModel for Model {
         act(|app| app.set_background_fill(&value))
     }
 
-    command!(select_all, |_app| canvas::with_editor(|e| e.select_all()));
+    command!(select_all, |app| {
+        if app.library_view_expanded() {
+            app.select_all_library();
+        } else {
+            canvas::with_editor(|e| e.select_all());
+        }
+    });
     command!(deselect_all, |_app| canvas::with_editor(
         |e| e.set_selection(Vec::new())
     ));
@@ -535,10 +544,17 @@ impl MainViewModel for Model {
         if app.video.is_some() { app.video_action("redo"); }
         else { canvas::with_editor(|e| e.redo()); }
     });
-    command!(copy, |app| app.copy());
+    command!(copy, |app| {
+        if cfg!(any(windows, target_os = "macos")) && app.library_view_expanded() {
+            app.copy_library_selection();
+        } else {
+            app.copy();
+        }
+    });
     command!(cut, |app| app.cut());
     command!(delete, |app| {
-        if app.video.is_some() { app.video_action("cut"); }
+        if app.library_view_expanded() { app.delete_library_selection(); }
+        else if app.video.is_some() { app.video_action("cut"); }
         else { canvas::with_editor(|e| e.delete_selected()); }
     });
     command!(duplicate, |_app| canvas::with_editor(
