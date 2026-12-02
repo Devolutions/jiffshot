@@ -443,7 +443,7 @@ pub fn start_recording() -> Result<(), String> {
     }
 }
 
-/// Opens the Capture window over the editor.
+/// Requests the Capture window without changing the editor's state.
 pub fn open_capture_window() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     return request(CaptureRequest::CaptureWindow);

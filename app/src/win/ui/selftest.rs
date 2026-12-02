@@ -6269,6 +6269,29 @@ fn capture_ux_steps(s: &mut Script) {
         }
         500
     })
+    .step(|_| {
+        crate::app::act(|app| app.open_capture_window()).expect("open Capture from the editor");
+        400
+    })
+    .step(|t| {
+        let scope = super::scope().expect("the editor scope is available");
+        let editor = scope.main_window().expect("the editor is mounted");
+        assert_eq!(
+            editor.window_state().expect("read the editor window state"),
+            rustolonia::WindowState::Minimized,
+            "opening Capture must minimize the editor"
+        );
+        assert!(
+            crate::capture_window::window()
+                .expect("the Capture window is mounted")
+                .is_visible()
+                .expect("read Capture visibility"),
+            "the Capture window must remain visible while the editor is minimized"
+        );
+        t.line("capture_button_minimizes_editor: Capture stays visible with the editor minimized");
+        crate::app::act(|app| app.show_editor()).expect("restore the editor after the Capture check");
+        400
+    })
     .step(|t| {
         match (super::scope(), crate::capture_window::window()) {
             (Some(scope), Some(window)) => match scope.platform_handle(&window) {
