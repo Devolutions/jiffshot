@@ -203,6 +203,10 @@ pub fn on_capture_thread(f: impl FnOnce() + Send + 'static) {
 }
 
 fn post_capture_thread(f: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(windows)]
+    if update_handoff_active() {
+        return false;
+    }
     let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
     let raw = Box::into_raw(boxed);
     if !sys::post_to_class(tray::CLASS, tray::WM_APP_RUN, 0, raw as isize) {
@@ -211,6 +215,29 @@ fn post_capture_thread(f: impl FnOnce() + Send + 'static) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(windows)]
+static UPDATE_HANDOFF: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn update_handoff_active() -> bool {
+    UPDATE_HANDOFF.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(windows)]
+pub fn cancel_update_handoff() {
+    UPDATE_HANDOFF.store(false, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(windows)]
+pub fn request_update_handoff(callback: impl FnOnce() + Send + 'static) -> bool {
+    post_capture_thread(move || {
+        if tray::begin_update_handoff() {
+            callback();
+        }
+    })
 }
 
 /// Shows the Capture window (through the app).

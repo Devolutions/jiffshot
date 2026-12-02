@@ -784,16 +784,16 @@ fn export_gif(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 static PENDING_EXPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(target_os = "macos")]
 static PENDING_NARRATION_SAVES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct PendingWork(&'static std::sync::atomic::AtomicUsize);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl PendingWork {
     fn new(counter: &'static std::sync::atomic::AtomicUsize) -> Self {
         counter.fetch_add(1, Ordering::AcqRel);
@@ -801,17 +801,26 @@ impl PendingWork {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl Drop for PendingWork {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn pending_work() -> bool {
     PENDING_EXPORTS.load(Ordering::Acquire) != 0
-        || PENDING_NARRATION_SAVES.load(Ordering::Acquire) != 0
+        || {
+            #[cfg(target_os = "macos")]
+            {
+                PENDING_NARRATION_SAVES.load(Ordering::Acquire) != 0
+            }
+            #[cfg(windows)]
+            {
+                false
+            }
+        }
 }
 
 #[cfg(target_os = "macos")]
@@ -832,7 +841,7 @@ fn in_background(
     open: bool,
     work: impl FnOnce(&Path, &dyn Fn(f64)) -> Result<(), String> + Send + 'static,
 ) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let pending = PendingWork::new(&PENDING_EXPORTS);
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -852,7 +861,7 @@ fn in_background(
         let result = work(&out, &progress);
         let secs = started.elapsed().as_secs_f64();
         app::post(move |app| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             let _pending = pending;
             let narrating = app.narration.is_some() || app.narration_request.is_some();
             match result {
@@ -1127,7 +1136,7 @@ fn save_to(app: &mut App, out: PathBuf, reservation: Option<CopyReservation>) {
         .collect();
     app.set_status(format!("Saving edited video to {}…", out.display()));
     publish(app);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let pending = PendingWork::new(&PENDING_EXPORTS);
     std::thread::spawn(move || {
         let result = (|| {
@@ -1137,7 +1146,7 @@ fn save_to(app: &mut App, out: PathBuf, reservation: Option<CopyReservation>) {
         })();
         drop(reservation);
         app::post(move |app| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             let _pending = pending;
             if let Some(v) = app.video.as_mut().filter(|v| v.path == source) {
                 v.saving = false;
@@ -2025,6 +2034,17 @@ pub fn thumbnail(path: &Path) -> Option<Pixmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_export_is_reported_as_pending_work() {
+        let before = PENDING_EXPORTS.load(Ordering::Acquire);
+        let pending = PendingWork::new(&PENDING_EXPORTS);
+        assert_eq!(PENDING_EXPORTS.load(Ordering::Acquire), before + 1);
+        assert!(pending_work());
+        drop(pending);
+        assert_eq!(PENDING_EXPORTS.load(Ordering::Acquire), before);
+    }
 
     #[test]
     fn cutting_a_selection_to_the_end_leaves_no_sliver_clip() {

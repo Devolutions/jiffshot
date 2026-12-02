@@ -2979,10 +2979,70 @@ impl App {
         self.editor_hidden
     }
 
+    #[cfg(windows)]
+    pub(crate) fn is_idle_for_auto_update(&self) -> std::result::Result<bool, String> {
+        Ok(!(self.exiting
+            || !self.editor_hidden
+            || self.video.is_some()
+            || self.narration.is_some()
+            || self.narration_request.is_some()
+            || self.opening.is_some()
+            || crate::video::pending_work()
+            || Self::app_has_visible_window()?))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepare_for_auto_update(&mut self) -> std::result::Result<(), String> {
+        if !self.is_idle_for_auto_update()? {
+            return Err("the app is no longer idle".into());
+        }
+        self.autosave_checked()
+    }
+
     /// Marks whether the editor window is hidden before it is mounted, so
     /// `--background` startup skips populating library tiles.
     pub fn set_editor_hidden(&mut self, hidden: bool) {
         self.editor_hidden = hidden;
+    }
+
+    #[cfg(windows)]
+    fn app_has_visible_window() -> std::result::Result<bool, String> {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        struct Search {
+            process_id: u32,
+            found: bool,
+        }
+
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: EnumWindows runs synchronously with the pointer supplied below.
+            let search = unsafe { &mut *(lparam as *mut Search) };
+            let mut process_id = 0;
+            // SAFETY: both calls only inspect a live window and the current process.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut process_id);
+                if process_id == search.process_id && IsWindowVisible(hwnd) != 0 {
+                    search.found = true;
+                }
+            }
+            1
+        }
+
+        // SAFETY: GetCurrentProcessId has no preconditions.
+        let process_id = unsafe { GetCurrentProcessId() };
+        let mut search = Search {
+            process_id,
+            found: false,
+        };
+        // SAFETY: EnumWindows runs synchronously, so its callback may use this stack pointer.
+        if unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) } == 0 {
+            return Err("could not enumerate Windows app windows".into());
+        }
+        Ok(search.found)
     }
 
     /// Clears the library's UI tiles and cached metadata while the editor is

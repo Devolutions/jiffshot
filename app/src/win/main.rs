@@ -1141,6 +1141,8 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                 eprintln!("the capture side did not start: {error}");
             }
             let tray_result = ui::mount_tray(scope, tray::TrayModel);
+            #[cfg(windows)]
+            let tray_available = tray_result.is_ok();
             #[cfg(target_os = "macos")]
             if let Err(error) = tray_result {
                 let error = match capture_engine_macos::stop() {
@@ -1168,6 +1170,10 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                     }
                 }
                 Ok(()) => {}
+            }
+            #[cfg(windows)]
+            if tray_available && !test_capture_engine {
+                crate::win::msix_update::start(scope.clone());
             }
         }
         Ok(())
