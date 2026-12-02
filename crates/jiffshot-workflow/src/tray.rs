@@ -376,6 +376,32 @@ pub struct TrayState {
     pub capture_key: String,
 }
 
+#[cfg(windows)]
+pub(crate) fn begin_update_handoff() -> bool {
+    let idle = !crate::capture::is_recording()
+        && with_app(|app| {
+            !app.busy
+                && app.pending.is_none()
+                && app.pending_preset.is_none()
+                && app.timelapse.is_none()
+                && app.scheduled_fired.is_none()
+                && app.pending_mode.is_none()
+                && app.pending_menu_attempt.is_none()
+                && app.countdown.is_none()
+                && app.settings.schedule.is_none()
+        })
+        .unwrap_or(false);
+
+    idle && crate::UPDATE_HANDOFF
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+}
+
 /// Sends the current [`TrayState`] to the app.
 pub(crate) fn publish_state() {
     let Some(hooks) = crate::hooks() else { return };
@@ -3644,6 +3670,21 @@ fn run_menu_command(hwnd: HWND, command: usize) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    #[cfg(windows)]
+    if crate::update_handoff_active() {
+        if msg == WM_APP_RUN {
+            // SAFETY: this message owns the boxed callback posted by `on_capture_thread`.
+            drop(unsafe { Box::from_raw(lparam as *mut Box<dyn FnOnce() + Send>) });
+            return 0;
+        }
+        if matches!(
+            msg,
+            WM_HOTKEY | WM_APP_COMMAND | WM_APP_CAPTURE | WM_APP_CAPTURE_LATER | WM_APP_MENU
+        ) {
+            return 0;
+        }
+    }
+
     match msg {
         #[cfg(target_os = "macos")]
         WM_APP_REQUEST_EXIT => {
