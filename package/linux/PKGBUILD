@@ -29,13 +29,13 @@ depends=(
   'libxrandr'
   'openssl'
   'shared-mime-info'
-  'tesseract'
-  'tesseract-data-eng'
   'ttf-dejavu'
 )
 optdepends=(
   'xdg-desktop-portal: screen capture, recording, file chooser, and global shortcuts'
   'pipewire: screen capture and audio recording'
+  'tesseract: OCR features (Grab Text, Text Replace, Smart Redact, Simplify)'
+  'tesseract-data-eng: English language data for OCR'
 )
 options=('!strip' '!debug')
 source_x86_64=("Devolutions.Jiffshot-linux-x64-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/Devolutions.Jiffshot-linux-x64-${pkgver}.tar.gz")

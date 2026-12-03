@@ -13,12 +13,13 @@ $script:DebRuntime = @(
     'libx11-6', 'libice6', 'libsm6', 'libxcursor1', 'libxi6', 'libxrandr2',
     'libgtk-3-0t64 | libgtk-3-0',
     'libicu74 | libicu76', 'libssl3t64 | libssl3',
-    'fontconfig', 'fonts-dejavu-core', 'libtesseract5', 'tesseract-ocr-eng',
+    'fontconfig', 'fonts-dejavu-core',
     'gstreamer1.0-plugins-base (>= 1.24)', 'gstreamer1.0-plugins-good',
     'gstreamer1.0-plugins-bad', 'gstreamer1.0-plugins-ugly',
     'gstreamer1.0-libav', 'gstreamer1.0-pipewire', 'gstreamer1.0-pulseaudio',
     'desktop-file-utils', 'shared-mime-info', 'hicolor-icon-theme'
 )
+$script:DebRecommends = @('libtesseract5', 'tesseract-ocr-eng')
 $script:Architectures = [ordered]@{
     x64   = [pscustomobject]@{ PSTypeName = 'Jiffshot.LinuxArchitecture'; Name = 'x64'; Machine = 62; Deb = 'amd64'; Rpm = 'x86_64' }
     arm64 = [pscustomobject]@{ PSTypeName = 'Jiffshot.LinuxArchitecture'; Name = 'arm64'; Machine = 183; Deb = 'arm64'; Rpm = 'aarch64' }
@@ -778,10 +779,12 @@ function New-JiffshotDeb {
     $control = Join-Path $root 'DEBIAN/control'
     New-Directory (Split-Path $control -Parent) -MustNotExist
     Set-UnixMode (Split-Path $control -Parent) $script:Mode755
+    $recommends = $script:DebRecommends -join ', '
     Write-Utf8Text $control (
         "Package: jiffshot`nVersion: $Version`nArchitecture: $($Architecture.Deb)`n" +
         "Maintainer: $script:Maintainer`nSection: graphics`nPriority: optional`n" +
         "Installed-Size: $installedSize`nDepends: $dependencies`n" +
+        "Recommends: $recommends`n" +
         "Homepage: https://github.com/Devolutions/jiffshot`n" +
         "Description: Screen capture, recording, and non-destructive image editor`n" +
         " Linux image/document editing, OCR, portal capture, and video tools.`n" +

@@ -544,9 +544,12 @@ sudo dnf install tesseract tesseract-langpack-eng
 
 # Arch Linux / Omarchy
 sudo pacman -S --needed tesseract tesseract-data-eng
+
+# openSUSE
+sudo zypper install tesseract-ocr tesseract-ocr-traineddata-english
 ```
 
-For the portable `.tar.gz`, Tesseract and Leptonica are optional: Jiffshot starts and non-OCR features remain available without them. OCR actions report an installation hint if the library or English language data is missing. DEB, RPM and Arch packages install the OCR dependencies automatically; do not create compatibility symlinks for another distribution's `liblept` SONAME.
+Tesseract and Leptonica are optional across all Linux distributions and packages: Jiffshot starts cleanly and all non-OCR features work without them. OCR actions report an installation hint if the library or language data is unavailable. The `.deb` and `.rpm` packages declare Tesseract as `Recommends` (installed by default unless weak dependencies are disabled) and the Arch `PKGBUILD` lists it in `optdepends`; do not create compatibility symlinks for another distribution's `liblept` SONAME.
 
 The **Editor properties and effects** panel also provides controls to select all, clear the selection, duplicate, delete, group, ungroup, reorder, or flatten annotations. Keyboard shortcuts are `Ctrl+A` (select all), `Ctrl+D` (duplicate), `Delete`, `Ctrl+T` (flatten all), and `Ctrl+Shift+I/G/U/F/B/T` (invert selection, group, ungroup, bring forward, send backward, or flatten selected). Text fields keep their normal editing shortcuts.
 

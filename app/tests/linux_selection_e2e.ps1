@@ -140,6 +140,7 @@ try {
             $errorText = [System.IO.File]::ReadAllText($ocrLog)
             Assert-E2E ($errorText.Contains('jiffshot-test: blocked OCR library')) 'the audit fixture did not block OCR loading'
             Assert-E2E ($errorText.Contains('could not load Tesseract OCR library')) 'missing OCR did not explain the unavailable library'
+            Assert-E2E ($errorText.Contains('libtesseract.so.5:')) 'missing OCR should report the primary libtesseract.so.5 SONAME'
             Assert-E2E ($errorText.Contains('install Tesseract and English language data')) 'missing OCR did not explain how to enable it'
             Stop-E2EProcess $app
             $app = $null
@@ -359,6 +360,9 @@ try {
         }
         Assert-E2E ($driver.Capture(0, 0, 800, 500).CountNear(20, 200, 40, 2) -gt 1000) 'the shortcut replaced an unsaved image'
         Assert-E2E ($driver.Capture(0, 0, 800, 500).CountNear(200, 30, 180, 2) -lt 1000) 'the replacement clipboard image was displayed despite the warning'
+        if ($WithoutOcr) {
+            Assert-E2E (-not [System.IO.File]::ReadAllText($appLog).Contains('jiffshot-test: blocked OCR library')) 'non-OCR editor sessions must not attempt to load Tesseract at startup'
+        }
         Write-E2ELine 'Shared editor File menu and shortcut import the clipboard image safely'
     }
     catch {

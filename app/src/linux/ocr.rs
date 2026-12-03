@@ -22,13 +22,16 @@ const RIL_WORD: c_int = 3;
 /// Default DPI passed to Tesseract for screen captures without embedded DPI metadata.
 const DEFAULT_SCREEN_PPI: c_int = 70;
 
-/// Known `libtesseract` SONAMEs across Ubuntu/Debian, Arch, Fedora, and older distros.
+/// Known `libtesseract` SONAMEs across Ubuntu/Debian, Arch, Fedora, openSUSE, and older distros.
 const CANDIDATE_SONAMES: &[&str] = &[
     "libtesseract.so.5",
-    "libtesseract.so.5.5",
     "libtesseract.so.5.6",
+    "libtesseract.so.5.5",
     "libtesseract.so.5.4",
     "libtesseract.so.5.3",
+    "libtesseract.so.5.2",
+    "libtesseract.so.5.1",
+    "libtesseract.so.5.0",
     "libtesseract.so.4",
     "libtesseract.so",
 ];
@@ -45,6 +48,15 @@ const STANDARD_LIB_DIRS: &[&str] = &[
     "/lib/aarch64-linux-gnu",
     "/usr/local/lib64",
     "/usr/local/lib",
+    "/run/current-system/sw/lib",
+];
+
+/// Standard Linux `tessdata` directories scanned when English (`eng`) data is absent.
+const STANDARD_TESSDATA_DIRS: &[&str] = &[
+    "/usr/share/tessdata",
+    "/usr/share/tesseract/tessdata",
+    "/usr/local/share/tessdata",
+    "/run/current-system/sw/share/tessdata",
 ];
 
 #[repr(C)]
@@ -257,13 +269,41 @@ fn library_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CandidateFailure {
+    candidate: String,
+    error: String,
+    candidate_missing: bool,
+}
+
+/// Returns true when `dlerror` indicates `candidate` itself was not found, rather
+/// than a broken transitive dependency, ABI mismatch, or missing C API symbol.
+fn is_candidate_missing(candidate: &str, dlerror: &str) -> bool {
+    dlerror
+        .strip_prefix(candidate)
+        .is_some_and(|rest| rest.starts_with(": cannot open shared object file"))
+}
+
+/// Picks the most actionable `dlopen` failure: any real load/symbol error on a
+/// discovered library beats a trailing "file not found" on a fallback candidate.
+fn select_load_error(failures: &[CandidateFailure]) -> String {
+    let chosen = failures
+        .iter()
+        .find(|failure| !failure.candidate_missing)
+        .or_else(|| failures.first());
+    match chosen {
+        Some(failure) => format!("{}: {}", failure.candidate, failure.error),
+        None => "no candidate Tesseract libraries were probed".to_owned(),
+    }
+}
+
 fn load_tesseract() -> Result<&'static TesseractLib, String> {
     let mut cached = LOADED_LIBRARY.lock();
     if let Some(lib) = *cached {
         return Ok(lib);
     }
 
-    let mut last_error = String::new();
+    let mut failures = Vec::new();
     for &soname in CANDIDATE_SONAMES {
         let Ok(c_name) = CString::new(soname) else {
             continue;
@@ -274,7 +314,11 @@ fn load_tesseract() -> Result<&'static TesseractLib, String> {
                 *cached = Some(leaked);
                 return Ok(leaked);
             }
-            Err(error) => last_error = format!("{soname}: {error}"),
+            Err(error) => failures.push(CandidateFailure {
+                candidate_missing: is_candidate_missing(soname, &error),
+                candidate: soname.to_owned(),
+                error,
+            }),
         }
     }
 
@@ -282,20 +326,26 @@ fn load_tesseract() -> Result<&'static TesseractLib, String> {
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             continue;
         };
+        let display = path.display().to_string();
         match try_open_library(&c_path) {
             Ok(lib) => {
                 let leaked: &'static TesseractLib = Box::leak(Box::new(lib));
                 *cached = Some(leaked);
                 return Ok(leaked);
             }
-            Err(error) => last_error = format!("{}: {error}", path.display()),
+            Err(error) => failures.push(CandidateFailure {
+                candidate_missing: is_candidate_missing(&display, &error),
+                candidate: display,
+                error,
+            }),
         }
     }
 
+    let detail = select_load_error(&failures);
     Err(format!(
-        "could not load Tesseract OCR library ({last_error}); install Tesseract and English language data \
+        "could not load Tesseract OCR library ({detail}); install Tesseract and English language data \
          (for example: Ubuntu/Debian libtesseract5 + tesseract-ocr-eng, Fedora tesseract + tesseract-langpack-eng, \
-         Arch tesseract + tesseract-data-eng)"
+         Arch tesseract + tesseract-data-eng, openSUSE tesseract-ocr + tesseract-ocr-traineddata-english)"
     ))
 }
 
@@ -404,6 +454,108 @@ impl Drop for ResultIterator<'_> {
     }
 }
 
+/// Maps a POSIX locale tag (such as `fr_CA.UTF-8`) to its Tesseract language code.
+fn locale_to_tesseract_lang(locale: &str) -> Option<&'static str> {
+    let primary = locale
+        .split(['.', '@'])
+        .next()?
+        .split(['_', '-'])
+        .next()?
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "de" => Some("deu"),
+        "en" => Some("eng"),
+        "es" => Some("spa"),
+        "fr" => Some("fra"),
+        "it" => Some("ita"),
+        "ja" => Some("jpn"),
+        "ko" => Some("kor"),
+        "nl" => Some("nld"),
+        "pl" => Some("pol"),
+        "pt" => Some("por"),
+        "ru" => Some("rus"),
+        "sv" => Some("swe"),
+        "uk" => Some("ukr"),
+        "zh" => {
+            if locale.to_ascii_uppercase().contains("TW")
+                || locale.to_ascii_uppercase().contains("HK")
+            {
+                Some("chi_tra")
+            } else {
+                Some("chi_sim")
+            }
+        }
+        _ => None,
+    }
+}
+
+fn current_locale_tesseract_lang() -> Option<&'static str> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(var) {
+            if let Some(lang) = locale_to_tesseract_lang(&value) {
+                return Some(lang);
+            }
+        }
+    }
+    None
+}
+
+fn tessdata_search_dirs() -> Vec<PathBuf> {
+    if let Some(prefix) = std::env::var_os("TESSDATA_PREFIX") {
+        if !prefix.is_empty() {
+            let prefix = PathBuf::from(prefix);
+            let nested = prefix.join("tessdata");
+            return vec![prefix, nested];
+        }
+    }
+    let mut dirs: Vec<PathBuf> = STANDARD_TESSDATA_DIRS.iter().map(PathBuf::from).collect();
+    // Debian/Ubuntu place tessdata under `/usr/share/tesseract-ocr/<major>/tessdata`.
+    if let Ok(entries) = std::fs::read_dir("/usr/share/tesseract-ocr") {
+        let mut versioned: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path().join("tessdata"))
+            .filter(|path| path.is_dir())
+            .collect();
+        versioned.sort();
+        versioned.reverse();
+        dirs.extend(versioned);
+    }
+    dirs
+}
+
+/// Discovers installed non-English `.traineddata` languages in `dirs`, preferring
+/// `preferred` (if present) and skipping auxiliary non-OCR models like `osd`.
+fn discover_fallback_languages(dirs: &[PathBuf], preferred: Option<&str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut languages = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let Some(lang) = name.strip_suffix(".traineddata") else {
+                continue;
+            };
+            if lang.is_empty() || matches!(lang, "eng" | "osd" | "equ" | "snum") {
+                continue;
+            }
+            if seen.insert(lang.to_owned()) {
+                languages.push(lang.to_owned());
+            }
+        }
+    }
+    languages.sort_by(|a, b| {
+        let a_pref = preferred.is_some_and(|pref| pref == a);
+        let b_pref = preferred.is_some_and(|pref| pref == b);
+        b_pref.cmp(&a_pref).then_with(|| a.cmp(b))
+    });
+    languages
+}
+
 pub struct Recognizer {
     api: TessHandle,
 }
@@ -418,15 +570,27 @@ impl Recognizer {
         };
         let handle = TessHandle { lib, raw };
         // SAFETY: `handle.raw` is valid; null datapath uses Tesseract's default search path.
-        let status = unsafe { (lib.init3)(handle.raw.as_ptr(), ptr::null(), c"eng".as_ptr()) };
-        if status != 0 {
-            return Err(
-                "could not initialize Tesseract OCR for English ('eng'); install English language data \
-                 (tesseract-ocr-eng, tesseract-langpack-eng, or tesseract-data-eng)"
-                    .to_owned(),
-            );
+        if unsafe { (lib.init3)(handle.raw.as_ptr(), ptr::null(), c"eng".as_ptr()) } == 0 {
+            return Ok(Self { api: handle });
         }
-        Ok(Self { api: handle })
+
+        let preferred = current_locale_tesseract_lang();
+        for lang in discover_fallback_languages(&tessdata_search_dirs(), preferred) {
+            let Ok(c_lang) = CString::new(lang) else {
+                continue;
+            };
+            // SAFETY: `handle.raw` is valid and `c_lang` is NUL-terminated.
+            if unsafe { (lib.init3)(handle.raw.as_ptr(), ptr::null(), c_lang.as_ptr()) } == 0 {
+                return Ok(Self { api: handle });
+            }
+        }
+
+        Err(
+            "could not initialize Tesseract OCR language data; install English language data \
+             (tesseract-ocr-eng, tesseract-langpack-eng, tesseract-data-eng, or \
+             tesseract-ocr-traineddata-english)"
+                .to_owned(),
+        )
     }
 
     pub fn recognize(&mut self, image: &Pixmap) -> Result<Vec<TextLine>, String> {
@@ -561,6 +725,45 @@ impl Analyzer for Recognizer {
                 Vec::new()
             }
         }
+    }
+
+    fn try_text_in(&mut self, image: &Pixmap, area: IRect) -> Result<Vec<TextLine>, String> {
+        self.recognize_area(image, area)
+    }
+}
+
+/// Defers `libtesseract` loading and language initialization until OCR is invoked.
+///
+/// Initialization failures are not cached, so installing Tesseract later enables
+/// Text Replace without restarting the editor.
+#[derive(Default)]
+pub struct LazyRecognizer {
+    inner: Option<Recognizer>,
+}
+
+impl LazyRecognizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Analyzer for LazyRecognizer {
+    fn text_in(&mut self, image: &Pixmap, area: IRect) -> Vec<TextLine> {
+        match self.try_text_in(image, area) {
+            Ok(lines) => lines,
+            Err(error) => {
+                eprintln!("Linux OCR failed: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn try_text_in(&mut self, image: &Pixmap, area: IRect) -> Result<Vec<TextLine>, String> {
+        let recognizer = match self.inner.as_mut() {
+            Some(recognizer) => recognizer,
+            None => self.inner.insert(Recognizer::new()?),
+        };
+        recognizer.recognize_area(image, area)
     }
 }
 
@@ -736,6 +939,114 @@ mod tests {
                 })
             ),
             "recognized sensitive text should produce an editable redaction"
+        );
+    }
+
+    #[test]
+    fn select_load_error_preserves_dependency_or_symbol_failures_over_missing_candidates() {
+        assert!(is_candidate_missing(
+            "libtesseract.so.5",
+            "libtesseract.so.5: cannot open shared object file: No such file or directory"
+        ));
+        assert!(
+            !is_candidate_missing(
+                "libtesseract.so.5",
+                "liblept.so.5: cannot open shared object file: No such file or directory"
+            ),
+            "missing transitive dependency must not be classified as candidate missing"
+        );
+        assert!(!is_candidate_missing(
+            "libtesseract.so.5",
+            "missing symbol TessBaseAPIInit3: undefined symbol"
+        ));
+
+        let missing_only = vec![
+            CandidateFailure {
+                candidate: "libtesseract.so.5".to_owned(),
+                error:
+                    "libtesseract.so.5: cannot open shared object file: No such file or directory"
+                        .to_owned(),
+                candidate_missing: true,
+            },
+            CandidateFailure {
+                candidate: "libtesseract.so".to_owned(),
+                error: "libtesseract.so: cannot open shared object file: No such file or directory"
+                    .to_owned(),
+                candidate_missing: true,
+            },
+        ];
+        assert!(
+            select_load_error(&missing_only).starts_with("libtesseract.so.5:"),
+            "all-missing fallback should report the primary SONAME, not unversioned libtesseract.so"
+        );
+
+        let mixed = vec![
+            CandidateFailure {
+                candidate: "libtesseract.so.5".to_owned(),
+                error: "liblept.so.5: cannot open shared object file: No such file or directory"
+                    .to_owned(),
+                candidate_missing: false,
+            },
+            CandidateFailure {
+                candidate: "libtesseract.so".to_owned(),
+                error: "libtesseract.so: cannot open shared object file: No such file or directory"
+                    .to_owned(),
+                candidate_missing: true,
+            },
+        ];
+        assert!(
+            select_load_error(&mixed).contains("liblept.so.5"),
+            "transitive dependency error must not be overwritten by later missing candidates"
+        );
+    }
+
+    #[test]
+    fn discover_fallback_languages_prefers_locale_and_skips_non_ocr_models() {
+        assert_eq!(locale_to_tesseract_lang("fr_CA.UTF-8"), Some("fra"));
+        assert_eq!(locale_to_tesseract_lang("de_DE@euro"), Some("deu"));
+        assert_eq!(locale_to_tesseract_lang("zh_TW.UTF-8"), Some("chi_tra"));
+        assert_eq!(locale_to_tesseract_lang("zh_CN.UTF-8"), Some("chi_sim"));
+        assert_eq!(locale_to_tesseract_lang("C"), None);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in [
+            "eng.traineddata",
+            "osd.traineddata",
+            "equ.traineddata",
+            "snum.traineddata",
+            "deu.traineddata",
+            "fra.traineddata",
+            "spa.traineddata",
+            "readme.txt",
+        ] {
+            std::fs::write(dir.path().join(name), b"").expect("create fake traineddata");
+        }
+        assert_eq!(
+            discover_fallback_languages(&[dir.path().to_path_buf()], Some("fra")),
+            vec!["fra", "deu", "spa"]
+        );
+        assert_eq!(
+            discover_fallback_languages(&[dir.path().to_path_buf()], None),
+            vec!["deu", "fra", "spa"]
+        );
+    }
+
+    #[test]
+    fn lazy_recognizer_defers_initialization_until_use() {
+        let mut lazy = LazyRecognizer::new();
+        assert!(lazy.inner.is_none());
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/images/editor.png");
+        let document = jiffshot_doc::io::open(&path).expect("editor screenshot should load");
+        let lines = lazy
+            .try_text_in(document.background(), IRect::new(400, 300, 300, 100))
+            .expect("lazy OCR should initialize on first use");
+        assert!(lazy.inner.is_some());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.text.to_ascii_lowercase().contains("capture")),
+            "lazy OCR should recognize text; got {lines:?}"
         );
     }
 }

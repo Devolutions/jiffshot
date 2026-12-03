@@ -29,9 +29,11 @@ Portable tar.gz:
   Desktop and MIME files are included but are not installed automatically.
   Tesseract and Leptonica are optional: the app starts and non-OCR features
   work without them. OCR actions report an installation hint when unavailable.
-  Install your distribution's Tesseract runtime and English language data
-  to enable OCR; do not symlink another distribution's Leptonica SONAME.
-  The DEB, RPM and Arch packages install OCR dependencies automatically.
+  Install your distribution's Tesseract runtime and language data to enable
+  OCR; do not symlink another distribution's Leptonica SONAME.
+  The DEB and RPM packages declare Tesseract as Recommends (installed by
+  default unless weak dependencies are disabled) and the Arch PKGBUILD lists
+  it in optdepends.
 
 Debian / Ubuntu:
   sudo apt install ./jiffshot_VERSION_amd64.deb
@@ -106,8 +108,8 @@ Portable runtime dependencies on Ubuntu 24.04:
     gstreamer1.0-pulseaudio
   Optional OCR:
     sudo apt install libtesseract5 tesseract-ocr-eng
-  (The native .deb resolves its exact ELF dependencies automatically and declares
-  libtesseract5 and tesseract-ocr-eng for runtime-loaded OCR.)
+  (The native .deb resolves its exact ELF dependencies automatically and
+  recommends libtesseract5 and tesseract-ocr-eng for runtime-loaded OCR.)
 
 Linux recording dependencies:
   Recording needs pipewiresrc, videoconvert, x264enc, h264parse, and mp4mux.

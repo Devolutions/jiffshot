@@ -39,10 +39,17 @@ pub struct Recognizer;
 
 impl Analyzer for Recognizer {
     fn text_in(&mut self, image: &Pixmap, area: IRect) -> Vec<TextLine> {
-        let Some(area) = area.intersect(&IRect::of_size(image.width(), image.height())) else { return Vec::new() };
-        let Some(part) = jiffshot_doc::raster::extract(image, area) else { return Vec::new() };
-        recognize(&part)
-            .unwrap_or_default()
+        self.try_text_in(image, area).unwrap_or_default()
+    }
+
+    fn try_text_in(&mut self, image: &Pixmap, area: IRect) -> Result<Vec<TextLine>, String> {
+        let Some(area) = area.intersect(&IRect::of_size(image.width(), image.height())) else {
+            return Ok(Vec::new());
+        };
+        let Some(part) = jiffshot_doc::raster::extract(image, area) else {
+            return Ok(Vec::new());
+        };
+        Ok(recognize(&part)?
             .into_iter()
             .map(|mut l| {
                 l.area.x += area.x;
@@ -53,6 +60,6 @@ impl Analyzer for Recognizer {
                 }
                 l
             })
-            .collect()
+            .collect())
     }
 }

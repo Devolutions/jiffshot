@@ -349,8 +349,15 @@ Describe 'Package contents' -Tag PackageContent {
                 (Invoke-JiffshotNativeCommand -Command @('dpkg-deb', '-f', $artifact, 'Version', 'Architecture')).Stdout |
                     Should -BeExactly "Version: $($script:Version)`nArchitecture: $($script:DebArch)`n"
                 $depends = (Invoke-JiffshotNativeCommand -Command @('dpkg-deb', '-f', $artifact, 'Depends')).Stdout
-                foreach ($dependency in 'libc6', 'libfontconfig1', 'libtesseract5', 'libx11-6', 'libgtk-3-0t64', 'tesseract-ocr-eng', 'gstreamer1.0-pipewire') {
+                foreach ($dependency in 'libc6', 'libfontconfig1', 'libx11-6', 'libgtk-3-0t64', 'gstreamer1.0-pipewire') {
                     $depends | Should -BeLikeExactly "*$dependency*"
+                }
+                foreach ($optional in 'libtesseract5', 'tesseract-ocr-eng') {
+                    $depends | Should -Not -BeLikeExactly "*$optional*"
+                }
+                $recommends = (Invoke-JiffshotNativeCommand -Command @('dpkg-deb', '-f', $artifact, 'Recommends')).Stdout
+                foreach ($recommended in 'libtesseract5', 'tesseract-ocr-eng') {
+                    $recommends | Should -BeLikeExactly "*$recommended*"
                 }
                 $info = [System.Diagnostics.ProcessStartInfo]::new('dpkg-deb')
                 foreach ($argument in '--fsys-tarfile', $artifact) { $info.ArgumentList.Add($argument) }
@@ -381,11 +388,15 @@ Describe 'Package contents' -Tag PackageContent {
                 (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--queryformat', '%{LICENSE}', $artifact)).Stdout |
                     Should -BeExactly 'MIT OR Apache-2.0'
                 $requires = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--requires', $artifact)).Stdout
-                foreach ($dependency in 'libfontconfig.so.1()(64bit)', 'libX11.so.6()(64bit)', 'gtk3', 'tesseract', 'tesseract-langpack-eng', 'pipewire-gstreamer') {
+                foreach ($dependency in 'libfontconfig.so.1()(64bit)', 'libX11.so.6()(64bit)', 'gtk3', 'pipewire-gstreamer') {
                     $requires.Contains($dependency) | Should -BeTrue -Because $dependency
                 }
-                foreach ($forbidden in 'liblept.so.5', 'libleptonica.so.6', 'libtesseract.so') {
-                    $requires.Contains($forbidden) | Should -BeFalse -Because "RPM must not pin $forbidden"
+                foreach ($forbidden in 'liblept.so.5', 'libleptonica.so.6', 'libtesseract.so', 'tesseract', 'tesseract-langpack-eng') {
+                    $requires.Contains($forbidden) | Should -BeFalse -Because "RPM must not hard-require $forbidden"
+                }
+                $recommends = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--recommends', $artifact)).Stdout
+                foreach ($recommended in 'tesseract', 'tesseract-langpack-eng') {
+                    $recommends.Contains($recommended) | Should -BeTrue -Because "RPM should recommend $recommended"
                 }
                 $modes = @{}
                 $listing = (Invoke-JiffshotNativeCommand -Command @('rpm', '-qp', '--queryformat', "[%{FILENAMES} %{FILEMODES:perms}`n]", $artifact)).Stdout

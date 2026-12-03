@@ -622,6 +622,17 @@ jobs:
               pwsh -NoProfile -File /work/package/linux/validate-installed.ps1 -Arch "$4" -StaticHost
               jiffshot --version
               jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"
+              if jiffshot --ocr /work/docs/images/editor.png > /tmp/ocr-missing.txt 2>&1; then
+                echo "Expected OCR to fail cleanly before optional OCR packages are installed." >&2
+                cat /tmp/ocr-missing.txt >&2
+                exit 1
+              fi
+              grep -F "could not load Tesseract OCR library" /tmp/ocr-missing.txt
+              if [ "$1" = deb ]; then
+                apt-get -o Acquire::Retries=3 install --no-install-recommends -y libtesseract5 tesseract-ocr-eng
+              else
+                dnf install --setopt=install_weak_deps=False -y tesseract tesseract-langpack-eng
+              fi
               ocr_output=$(jiffshot --ocr /work/docs/images/editor.png)
               printf "%s\n" "$ocr_output" | grep -qi capture
               grep -F "application/x-jiffshot=" /usr/share/applications/mimeinfo.cache
@@ -700,6 +711,13 @@ jobs:
               pwsh -NoProfile -File /work/package/linux/validate-installed.ps1 -Arch x64 -StaticHost
               jiffshot --version
               jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"
+              if jiffshot --ocr /work/docs/images/editor.png > /tmp/ocr-missing.txt 2>&1; then
+                echo "Expected OCR to fail cleanly before optional OCR packages are installed." >&2
+                cat /tmp/ocr-missing.txt >&2
+                exit 1
+              fi
+              grep -F "could not load Tesseract OCR library" /tmp/ocr-missing.txt
+              pacman -S --noconfirm --needed tesseract tesseract-data-eng
               ocr_output=$(jiffshot --ocr /work/docs/images/editor.png)
               printf "%s\n" "$ocr_output" | grep -qi capture
               for element in jpegenc pngenc mp4mux x264enc h264parse aacparse \

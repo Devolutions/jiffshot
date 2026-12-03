@@ -558,12 +558,7 @@ pub(crate) fn run() -> Result<()> {
             }
         };
         let mut editor = Editor::new(document);
-        match ocr::Recognizer::new() {
-            Ok(recognizer) => editor.analyzer = Some(Box::new(recognizer)),
-            Err(error) => {
-                initial_status = format!("{initial_status} OCR unavailable: {error}");
-            }
-        }
+        editor.analyzer = Some(Box::new(ocr::LazyRecognizer::new()));
         *canvas::EDITOR.lock() = Some(editor);
 
         let view = ui::canvas_view::CanvasView::new(scope)?;
@@ -643,6 +638,8 @@ pub(crate) fn run() -> Result<()> {
             if flags & ui::canvas_view::FLAG_CHANGED != 0 {
                 editor_controls.synchronize();
                 if let Some(error) = canvas::take_resize_error() {
+                    changed_status.set_if_changed(error);
+                } else if let Some(error) = canvas::take_analyzer_error() {
                     changed_status.set_if_changed(error);
                 } else {
                     changed_status.set_if_changed("Document changed".to_owned());
