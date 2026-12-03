@@ -413,7 +413,7 @@ jobs:
             exit 1
           fi
           dbus-run-session -- pwsh -NoLogo -NoProfile -File app/tests/linux_selection_e2e.ps1 \
-            -Binary "$root/jiffshot" -RuntimeDir "$root"
+            -Binary "$root/jiffshot" -RuntimeDir "$root" -WithoutOcr
 
       - name: Package Ubuntu tar.gz and DEB
         run: pwsh -NoProfile -File package/linux/build.ps1 -Arch "${{ matrix.arch }}" -Format tar.gz,deb -StaticHost

@@ -546,6 +546,8 @@ sudo dnf install tesseract tesseract-langpack-eng
 sudo pacman -S --needed tesseract tesseract-data-eng
 ```
 
+For the portable `.tar.gz`, Tesseract and Leptonica are optional: Jiffshot starts and non-OCR features remain available without them. OCR actions report an installation hint if the library or English language data is missing. DEB, RPM and Arch packages install the OCR dependencies automatically; do not create compatibility symlinks for another distribution's `liblept` SONAME.
+
 The **Editor properties and effects** panel also provides controls to select all, clear the selection, duplicate, delete, group, ungroup, reorder, or flatten annotations. Keyboard shortcuts are `Ctrl+A` (select all), `Ctrl+D` (duplicate), `Delete`, `Ctrl+T` (flatten all), and `Ctrl+Shift+I/G/U/F/B/T` (invert selection, group, ungroup, bring forward, send backward, or flatten selected). Text fields keep their normal editing shortcuts.
 
 **Export…** saves the flattened document as PNG, JPEG, BMP, GIF, WebP or a single-page PDF, selected by the filename extension. Saving a `.jsd` separately keeps annotations editable.
@@ -809,10 +811,11 @@ pwsh package/linux/build.ps1 -Format rpm -OutputDir package/out/linux-rpm
 
 ```sh
 sudo pacman -S --needed gtk3 icu openssl fontconfig ttf-dejavu \
-  tesseract tesseract-data-eng \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
   gst-plugins-ugly gst-libav gst-plugin-pipewire \
   xdg-desktop-portal pipewire desktop-file-utils shared-mime-info hicolor-icon-theme
+# Optional OCR
+sudo pacman -S --needed tesseract tesseract-data-eng
 ```
 
 On a stock Omarchy installation, most of these are already present and typically only `gst-plugins-ugly` is needed for H.264 recording. An AUR-ready `jiffshot-bin` template is provided in [`package/linux/PKGBUILD`](package/linux/PKGBUILD); render it with `pwsh package/linux/render-pkgbuild.ps1 -OutputPath PKGBUILD -TarballX64 <tarball>` and build/install with `makepkg -si`. CI builds and verifies this Arch package—including `ldd`, `--ocr`, GStreamer plugins, desktop/MIME registration, and removal—in an `archlinux:latest` container.

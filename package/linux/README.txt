@@ -27,6 +27,11 @@ Portable tar.gz:
   The directory can be relocated, including to paths containing spaces.
   Add its bin directory to PATH to use "jiffshot" and "jiffshot-cli" from a terminal.
   Desktop and MIME files are included but are not installed automatically.
+  Tesseract and Leptonica are optional: the app starts and non-OCR features
+  work without them. OCR actions report an installation hint when unavailable.
+  Install your distribution's Tesseract runtime and English language data
+  to enable OCR; do not symlink another distribution's Leptonica SONAME.
+  The DEB, RPM and Arch packages install OCR dependencies automatically.
 
 Debian / Ubuntu:
   sudo apt install ./jiffshot_VERSION_amd64.deb
@@ -72,10 +77,11 @@ Arch Linux / Omarchy:
     makepkg -si
   Or install the runtime dependencies and run the portable tar.gz directly:
     sudo pacman -S --needed gtk3 icu openssl fontconfig ttf-dejavu \
-      tesseract tesseract-data-eng \
       gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
       gst-plugins-ugly gst-libav gst-plugin-pipewire \
       xdg-desktop-portal pipewire desktop-file-utils shared-mime-info hicolor-icon-theme
+  Optional OCR:
+    sudo pacman -S --needed tesseract tesseract-data-eng
   On a stock Omarchy installation, most of these packages are already present
   and typically only gst-plugins-ugly is needed for H.264 recording (x264enc).
   Arch's gst-plugins-bad provides fdkaacenc for AAC audio encoding.
@@ -93,11 +99,13 @@ for the Linux app CLI, or "jiffshot-cli --help" for the JSON automation client
 
 Portable runtime dependencies on Ubuntu 24.04:
   sudo apt install libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
-    libtesseract5 libfontconfig1 libice6 libsm6 libx11-6 \
+    libfontconfig1 libice6 libsm6 libx11-6 \
     libxcursor1 libxi6 libxrandr2 libgtk-3-0t64 libicu74 libssl3t64 fonts-dejavu-core \
-    tesseract-ocr-eng gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire \
     gstreamer1.0-pulseaudio
+  Optional OCR:
+    sudo apt install libtesseract5 tesseract-ocr-eng
   (The native .deb resolves its exact ELF dependencies automatically and declares
   libtesseract5 and tesseract-ocr-eng for runtime-loaded OCR.)
 
