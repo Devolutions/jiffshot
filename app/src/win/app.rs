@@ -4860,6 +4860,26 @@ impl App {
         self.shareable_files(&self.library_targets(path))
     }
 
+    fn copy_capture_paths(&mut self, targets: &[PathBuf]) {
+        let result = library::file_paths_text(targets).and_then(|text| {
+            #[cfg(any(windows, target_os = "macos"))]
+            let copied = jiffshot_capture::clipboard::copy_text(&text, winutil::main_hwnd())
+                .map_err(|error| error.to_string());
+            // On Linux the editor keeps the clipboard owner alive for paste requests.
+            #[cfg(target_os = "linux")]
+            let copied = crate::linux::copy_clipboard_text(text);
+            copied
+        });
+        match result {
+            Ok(()) => self.set_status(format!(
+                "Copied {} file path{} to the clipboard",
+                targets.len(),
+                if targets.len() == 1 { "" } else { "s" }
+            )),
+            Err(error) => self.set_status(format!("Copy file paths failed: {error}")),
+        }
+    }
+
     /// Pin, close, delete, rename, tag, select, copy or reveal library items.
     pub fn library_action(&mut self, path: &Path, what: &str, value: Option<String>) {
         let targets = self.library_targets(path);
@@ -4897,6 +4917,7 @@ impl App {
             }
             #[cfg(windows)]
             "copy" => return self.copy_captures(&targets),
+            "copy-paths" => return self.copy_capture_paths(&targets),
             "pin" => {
                 let pin = match jiffshot_capture::library::read_meta_checked(path) {
                     Ok(meta) => !meta.is_some_and(|meta| meta.pinned),
