@@ -424,6 +424,10 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                 }))
                 .command(on(|m| m.copy()))
                 .into(),
+            MenuItem::el()
+                .header("Copy file paths")
+                .command(on(|m| m.copy_file_paths()))
+                .into(),
             Separator::el().into(),
             MenuItem::el()
                 .header("Pin / unpin")

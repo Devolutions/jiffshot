@@ -442,6 +442,31 @@ impl LibraryItemViewModel for Item {
         self.act("copy", None);
         Ok(())
     }
+
+    fn copy_file_paths(&mut self) -> Result<()> {
+        self.act("copy-paths", None);
+        Ok(())
+    }
+}
+
+/// Format the saved capture paths themselves, without rendering edited copies.
+pub(crate) fn file_paths_text(paths: &[PathBuf]) -> std::result::Result<String, String> {
+    let paths = paths
+        .iter()
+        .map(|path| {
+            let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+            let text = absolute
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "a file path contains invalid Unicode")?;
+            if text.contains(['\r', '\n']) {
+                return Err("a file path contains a line break".to_owned());
+            }
+            Ok(text)
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    Ok(paths.join(newline))
 }
 
 fn cache_dir() -> PathBuf {
@@ -573,6 +598,33 @@ mod tests {
     use super::*;
     use jiffshot_capture::library::CaptureKind;
     use jiffshot_capture::Rect;
+
+    #[test]
+    fn copied_paths_preserve_spaces_unicode_and_platform_line_endings() {
+        let paths = [PathBuf::from("capture 雪.png"), PathBuf::from("recording.mp4")];
+        let cwd = std::env::current_dir().unwrap();
+        let first = cwd.join("capture 雪.png");
+        let second = cwd.join("recording.mp4");
+        assert_eq!(file_paths_text(&paths[..1]).unwrap(), first.to_str().unwrap());
+        assert_eq!(
+            file_paths_text(&paths).unwrap(),
+            if cfg!(windows) {
+                format!("{}\r\n{}", first.display(), second.display())
+            } else {
+                format!("{}\n{}", first.display(), second.display())
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_paths_reject_unrepresentable_names() {
+        use std::os::unix::ffi::OsStrExt;
+
+        assert!(file_paths_text(&[PathBuf::from("capture\n2.png")]).is_err());
+        let invalid = std::ffi::OsStr::from_bytes(b"capture\xff.png");
+        assert!(file_paths_text(&[PathBuf::from(invalid)]).is_err());
+    }
 
     fn entry(
         name: &str,

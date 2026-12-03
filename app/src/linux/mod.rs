@@ -3,6 +3,7 @@ mod autostart;
 mod capture;
 pub(crate) mod capture_window;
 mod clipboard;
+pub(crate) use clipboard::copy_text as copy_clipboard_text;
 pub(crate) mod control;
 mod editor;
 mod file_dialog;
