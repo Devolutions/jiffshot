@@ -3538,6 +3538,36 @@ mod tests {
         );
     }
 
+    // Observe the encoder input, downstream of both pause retiming and annotation rendering.
+    fn recorded_frame_at_or_after(pipeline: &gst::Pipeline) -> impl Fn(u64) -> u64 {
+        let pad = pipeline
+            .by_name("recording-video-converter")
+            .and_then(|converter| converter.static_pad("src"))
+            .and_then(|src| src.peer())
+            .expect("recording test pipeline must feed the video encoder");
+        let (send, frames) = std::sync::mpsc::channel();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, probe| {
+            if let Some(pts) = probe.buffer().and_then(|buffer| buffer.pts()) {
+                let _ = send.send(pts.mseconds());
+            }
+            gst::PadProbeReturn::Ok
+        })
+        .expect("observe recording frames");
+        move |target_ms| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let pts = frames
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|error| {
+                        panic!("waiting for recording frame at {target_ms} ms: {error}")
+                    });
+                if pts >= target_ms {
+                    return pts;
+                }
+            }
+        }
+    }
+
     #[test]
     fn live_annotations_render_and_captions_follow_pause_and_clear() {
         gst::init().expect("GStreamer should initialize");
@@ -3564,12 +3594,14 @@ mod tests {
         let pipeline = recording_pipeline(source, &path).expect("recording pipeline");
         let (commands, receiver) = async_channel::bounded(8);
         let (states, observed) = std::sync::mpsc::channel();
+        let frame_at = recorded_frame_at_or_after(&pipeline);
         let controller = std::thread::spawn(move || {
             assert_eq!(
                 observed.recv_timeout(Duration::from_secs(5)).unwrap(),
                 RecordingState::Recording
             );
-            std::thread::sleep(Duration::from_millis(350));
+            let first = frame_at(0);
+            let before = frame_at(first + 150);
             let (result, response) = std::sync::mpsc::channel();
             commands
                 .send_blocking(RecordingCommand::Annotate {
@@ -3594,7 +3626,7 @@ mod tests {
                 .unwrap()
                 .expect("add annotation");
             assert_eq!(id, 1);
-            std::thread::sleep(Duration::from_millis(350));
+            let during = frame_at(start + 250);
             commands
                 .send_blocking(RecordingCommand::TogglePause)
                 .unwrap();
@@ -3618,15 +3650,16 @@ mod tests {
                 observed.recv_timeout(Duration::from_secs(5)).unwrap(),
                 RecordingState::Recording
             );
-            std::thread::sleep(Duration::from_millis(350));
+            let after = frame_at(end + 150);
+            frame_at(after + 100);
             commands.send_blocking(RecordingCommand::Stop).unwrap();
-            (start, end)
+            (start, end, [before - first, during - first, after - first])
         });
         let result = run_recording(&pipeline, receiver, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");
-        let (start, end) = controller.join().expect("controller should finish");
+        let (start, end, sample_times) = controller.join().expect("controller should finish");
         assert!(end > start + 200, "annotation interval: {start}..{end}");
         let RecordingRun::Finished(metadata) = result else {
             panic!("recording should have been saved");
@@ -3647,9 +3680,7 @@ mod tests {
             let offset = (100 * image.width() as usize + 140) * 4;
             image.data()[offset..offset + 3].to_vec()
         };
-        let before = color(start.saturating_sub(150));
-        let during = color(start + (end - start) / 2);
-        let after = color(end + 150);
+        let [before, during, after] = sample_times.map(color);
         assert!(before.iter().all(|channel| *channel < 50), "{before:?}");
         assert!(
             during[0] > 150 && during[1] < 70 && during[2] < 70,
@@ -3683,6 +3714,7 @@ mod tests {
         let pipeline = recording_pipeline(source, &path).expect("recording pipeline");
         let (commands, receiver) = async_channel::bounded(8);
         let (states, observed) = std::sync::mpsc::channel();
+        let frame_at = recorded_frame_at_or_after(&pipeline);
         let controller = std::thread::spawn(move || {
             let wait_state = |expected| {
                 assert_eq!(
@@ -3705,7 +3737,8 @@ mod tests {
                     .expect("marker should succeed")
             };
             wait_state(RecordingState::Recording);
-            std::thread::sleep(Duration::from_millis(350));
+            let first = frame_at(0);
+            frame_at(first + 150);
             let start = mark(Some("segment"), false);
             commands
                 .send_blocking(RecordingCommand::TogglePause)
@@ -3718,8 +3751,10 @@ mod tests {
                 .send_blocking(RecordingCommand::TogglePause)
                 .unwrap();
             wait_state(RecordingState::Recording);
-            std::thread::sleep(Duration::from_millis(250));
+            frame_at(paused_end + 150);
             let end = mark(Some("segment"), false);
+            // Sidecar publication clamps markers to the finalized video's duration.
+            frame_at(first + end + 100);
             commands.send_blocking(RecordingCommand::Stop).unwrap();
             (start, paused_start, paused_end, end)
         });

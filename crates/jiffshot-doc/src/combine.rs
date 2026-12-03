@@ -592,6 +592,56 @@ mod tests {
     }
 
     #[test]
+    fn combined_images_move_independently_over_transparent_background() {
+        use crate::editor::{Editor, Modifiers};
+
+        let images = [
+            raster::solid(40, 30, Rgba::RED).unwrap(),
+            raster::solid(30, 40, Rgba::YELLOW).unwrap(),
+        ];
+        let modifiers = Modifiers {
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        for arrangement in [
+            Arrangement::Horizontal,
+            Arrangement::Vertical,
+            Arrangement::Grid,
+        ] {
+            let doc = combine(&images, arrangement, 24.0, Rgba::TRANSPARENT).unwrap();
+            assert_eq!(doc.objects.len(), 2, "{arrangement:?}");
+            assert!(doc.background().pixels().iter().all(|pixel| pixel.alpha() == 0));
+            let first = doc.objects[0].rect().unwrap();
+            let second = doc.objects[1].rect().unwrap();
+            let id = doc.objects[0].id;
+            let mut editor = Editor::new(doc);
+            editor.set_tool(Tool::Move);
+            let start = first.center();
+            let end = start.offset(5.0, 7.0);
+            editor.pointer_down(start, modifiers, 2.0);
+            editor.pointer_move(end, modifiers);
+            editor.pointer_up(end, modifiers);
+
+            assert_eq!(editor.selected_ids(), vec![id], "{arrangement:?}");
+            assert_eq!(
+                editor.document().objects[0].rect(),
+                Some(first.offset(5.0, 7.0)),
+                "{arrangement:?}"
+            );
+            assert_eq!(editor.document().objects[1].rect(), Some(second), "{arrangement:?}");
+            let rendered = editor.document().flatten();
+            assert_eq!(
+                raster::pixel(&rendered, first.x0 as i32 + 1, first.y0 as i32 + 1),
+                Rgba::TRANSPARENT,
+                "moving the image must expose transparency, not baked-in pixels"
+            );
+            editor.undo();
+            assert_eq!(editor.document().objects[0].rect(), Some(first), "{arrangement:?}");
+        }
+    }
+
+    #[test]
     fn combine_rejects_invalid_gaps_and_unrepresentable_canvases() {
         let image = raster::solid(1, 1, Rgba::RED).unwrap();
         for gap in [-1.0, f32::NAN, f32::INFINITY, f32::MAX] {

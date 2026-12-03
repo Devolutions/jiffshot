@@ -129,7 +129,7 @@ pub(super) fn library_tile_for_selftest(scope: &AppScope, key: u64) -> Result<Wi
 }
 
 /// The Editor and Library tabs, capture and creation actions, the tool palette,
-/// the Properties and Effects toggles, Copy All and Share ▾.
+/// the Properties and Effects toggles, Copy image and Share ▾.
 fn top_bar(ctx: &Ctx) -> El<Border> {
     let (s, theme) = (ctx.sink, ctx.theme);
     let expanded = s.library_expanded;
@@ -166,7 +166,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
             .command(main_common::act(move || expanded.set_if_changed(library)))
     };
     // Panel toggles (`Properties`, `Effects`) keep their icon on narrow windows and
-    // show their text label when wide; action buttons (`Create`, `Copy All`, `Share`)
+    // show their text label when wide; action buttons (`Create`, `Copy image`, `Share`)
     // keep their text label on narrow windows and add their leading icon when wide.
     let toggle_content = move |path_data: &'static str, label: &str, active: rustolonia::Signal<bool>| {
         let icon = Path::el()
@@ -291,11 +291,11 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
         )
         .child(
             Button::el()
-                .name("CopyAllImage")
-                .content(action_content(vicons::COPY_SHEETS, "Copy All", false))
+                .name("CopyImage")
+                .content(action_content(vicons::COPY_SHEETS, "Copy image", false))
                 .padding((10.0, 5.0))
                 .corner_radius(4.0)
-                .tool_tip_tip(shortcut("Copy the whole image (Ctrl+Shift+C)"))
+                .tool_tip_tip(shortcut("Copy the whole image to the clipboard (Ctrl+Shift+C)"))
                 .command(main_common::command(s.copy_image_enabled.local(), |m| m.copy_image())),
         )
         .child(
@@ -450,7 +450,24 @@ fn focus_text(scope: &AppScope, editor: NodeRef<TextBox>) {
 /// Escape deselects; closing the window hides it (Jiffshot keeps running in
 /// the tray) except when Windows or the application is shutting down.
 fn wire_window(ctx: &Ctx, window: &Window) -> Result<()> {
-    window.clone().on_key_down(&ctx.scope, |args| {
+    let sink = ctx.sink;
+    window.clone().on_key_down(&ctx.scope, move |args| {
+        if args.handled {
+            return;
+        }
+        if sink.library_expanded.get_untracked() {
+            match args.key {
+                Key::Escape => {
+                    call(|m| m.clear_library_selection());
+                    args.handled = true;
+                }
+                Key::Back if args.key_modifiers.is_empty() => {
+                    call(|m| m.delete_library_selection());
+                    args.handled = true;
+                }
+                _ => {}
+            }
+        }
         if !args.handled && args.key == Key::Escape {
             run("deselect");
             args.handled = true;

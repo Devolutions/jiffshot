@@ -3493,6 +3493,7 @@ fn library_copy_script() -> Script {
     const CURRENT: &str = "current.png";
     const VIDEO: &str = "recording.mp4";
     let copied_files = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    let selected_order = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
     let original_video = Rc::new(RefCell::new(Vec::<u8>::new()));
     let mut script = Script(VecDeque::new());
 
@@ -3558,21 +3559,78 @@ fn library_copy_script() -> Script {
         1_000
     });
     let video_bytes = original_video.clone();
+    let saved_order = selected_order.clone();
     script.step(move |test| {
         let Some(Pasted::Files(files)) = clipboard::read(0).expect("read the video file URL") else {
             panic!("the recording was not copied as a file");
         };
         assert_eq!(files, [std::fs::canonicalize(library_fixture_path(VIDEO)).unwrap()]);
         assert_eq!(std::fs::read(&files[0]).unwrap(), *video_bytes.borrow());
-        for name in [POINTER, SAVED, VIDEO] {
-            library_fixture_item(&library_fixture_path(name)).model.run(|model| model.toggle_select());
+        let visible_order = sink()
+            .library
+            .get_untracked()
+            .into_iter()
+            .map(|item| item.fields.get_untracked().path_identity)
+            .filter(|path| {
+                [POINTER, SAVED, VIDEO]
+                    .iter()
+                    .any(|name| path == &library_fixture_path(name))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(visible_order.len(), 3, "the three copy fixtures must be visible");
+        let mut pick_order = visible_order;
+        pick_order.reverse();
+        for path in &pick_order {
+            library_fixture_item(path)
+                .model
+                .run(|model| model.toggle_select());
         }
+        let reselected = pick_order.remove(0);
+        library_fixture_item(&reselected)
+            .model
+            .run(|model| model.toggle_select());
+        assert_eq!(
+            sink().library_selected.get_untracked(),
+            2,
+            "deselecting a capture must remove only that capture"
+        );
+        for (index, path) in pick_order.iter().enumerate() {
+            let fields = library_fixture_item(path).fields.get_untracked();
+            assert!(
+                fields.is_selected,
+                "still-picked capture {path:?} lost its selection"
+            );
+            assert_eq!(
+                fields.selection_order,
+                index + 1,
+                "deselecting must close the selection-order gap"
+            );
+        }
+        library_fixture_item(&reselected)
+            .model
+            .run(|model| model.toggle_select());
+        pick_order.push(reselected);
+        for (index, path) in pick_order.iter().enumerate() {
+            let fields = library_fixture_item(path).fields.get_untracked();
+            assert!(
+                fields.is_selected,
+                "reselected capture {path:?} is not selected"
+            );
+            assert_eq!(
+                fields.selection_order,
+                index + 1,
+                "reselection must append the capture to pick order"
+            );
+        }
+        *saved_order.borrow_mut() = pick_order;
         test.line("library Copy represented a recording as a file");
         500
     });
-    script.step(|_| {
+    let order_for_copy = selected_order.clone();
+    script.step(move |_| {
         assert_eq!(sink().library_selected.get_untracked(), 3);
-        library_fixture_item(&library_fixture_path(POINTER)).model.run(|model| model.copy());
+        let first = order_for_copy.borrow()[0].clone();
+        library_fixture_item(&first).model.run(|model| model.copy());
         1_000
     });
     let saved_files = copied_files.clone();
@@ -3582,6 +3640,29 @@ fn library_copy_script() -> Script {
             panic!("the selected captures were not copied as files");
         };
         assert_eq!(files.len(), 3);
+        let actual_order = files
+            .iter()
+            .map(|path| {
+                path.file_stem()
+                    .expect("copied capture has a filename")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        let expected_order = selected_order
+            .borrow()
+            .iter()
+            .map(|path| {
+                path.file_stem()
+                    .expect("selected capture has a filename")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual_order, expected_order,
+            "bulk copy must preserve pick order after deselect/reselect"
+        );
         let tmp = test.path("tmp").canonicalize().unwrap();
         let pointer = files.iter().find(|path| path.file_name().is_some_and(|name| name == POINTER)).expect("copied pointer image");
         let saved = files.iter().find(|path| path.file_name().is_some_and(|name| name == SAVED)).expect("copied saved image");
@@ -3789,6 +3870,7 @@ fn library_drag_script() -> Script {
     const FIRST: &str = "first.png";
     const SECOND: &str = "second 雪.png";
     let fixture = Rc::new(RefCell::new(LibraryDragFixture::default()));
+    let selected_order = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
     let mut script = Script(VecDeque::new());
 
     let state = fixture.clone();
@@ -3850,15 +3932,44 @@ fn library_drag_script() -> Script {
         test.line("late preparation was discarded after button release");
         500
     });
-    script.step(|test| {
+    let saved_order = selected_order.clone();
+    script.step(move |test| {
         assert_eq!(super::canvas().expect("editor canvas").document_size(), (5, 4), "the next normal click did not recover");
         crate::app::act(|app| {
             app.open_path(&library_fixture_path(FIRST));
             app.resize_to(9, 8);
         }).expect("edit the first capture");
-        for name in [FIRST, SECOND] {
-            library_fixture_item(&library_fixture_path(name)).model.run(|model| model.toggle_select());
+        let mut pick_order = sink()
+            .library
+            .get_untracked()
+            .into_iter()
+            .map(|item| item.fields.get_untracked().path_identity)
+            .filter(|path| {
+                [FIRST, SECOND]
+                    .iter()
+                    .any(|name| path == &library_fixture_path(name))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pick_order.len(), 2, "both drag fixtures must be visible");
+        pick_order.reverse();
+        for path in &pick_order {
+            library_fixture_item(path)
+                .model
+                .run(|model| model.toggle_select());
         }
+        for (index, path) in pick_order.iter().enumerate() {
+            let fields = library_fixture_item(path).fields.get_untracked();
+            assert!(
+                fields.is_selected,
+                "picked drag capture {path:?} is not selected"
+            );
+            assert_eq!(
+                fields.selection_order,
+                index + 1,
+                "drag selection ordinal must follow pick order"
+            );
+        }
+        *saved_order.borrow_mut() = pick_order;
         test.line("normal clicks recovered after cancellation");
         500
     });
@@ -3885,6 +3996,29 @@ fn library_drag_script() -> Script {
             _ => None,
         }).collect::<Vec<_>>();
         assert_eq!(submissions.len(), 1, "the multi-file drag was not submitted exactly once: {events:?}");
+        let submitted_order = submissions[0]
+            .iter()
+            .map(|path| {
+                path.file_stem()
+                    .expect("dragged capture has a filename")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        let expected_order = selected_order
+            .borrow()
+            .iter()
+            .map(|path| {
+                path.file_stem()
+                    .expect("selected capture has a filename")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            submitted_order, expected_order,
+            "multi-file drag must preserve pick order"
+        );
         let observations = platform::native_file_drags();
         assert_eq!(observations.len(), 1, "expected one native drag session: {observations:?}");
         let observed = observations[0].as_ref().expect("the isolated receiver could not read the native drag");
@@ -4508,6 +4642,7 @@ fn library_script() -> Script {
     const RENAMED: &str = "Renamed 雪 100%.png";
     const RENAMED_CLOSED: &str = "Renamed again 雪.png";
     const DIRECT_RENAMED: &str = "Document source 雪.png";
+    let combine_order = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
     let mut script = Script(VecDeque::new());
     script.wait(800).step(|test| {
         let library = empty_scratch_library(test);
@@ -4575,10 +4710,39 @@ fn library_script() -> Script {
         test.line("tag filtering, persisted filter and filename search worked");
         400
     });
-    script.step(|_| {
-        for name in [FIRST, SECOND] {
-            library_fixture_item(&library_fixture_path(name)).model.run(|model| model.toggle_select());
+    let saved_combine_order = combine_order.clone();
+    script.step(move |_| {
+        let mut pick_order = sink()
+            .library
+            .get_untracked()
+            .into_iter()
+            .map(|item| item.fields.get_untracked().path_identity)
+            .filter(|path| {
+                [FIRST, SECOND]
+                    .iter()
+                    .any(|name| path == &library_fixture_path(name))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pick_order.len(), 2, "both combine fixtures must be visible");
+        pick_order.reverse();
+        for path in &pick_order {
+            library_fixture_item(path)
+                .model
+                .run(|model| model.toggle_select());
         }
+        for (index, path) in pick_order.iter().enumerate() {
+            let fields = library_fixture_item(path).fields.get_untracked();
+            assert!(
+                fields.is_selected,
+                "picked combine capture {path:?} is not selected"
+            );
+            assert_eq!(
+                fields.selection_order,
+                index + 1,
+                "combine selection ordinal must follow pick order"
+            );
+        }
+        *saved_combine_order.borrow_mut() = pick_order;
         400
     });
     script.step(|_| {
@@ -4599,10 +4763,51 @@ fn library_script() -> Script {
         test.line("multi-selection and bulk tagging persisted");
         500
     });
-    script.step(|test| {
-        assert_eq!(super::canvas().expect("editor canvas").document_size(), (189, 87));
-        assert_eq!(crate::canvas::with_editor(|editor| editor.document().objects.len()), Some(2));
-        library_fixture_item(&library_fixture_path(SECOND)).model.run(|model| model.open());
+    let expected_combine_order = combine_order.clone();
+    script.step(move |test| {
+        assert_eq!(
+            super::canvas().expect("editor canvas").document_size(),
+            (189, 87)
+        );
+        let combined_sizes = crate::canvas::with_editor(|editor| {
+            assert_eq!(
+                editor.tool(),
+                jiffshot_doc::editor::Tool::Move,
+                "Combine must immediately allow dragging image objects"
+            );
+            assert!(
+                editor.document().background().pixels().iter().all(|pixel| pixel.alpha() == 0),
+                "combined captures must have a transparent canvas"
+            );
+            editor
+                .document()
+                .objects
+                .iter()
+                .map(|object| {
+                    let rect = object.rect().expect("combined image object has bounds");
+                    (rect.width() as u32, rect.height() as u32)
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("combined document should be open");
+        let expected_sizes = expected_combine_order
+            .borrow()
+            .iter()
+            .map(|path| {
+                if path == &library_fixture_path(SECOND) {
+                    (57, 31)
+                } else {
+                    (54, 34)
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            combined_sizes, expected_sizes,
+            "combine must place image objects in pick order"
+        );
+        library_fixture_item(&library_fixture_path(SECOND))
+            .model
+            .run(|model| model.open());
         test.line("selected captures combined into two editable objects");
         500
     });

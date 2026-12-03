@@ -467,7 +467,11 @@ fn arrange_section(s: MainViewModelSink, theme: Theme) -> El<StackPanel> {
                 .child(chip("Backward").command(command(s.send_backward_enabled.local(), |m| m.send_backward())))
                 .child(chip("Back").command(command(s.send_to_back_enabled.local(), |m| m.send_to_back())))
                 .child(chip("Duplicate").command(command(s.duplicate_enabled.local(), |m| m.duplicate())))
-                .child(chip("Delete").command(command(s.delete_enabled.local(), |m| m.delete())))
+                .child(
+                    chip("Delete")
+                        .visible(move || !s.library_expanded.get())
+                        .command(command(s.delete_enabled.local(), |m| m.delete())),
+                )
                 .child(chip("Group").command(command(s.group_enabled.local(), |m| m.group())))
                 .child(chip("Ungroup").command(command(s.ungroup_enabled.local(), |m| m.ungroup())))
                 .child(chip("Flatten").command(command(s.flatten_selected_enabled.local(), |m| m.flatten_selected()))),

@@ -32,6 +32,7 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
         .margin((10.0, 6.0, 10.0, 0.0))
         .child(
             StackPanel::el()
+                .visible(move || s.library_selected.get() == 0)
                 .grid_column(2)
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
@@ -97,6 +98,50 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                         })),
                 ),
         )
+        .child({
+            let actions = StackPanel::el()
+                .visible(move || s.library_selected.get() > 0)
+                .grid_column(2)
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .child(
+                    TextBlock::el()
+                        .text(move || format!("{} selected", s.library_selected.get()))
+                        .font_size(11.0)
+                        .vertical_alignment(VerticalAlignment::Center),
+                );
+            #[cfg(any(windows, target_os = "macos"))]
+            let actions = actions.child(
+                small(Button::el().content(
+                    TextBlock::el().text(move || {
+                        format!("Copy {}", s.library_selected.get())
+                    }),
+                ))
+                    .command(act(|| super::main_common::call(|m| m.copy_library_selection())))
+                    .tool_tip_tip(crate::ui::shortcut(
+                        "Copy the selected captures in pick order (Ctrl+C in Library view)",
+                    )),
+            );
+            actions
+                .child(
+                    small(Button::el().content("Delete"))
+                        .command(act(|| super::main_common::call(|m| m.delete_library_selection())))
+                        .tool_tip_tip(crate::ui::shortcut(
+                            "Move the selected captures to the system trash (Delete in Library view)",
+                        )),
+                )
+                .child(
+                    small(Button::el().content("Combine"))
+                        .command(command(s.combine_selected_enabled.local(), |m| {
+                            m.combine_selected()
+                        })),
+                )
+                .child(
+                    small(Button::el().content("Clear"))
+                        .command(act(|| super::main_common::call(|m| m.clear_library_selection()))),
+                )
+        })
         .child(
             TextBlock::el()
                 .text("Library")
@@ -253,12 +298,12 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
         )
         .child(
             TextBlock::el()
-                .text("✓")
-                .font_size(16.0)
+                .text(move || fields.with(|f| f.selection_order.to_string()))
+                .font_size(12.0)
                 .font_weight(FontWeight::Bold)
                 .foreground(solid(WHITE))
                 .background(move || solid(brand_text(theme)))
-                .padding((4.0, 0.0))
+                .padding((5.0, 2.0))
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Bottom)
                 .visible(get(|f| f.is_selected)),
@@ -361,7 +406,22 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
         };
         vec![
             MenuItem::el()
-                .header("Copy")
+                .header(TextBlock::el().text(move || {
+                    let count = if fields.with(|f| f.is_selected) {
+                        s.library_selected.get().max(0) as usize
+                    } else {
+                        1
+                    };
+                    let noun = if count == 1 { "capture" } else { "captures" };
+                    let shortcut = if cfg!(any(windows, target_os = "macos"))
+                        && s.library_expanded.get()
+                    {
+                        " (Ctrl+C)"
+                    } else {
+                        ""
+                    };
+                    crate::ui::shortcut(&format!("Copy {count} {noun}{shortcut}"))
+                }))
                 .command(on(|m| m.copy()))
                 .into(),
             Separator::el().into(),
@@ -392,8 +452,19 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                 ))
                 .into(),
             MenuItem::el()
-                .header(crate::ui::shortcut("Pick (Ctrl+click)"))
+                .header(TextBlock::el().text(move || {
+                    crate::ui::shortcut(if fields.with(|f| f.is_selected) {
+                        "Unselect (Ctrl+click)"
+                    } else {
+                        "Select (Ctrl+click)"
+                    })
+                }))
                 .command(on(|m| m.toggle_select()))
+                .into(),
+            MenuItem::el()
+                .header("Clear selection")
+                .visible(move || s.library_selected.get() > 0)
+                .command(act(|| super::main_common::call(|m| m.clear_library_selection())))
                 .into(),
             MenuItem::el()
                 .header("Show in folder")
@@ -405,7 +476,20 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                 .command(on(|m| m.close()))
                 .into(),
             MenuItem::el()
-                .header("Delete")
+                .header(TextBlock::el().text(move || {
+                    let count = if fields.with(|f| f.is_selected) {
+                        s.library_selected.get().max(0) as usize
+                    } else {
+                        1
+                    };
+                    let noun = if count == 1 { "capture" } else { "captures" };
+                    let shortcut = if s.library_expanded.get() {
+                        " (Del)"
+                    } else {
+                        ""
+                    };
+                    format!("Delete {count} {noun}{shortcut}")
+                }))
                 .command(on(|m| m.delete()))
                 .into(),
         ]

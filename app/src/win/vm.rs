@@ -155,6 +155,8 @@ pub trait MainViewModel: Send + 'static {
     fn toggle_mute(&mut self) -> Result<()>;
     fn toggle_library_view(&mut self) -> Result<()>;
     fn combine_selected(&mut self) -> Result<()>;
+    fn copy_library_selection(&mut self) -> Result<()>;
+    fn delete_library_selection(&mut self) -> Result<()>;
     fn clear_library_selection(&mut self) -> Result<()>;
     fn show_closed(&mut self) -> Result<()>;
     fn reset_toolbar(&mut self) -> Result<()>;
@@ -1169,6 +1171,7 @@ pub struct LibraryItemFields {
     pub tags: String,
     pub info: String,
     pub is_selected: bool,
+    pub selection_order: usize,
     pub new_name: String,
     pub tag_text: String,
     pub unsaved: bool,
@@ -1189,6 +1192,7 @@ impl Default for LibraryItemFields {
             tags: String::new(),
             info: String::new(),
             is_selected: false,
+            selection_order: 0,
             new_name: String::new(),
             tag_text: String::new(),
             unsaved: false,
@@ -1250,6 +1254,9 @@ impl LibraryItemViewModelSink {
     }
     pub fn set_is_selected(&self, value: bool) -> Result<()> {
         self.0.update(move |f| f.is_selected = value)
+    }
+    pub fn set_selection_order(&self, value: usize) -> Result<()> {
+        self.0.update(move |f| f.selection_order = value)
     }
     pub fn set_new_name(&self, value: impl Into<String>) -> Result<()> {
         let value = value.into();

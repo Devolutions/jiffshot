@@ -223,6 +223,7 @@ pub struct Item {
     pub path: PathBuf,
     current: Arc<Mutex<bool>>,
     selected: Arc<Mutex<bool>>,
+    selection_order: Arc<Mutex<usize>>,
     unsaved: Arc<Mutex<bool>>,
     new_name: String,
     tag_text: String,
@@ -242,6 +243,7 @@ impl Item {
             entry,
             current: Arc::new(Mutex::new(current)),
             selected: Arc::new(Mutex::new(selected)),
+            selection_order: Arc::new(Mutex::new(0)),
             unsaved: Arc::new(Mutex::new(false)),
             thumb_height,
             thumbnail_modified: Arc::new(Mutex::new(thumbnail_modified)),
@@ -265,9 +267,14 @@ impl Item {
         {
             let current = *self.current.lock().expect("current lock poisoned");
             let selected = *self.selected.lock().expect("selection lock poisoned");
+            let selection_order = *self
+                .selection_order
+                .lock()
+                .expect("selection order lock poisoned");
             *self = previous.clone();
             self.set_current(current);
             self.set_selected(selected);
+            self.set_selection_order(selection_order);
         }
     }
 
@@ -292,6 +299,13 @@ impl Item {
         *self.selected.lock().unwrap() = value;
         if let Some(sink) = self.sink() {
             let _ = sink.set_is_selected(value);
+        }
+    }
+
+    pub fn set_selection_order(&self, value: usize) {
+        *self.selection_order.lock().unwrap() = value;
+        if let Some(sink) = self.sink() {
+            let _ = sink.set_selection_order(value);
         }
     }
 
@@ -352,6 +366,7 @@ impl LibraryItemViewModel for Item {
         sink.set_label(self.label())?;
         sink.set_is_current(*self.current.lock().unwrap())?;
         sink.set_is_selected(*self.selected.lock().unwrap())?;
+        sink.set_selection_order(*self.selection_order.lock().unwrap())?;
         sink.set_unsaved(*self.unsaved.lock().unwrap())?;
         sink.set_kind(if self.entry.is_video() {
             "Video"
