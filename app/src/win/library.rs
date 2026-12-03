@@ -399,7 +399,7 @@ impl LibraryItemViewModel for Item {
 
     fn open(&mut self) -> Result<()> {
         let path = self.path.clone();
-        app::post(move |app| app.open_path(&path));
+        app::post(move |app| app.open_in_editor(&path));
         Ok(())
     }
 

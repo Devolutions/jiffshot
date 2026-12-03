@@ -1885,6 +1885,16 @@ impl App {
         self.open_path_checked(path);
     }
 
+    /// Leaves the library view only once the current edits are safe and the new capture opened.
+    pub(crate) fn open_in_editor(&mut self, path: &Path) {
+        if let Err(error) = self.autosave_checked() {
+            return self.set_status(error);
+        }
+        if self.open_path_checked(path) {
+            self.show_editor_document();
+        }
+    }
+
     fn open_path_checked(&mut self, path: &Path) -> bool {
         if self.video.is_some() {
             if let Err(error) = self.autosave_checked() {
@@ -4329,7 +4339,7 @@ impl App {
                     }
                     self.load(Document::new(pm), None, None);
                     with_editor(|editor| editor.mark_unsaved());
-                    self.show_clipboard_document();
+                    self.show_editor_document();
                     self.set_status(format!("New image from the clipboard ({width} × {height})"));
                 } else {
                     self.set_status(
@@ -4338,14 +4348,7 @@ impl App {
                 }
             }
             Ok(Some(Pasted::Files(files))) => match files.first() {
-                Some(f) => {
-                    if let Err(error) = self.autosave_checked() {
-                        return self.set_status(error);
-                    }
-                    if self.open_path_checked(f) {
-                        self.show_clipboard_document();
-                    }
-                }
+                Some(f) => self.open_in_editor(f),
                 None => self.set_status("The clipboard has no image"),
             },
             Err(error) => self.set_status(format!("New from clipboard failed: {error}")),
@@ -4353,7 +4356,7 @@ impl App {
         }
     }
 
-    fn show_clipboard_document(&mut self) {
+    fn show_editor_document(&mut self) {
         if self.settings.library_view.expanded {
             self.library_view(|view| view.expanded = false);
         }
