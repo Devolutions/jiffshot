@@ -3792,14 +3792,7 @@ impl App {
     /// The flattened image as a temporary file named after the capture.
     fn temp_export(&mut self, ext: &str) -> std::result::Result<PathBuf, String> {
         let doc = with_editor(|e| e.document().clone()).ok_or("no document")?;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let path = crate::share::temporary_export_path(&self.stem(), ext)?;
-        #[cfg(windows)]
-        let path = {
-            let dir = std::env::temp_dir().join("Jiffshot share");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            dir.join(format!("{}.{ext}", self.stem()))
-        };
         io::export(&doc, &path)?;
         #[cfg(target_os = "macos")]
         {
@@ -4794,13 +4787,10 @@ impl App {
     #[cfg(windows)]
     /// An image capture as it looks now, including unsaved edits when it is
     /// open in the editor.
-    fn capture_pixmap(&self, path: &Path) -> Option<jiffshot_doc::Pixmap> {
-        if library::is_video(path) {
-            return None;
-        }
+    fn capture_pixmap(&self, path: &Path) -> std::result::Result<jiffshot_doc::Pixmap, String> {
         if self.source.as_deref() == Some(path) {
             if let Some(flat) = with_editor(|e| e.document().flatten()) {
-                return Some(flat);
+                return Ok(flat);
             }
         }
         library::render_image(path)
@@ -4810,39 +4800,12 @@ impl App {
     /// Files that stand for captures outside Jiffshot: edited images are
     /// flattened to PNGs in a scratch folder, the rest are the captures
     /// themselves.
-    pub fn shareable_files(&self, targets: &[PathBuf]) -> Vec<PathBuf> {
-        let scratch = jiffshot_capture::paths::local_dir().join("shared");
-        let mut used = std::collections::HashSet::new();
-        let mut files = Vec::new();
-        for t in targets.iter().filter(|t| t.exists()) {
-            let open_modified = self.source.as_ref() == Some(t)
-                && with_editor(|e| e.is_modified()).unwrap_or(false);
-            if library::is_video(t) || !(open_modified || library::has_edits(t)) {
-                files.push(t.clone());
-                continue;
-            }
-            let stem = t
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "capture".to_owned());
-            let mut name = format!("{stem}.png");
-            let mut n = 2;
-            while !used.insert(name.to_lowercase()) {
-                name = format!("{stem} ({n}).png");
-                n += 1;
-            }
-            let out = scratch.join(name);
-            let written = self
-                .capture_pixmap(t)
-                .and_then(|pm| jiffshot_doc::io::encode(&pm, jiffshot_doc::io::Format::Png, 0).ok())
-                .is_some_and(|bytes| {
-                    std::fs::create_dir_all(&scratch)
-                        .and_then(|()| std::fs::write(&out, bytes))
-                        .is_ok()
-                });
-            files.push(if written { out } else { t.clone() });
-        }
-        files
+    pub fn shareable_files(&self, targets: &[PathBuf]) -> std::result::Result<Vec<PathBuf>, String> {
+        let modified = self
+            .source
+            .as_deref()
+            .filter(|_| with_editor(|e| e.is_modified()).unwrap_or(false));
+        library::shareable_files(targets, modified, |path| self.capture_pixmap(path))
     }
 
     #[cfg(windows)]
@@ -4850,7 +4813,11 @@ impl App {
     fn copy_captures(&mut self, targets: &[PathBuf]) {
         let hwnd = winutil::main_hwnd();
         if let [one] = targets {
-            if let Some(pm) = self.capture_pixmap(one) {
+            if !library::is_video(one) {
+                let pm = match self.capture_pixmap(one) {
+                    Ok(pm) => pm,
+                    Err(error) => return self.set_status(format!("Copy failed: {error}")),
+                };
                 let frame = winutil::frame_from_pixmap(&pm);
                 match jiffshot_capture::clipboard::copy(&frame, hwnd) {
                     Ok(()) => self.set_status(format!(
@@ -4863,7 +4830,10 @@ impl App {
                 return;
             }
         }
-        let files = self.shareable_files(targets);
+        let files = match self.shareable_files(targets) {
+            Ok(files) => files,
+            Err(error) => return self.set_status(format!("Copy failed: {error}")),
+        };
         if files.is_empty() {
             return self.set_status("Nothing to copy");
         }
@@ -4875,9 +4845,9 @@ impl App {
 
     #[cfg(windows)]
     /// The files to drag out for a pressed library item, if it is still listed.
-    pub fn drag_files(&self, path: &Path) -> Vec<PathBuf> {
+    pub fn drag_files(&self, path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
         if !self.library_items.iter().any(|i| i.path == path) {
-            return Vec::new();
+            return Err("the capture is no longer in the library view".into());
         }
         self.shareable_files(&self.library_targets(path))
     }

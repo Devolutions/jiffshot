@@ -695,6 +695,23 @@ impl Object {
             .inflate(2.0)
     }
 
+    pub(crate) fn unclipped_layer_bounds(&self) -> Option<Box2> {
+        if self.rotated() {
+            return Some(self.base_bounds());
+        }
+        if self.style.shadow
+            && (self.reads().is_some() || matches!(self.kind, Kind::Spotlight { .. }))
+        {
+            let path = self.silhouette(Transform::identity())?;
+            let bounds = path.bounds();
+            return Some(
+                Box2::new(bounds.left(), bounds.top(), bounds.right(), bounds.bottom())
+                    .inflate(shadow_margin(&self.style)),
+            );
+        }
+        None
+    }
+
     fn base_bounds(&self) -> Box2 {
         let w = self.style.width.max(0.0);
         let b = match &self.kind {

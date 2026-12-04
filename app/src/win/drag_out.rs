@@ -81,7 +81,14 @@ unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
 fn drag(path: PathBuf) {
     // The app state is released before the modal drag loop starts.
-    let files = app::with(|app| app.drag_files(&path)).unwrap_or_default();
+    let files = match app::with(|app| app.drag_files(&path)) {
+        Some(Ok(files)) => files,
+        Some(Err(error)) => {
+            let _ = app::act(move |app| app.set_status(format!("Could not drag the capture: {error}")));
+            return;
+        }
+        None => return,
+    };
     if files.is_empty() {
         return;
     }

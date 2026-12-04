@@ -108,13 +108,25 @@ fn validate_image_dimensions((width, height): (u32, u32)) -> Result<()> {
     Ok(())
 }
 
-fn validate_object_count(objects: &[Object]) -> Result<()> {
+fn validate_objects(objects: &[Object]) -> Result<()> {
     let mut count = 0;
+    let mut layer_pixels = 0_u64;
     for object in objects {
-        object.walk(&mut |_| count += 1);
+        object.walk(&mut |object| {
+            count += 1;
+            if let Some(bounds) = object.unclipped_layer_bounds() {
+                let area = bounds.to_irect();
+                // Rotation and effect shadows allocate beyond the visible canvas.
+                let pixels = u64::from(area.w.max(1) as u32) * u64::from(area.h.max(1) as u32);
+                layer_pixels = layer_pixels.saturating_add(pixels);
+            }
+        });
     }
     if count > MAX_DOCUMENT_OBJECTS {
         return Err("document contains too many objects".into());
+    }
+    if layer_pixels > MAX_DOCUMENT_PIXELS {
+        return Err("document rendering layers exceed the total pixel limit".into());
     }
     Ok(())
 }
@@ -361,7 +373,7 @@ const FORMAT: &str = "jiffshot-document";
 
 pub fn document_bytes(doc: &Document) -> Result<Vec<u8>> {
     validate_image_dimensions((doc.width(), doc.height()))?;
-    validate_object_count(&doc.objects)?;
+    validate_objects(&doc.objects)?;
     let mut manifest = Manifest {
         format: FORMAT.to_owned(),
         version: 1,
@@ -523,7 +535,7 @@ pub fn document_from_bytes(bytes: Vec<u8>) -> Result<Document> {
             manifest.version
         ));
     }
-    validate_object_count(&manifest.objects)?;
+    validate_objects(&manifest.objects)?;
     validate_image_dimensions((manifest.width, manifest.height))?;
     let background_bytes = entry(
         &mut zip,
@@ -729,6 +741,113 @@ mod tests {
             .expect_err("out-of-range manifest coordinates must be rejected");
 
         assert!(error.contains("out-of-range number"), "{error}");
+    }
+
+    #[test]
+    fn rejects_oversized_rotated_layers_including_nested_objects() {
+        let mut object = Object::new(
+            1,
+            Kind::Shape {
+                rect: Box2::new(-20_000.0, -20_000.0, 20_000.0, 20_000.0),
+                shape: crate::object::ShapeKind::Rectangle,
+            },
+            Style::default(),
+        );
+        object.rotation = 45.0;
+        for object in [
+            object.clone(),
+            Object::new(
+                2,
+                Kind::Group { objects: vec![object] },
+                Style::default(),
+            ),
+        ] {
+            let archive = archive_with_manifest(serde_json::json!({
+                "format": FORMAT, "version": 1, "width": 2, "height": 2,
+                "objects": [object]
+            }));
+            let error = document_from_bytes(archive).expect_err("oversized render layer accepted");
+            assert!(error.contains("rendering layers"), "{error}");
+
+            let mut document = Document::blank(2, 2, Rgba::WHITE);
+            document.objects.push(object);
+            assert!(document_bytes(&document)
+                .unwrap_err()
+                .contains("rendering layers"));
+        }
+    }
+
+    #[test]
+    fn rotated_layer_budget_includes_all_layers_and_shadow_bounds() {
+        let mut document = Document::blank(2, 2, Rgba::WHITE);
+        let mut object = Object::new(
+            1,
+            Kind::Shape {
+                rect: Box2::new(0.0, 0.0, 4000.0, 4000.0),
+                shape: crate::object::ShapeKind::Rectangle,
+            },
+            Style {
+                width: 0.0,
+                ..Style::default()
+            },
+        );
+        object.rotation = 45.0;
+        document.objects = vec![object.clone(), object.clone()];
+        let bytes = document_bytes(&document).expect("two layers fit within the budget");
+        assert_eq!(document_from_bytes(bytes).unwrap().objects.len(), 2);
+        document.objects.push(object.clone());
+        assert!(document_bytes(&document)
+            .unwrap_err()
+            .contains("rendering layers"));
+
+        object.style.shadow = true;
+        object.style.shadow_blur = 10_000.0;
+        document.objects = vec![object];
+        assert!(document_bytes(&document)
+            .unwrap_err()
+            .contains("rendering layers"));
+    }
+
+    #[test]
+    fn rejects_oversized_effect_shadow_layers() {
+        let object = Object::new(
+            1,
+            Kind::Blur {
+                rect: Box2::new(-20_000.0, -20_000.0, 20_000.0, 20_000.0),
+                mode: crate::object::BlurMode::Redact,
+                amount: 1.0,
+            },
+            Style {
+                shadow: true,
+                ..Style::default()
+            },
+        );
+        let archive = archive_with_manifest(serde_json::json!({
+            "format": FORMAT, "version": 1, "width": 2, "height": 2,
+            "objects": [object]
+        }));
+        let error = document_from_bytes(archive).expect_err("oversized shadow layer accepted");
+        assert!(error.contains("rendering layers"), "{error}");
+    }
+
+    #[test]
+    fn ordinary_rotated_annotations_round_trip_without_changing_pixels() {
+        let mut document = Document::blank(40, 40, Rgba::RED);
+        let id = document.add(
+            Kind::Shape {
+                rect: Box2::new(5.0, 5.0, 35.0, 35.0),
+                shape: crate::object::ShapeKind::Rectangle,
+            },
+            Style {
+                fill: Rgba::BLACK,
+                ..Style::default()
+            },
+        );
+        document.get_mut(id).unwrap().rotation = 30.0;
+        let reopened = document_from_bytes(document_bytes(&document).unwrap()).unwrap();
+        let rendered = reopened.flatten();
+        assert_eq!(rendered.data(), document.flatten().data());
+        assert_eq!(crate::raster::pixel(&rendered, 20, 20), Rgba::BLACK);
     }
 
     #[test]

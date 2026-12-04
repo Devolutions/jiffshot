@@ -563,27 +563,98 @@ pub fn is_video(capture: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
 }
 
-#[cfg(windows)]
 /// Whether the capture has saved edits on top of its original file.
-pub fn has_edits(capture: &Path) -> bool {
-    jiffshot_capture::library::edits_of(capture).is_some()
+fn has_edits(capture: &Path) -> io::Result<bool> {
+    let edits = capture.with_extension(jiffshot_capture::library::EDITS_EXT);
+    match std::fs::symlink_metadata(&edits) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("could not inspect {}: {error}", edits.display())),
+    }
 }
 
 /// An image capture as it looks with its saved edits applied.
-pub fn render_image(capture: &Path) -> Option<Pixmap> {
-    if let Some(edits) = jiffshot_capture::library::edits_of(capture) {
-        if let Ok(doc) = io::load_document(&edits) {
-            return Some(doc.flatten());
+pub fn render_image(capture: &Path) -> io::Result<Pixmap> {
+    if has_edits(capture)? {
+        let edits = capture.with_extension(jiffshot_capture::library::EDITS_EXT);
+        return io::load_document(&edits).map(|doc| doc.flatten());
+    }
+    io::load_image(capture)
+}
+
+#[cfg(windows)]
+/// Prepares edited images without publishing any original in place of a failed export.
+pub fn shareable_files(
+    targets: &[PathBuf],
+    modified: Option<&Path>,
+    mut render: impl FnMut(&Path) -> io::Result<Pixmap>,
+) -> io::Result<Vec<PathBuf>> {
+    struct Exports(Vec<PathBuf>);
+    impl Drop for Exports {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                if let Err(error) = std::fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("could not remove unused share {}: {error}", path.display());
+                    }
+                }
+                if let Some(parent) = path.parent() {
+                    if let Err(error) = std::fs::remove_dir(parent) {
+                        eprintln!(
+                            "could not remove unused share folder {}: {error}",
+                            parent.display()
+                        );
+                    }
+                }
+            }
         }
     }
-    io::load_image(capture).ok()
+
+    let mut exports = Exports(Vec::new());
+    let mut files = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    for path in targets {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if !metadata.is_file() {
+            return Err(format!("the capture is not a file: {}", path.display()));
+        }
+        if is_video(path) || !(modified == Some(path.as_path()) || has_edits(path)?) {
+            files.push(path.clone());
+            continue;
+        }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let mut name = stem.to_string();
+        let mut suffix = 2;
+        while !used.insert(name.to_lowercase()) {
+            name = format!("{stem} ({suffix})");
+            suffix += 1;
+        }
+        let bytes = io::encode(&render(path)?, io::Format::Png, 0)?;
+        let output = crate::share::temporary_export_path(&name, "png")?;
+        exports.0.push(output.clone());
+        std::fs::write(&output, bytes)
+            .map_err(|error| format!("could not prepare {}: {error}", output.display()))?;
+        files.push(output);
+    }
+    exports.0.clear();
+    Ok(files)
 }
 
 fn render_source(capture: &Path) -> Option<Pixmap> {
     if is_video(capture) {
         return crate::video::thumbnail(capture);
     }
-    render_image(capture)
+    match render_image(capture) {
+        Ok(image) => Some(image),
+        Err(error) => {
+            eprintln!(
+                "could not render thumbnail for {}: {error}",
+                capture.display()
+            );
+            None
+        }
+    }
 }
 
 /// Makes missing or stale thumbnails off the UI thread and shows each one
@@ -623,6 +694,131 @@ mod tests {
     use super::*;
     use jiffshot_capture::library::CaptureKind;
     use jiffshot_capture::Rect;
+
+    #[cfg(windows)]
+    struct ShareFixture(PathBuf);
+
+    #[cfg(windows)]
+    impl ShareFixture {
+        fn new() -> Self {
+            let path = crate::share::temporary_export_path("Capture", "png").unwrap();
+            let mut document = Document::blank(8, 8, jiffshot_doc::Rgba::RED);
+            io::export(&document, &path).unwrap();
+            document.add(
+                jiffshot_doc::object::Kind::Blur {
+                    rect: jiffshot_doc::Box2::new(0.0, 0.0, 8.0, 8.0),
+                    mode: jiffshot_doc::object::BlurMode::Redact,
+                    amount: 1.0,
+                },
+                jiffshot_doc::object::Style {
+                    fill: jiffshot_doc::Rgba::BLACK,
+                    ..Default::default()
+                },
+            );
+            io::save_document(&document, &path.with_extension("jsd")).unwrap();
+            Self(path)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for ShareFixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_sharing_rejects_unreadable_edits_instead_of_returning_originals() {
+        let fixture = ShareFixture::new();
+        assert_eq!(
+            jiffshot_doc::raster::pixel(&render_image(&fixture.0).unwrap(), 0, 0),
+            jiffshot_doc::Rgba::BLACK
+        );
+        std::fs::write(fixture.0.with_extension("jsd"), b"damaged edits").unwrap();
+        assert!(render_image(&fixture.0).is_err());
+        assert!(shareable_files(std::slice::from_ref(&fixture.0), None, render_image).is_err());
+        std::fs::remove_file(fixture.0.with_extension("jsd")).unwrap();
+        assert_eq!(
+            jiffshot_doc::raster::pixel(&render_image(&fixture.0).unwrap(), 0, 0),
+            jiffshot_doc::Rgba::RED,
+            "captures that genuinely have no edits remain supported"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_sharing_keeps_independent_snapshots_for_repeated_names() {
+        let fixture = ShareFixture::new();
+        let first = shareable_files(std::slice::from_ref(&fixture.0), None, render_image).unwrap();
+        let document = Document::blank(8, 8, jiffshot_doc::Rgba::YELLOW);
+        io::save_document(&document, &fixture.0.with_extension("jsd")).unwrap();
+        let second = shareable_files(std::slice::from_ref(&fixture.0), None, render_image).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            jiffshot_doc::raster::pixel(&io::load_image(&first[0]).unwrap(), 0, 0),
+            jiffshot_doc::Rgba::BLACK
+        );
+        assert_eq!(
+            jiffshot_doc::raster::pixel(&io::load_image(&second[0]).unwrap(), 0, 0),
+            jiffshot_doc::Rgba::YELLOW
+        );
+        for path in first.iter().chain(&second) {
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_sharing_exports_unsaved_edits_and_retains_unedited_files() {
+        let fixture = ShareFixture::new();
+        std::fs::remove_file(fixture.0.with_extension("jsd")).unwrap();
+        let targets = std::slice::from_ref(&fixture.0);
+        let files = shareable_files(targets, None, |_| panic!("unedited source")).unwrap();
+        assert_eq!(files, targets);
+        let edited = shareable_files(targets, Some(&fixture.0), |_| {
+            Ok(Document::blank(8, 8, jiffshot_doc::Rgba::BLACK).flatten())
+        })
+        .unwrap();
+        assert_ne!(edited[0], fixture.0);
+        assert_eq!(
+            jiffshot_doc::raster::pixel(&io::load_image(&edited[0]).unwrap(), 0, 0),
+            jiffshot_doc::Rgba::BLACK
+        );
+        std::fs::remove_dir_all(edited[0].parent().unwrap()).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_sharing_export_failure_aborts_the_transfer() {
+        const SOURCE: &str = "JIFFSHOT_TEST_SHARE_FAILURE_SOURCE";
+        if let Some(source) = std::env::var_os(SOURCE) {
+            let result = shareable_files(&[source.into()], None, render_image);
+            assert!(result.unwrap_err().contains("temporary sharing folder"));
+            return;
+        }
+        let fixture = ShareFixture::new();
+        let blocked = fixture.0.parent().unwrap().join("not-a-directory");
+        std::fs::write(&blocked, b"occupied").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "win::library::tests::library_sharing_export_failure_aborts_the_transfer",
+                "--nocapture",
+            ])
+            .env(SOURCE, &fixture.0)
+            .env("TMP", &blocked)
+            .env("TEMP", &blocked)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
 
     #[test]
     fn copied_paths_preserve_spaces_unicode_and_platform_line_endings() {
