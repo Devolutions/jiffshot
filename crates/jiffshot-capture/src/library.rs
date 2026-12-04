@@ -120,18 +120,24 @@ pub fn edits_of(capture: &Path) -> Option<PathBuf> {
     Some(capture.with_extension(EDITS_EXT)).filter(|p| p.exists())
 }
 
-/// Files that belong with a capture: its sidecar, edits and pointer.
+/// Files that belong with a capture: metadata, edits, pointer and (for MP4s) recording marks.
 pub fn companions(capture: &Path) -> Vec<PathBuf> {
     let (cursor_image, cursor_metadata) = cursor_paths(capture);
-    let mut recording_marks = capture.as_os_str().to_os_string();
-    recording_marks.push(".jiffshot.json");
-    vec![
+    let mut paths = vec![
         capture.with_extension("json"),
         capture.with_extension(EDITS_EXT),
         cursor_image,
         cursor_metadata,
-        PathBuf::from(recording_marks),
-    ]
+    ];
+    if capture
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+    {
+        let mut recording_marks = capture.as_os_str().to_owned();
+        recording_marks.push(".jiffshot.json");
+        paths.push(PathBuf::from(recording_marks));
+    }
+    paths
 }
 
 /// Paths for an editable pointer image and its position metadata.
