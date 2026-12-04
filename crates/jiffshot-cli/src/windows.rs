@@ -424,6 +424,7 @@ const FLAGS: &[&str] = &[
     "keep-marked",
     "drop-discarded",
     "captions-from-recording",
+    "dither",
     "exact",
     "discard",
     "shift",
@@ -1684,6 +1685,21 @@ mod tests {
                     "segments": [{"path": "first.mp4"}, {"path": "second.mp4"}],
                     "out": test_path("joined.mp4"),
                     "transition": "0.3"
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn bare_dither_option_is_a_true_flag() {
+        assert_eq!(
+            call_of("video export source.mp4 --out out.gif --dither"),
+            (
+                "video.export".into(),
+                json!({
+                    "path": test_path("source.mp4"),
+                    "out": test_path("out.gif"),
+                    "dither": true
                 })
             )
         );

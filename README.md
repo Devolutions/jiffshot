@@ -426,7 +426,7 @@ for what is supported and what still needs an external tool.
 ```powershell
 jiffshot-cli windows --process notepad
 jiffshot-cli record start --window 0x86070A --out C:\demo\demo.mp4 --clicks
-jiffshot-cli type "Hello from an agent\n" --window 0x86070A
+jiffshot-cli type "Hello from an agent`n" --window 0x86070A
 jiffshot-cli click --window 0x86070A --element File
 jiffshot-cli record stop                       # waits for the finished MP4
 jiffshot-cli run demo.json                     # a whole scripted sequence

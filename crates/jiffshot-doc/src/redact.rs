@@ -95,6 +95,45 @@ fn joins_number(c: char) -> bool {
     c.is_ascii_digit() || matches!(c, ' ' | '-' | '.' | '(' | ')' | '+' | '/')
 }
 
+fn is_date_or_timestamp(run: &str) -> bool {
+    let date = run.split_whitespace().next().unwrap_or_default();
+    let separator = if date.contains('-') {
+        '-'
+    } else if date.contains('/') {
+        '/'
+    } else {
+        return false;
+    };
+    let mut parts = date.split(separator);
+    let (Some(first), Some(second), Some(third), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if ![first, second, third]
+        .iter()
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+
+    let (year, month, day) = if first.len() == 4 {
+        (first, second, third)
+    } else if third.len() == 4 || third.len() == 2 {
+        (third, first, second)
+    } else {
+        return false;
+    };
+    let (Ok(year), Ok(month), Ok(day)) = (
+        year.parse::<u32>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    (1..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
 /// Spans (byte ranges) of `text` holding something sensitive.
 pub fn find(text: &str) -> Vec<(usize, usize, Kind)> {
     let mut found = Vec::new();
@@ -152,7 +191,9 @@ pub fn find(text: &str) -> Vec<(usize, usize, Kind)> {
             .collect();
         let overlaps = found.iter().any(|&(a, b, _)| s < b && a < e);
         if !overlaps {
-            let kind = if (13..=19).contains(&digits.len()) && luhn(&digits) {
+            let kind = if is_date_or_timestamp(run) {
+                None
+            } else if (13..=19).contains(&digits.len()) && luhn(&digits) {
                 Some(Kind::Card)
             } else if (10..=15).contains(&digits.len()) && run.chars().any(|c| !c.is_ascii_digit())
                 || digits.len() >= 10 && run.starts_with('+')
@@ -214,10 +255,21 @@ pub fn areas(lines: &[TextLine]) -> Vec<(IRect, Kind)> {
                     }
                 }
             }
-            if covered_until < e && line.text[covered_until..e].chars().any(|c| !c.is_whitespace()) {
+            if covered_until < e
+                && line.text[covered_until..e]
+                    .chars()
+                    .any(|c| !c.is_whitespace())
+            {
                 complete = false;
             }
-            out.push((if complete { cover.unwrap_or(line.area) } else { line.area }, kind));
+            out.push((
+                if complete {
+                    cover.unwrap_or(line.area)
+                } else {
+                    line.area
+                },
+                kind,
+            ));
         }
     }
     out
@@ -266,6 +318,29 @@ mod tests {
         assert_eq!(
             kinds("+1 514 555 0199"),
             [("+1 514 555 0199".into(), Kind::Phone)]
+        );
+    }
+
+    #[test]
+    fn dates_and_timestamps_are_not_phone_numbers() {
+        let texts = [
+            "2024-01-02",
+            "2024-01-02T12:34:56Z",
+            "01/02/2024",
+            "01/02/2024 12:34:56",
+        ];
+        let classified_as_phone: Vec<_> = texts
+            .iter()
+            .map(|text| kinds(text).iter().any(|(_, kind)| *kind == Kind::Phone))
+            .collect();
+        assert_eq!(
+            classified_as_phone,
+            vec![false; texts.len()],
+            "date or timestamp was classified as a phone number: {texts:?}"
+        );
+        assert_eq!(
+            kinds("Call 555-123-4567"),
+            [("555-123-4567".into(), Kind::Phone)]
         );
     }
 
@@ -346,7 +421,10 @@ mod tests {
             text: "iii bob@example.com".into(),
             words: vec![],
         };
-        assert_eq!(areas(&[line]), vec![(IRect::new(10, 20, 200, 15), Kind::Email)]);
+        assert_eq!(
+            areas(&[line]),
+            vec![(IRect::new(10, 20, 200, 15), Kind::Email)]
+        );
     }
 
     #[test]
@@ -361,7 +439,10 @@ mod tests {
                 (IRect::new(130, 0, 40, 20), "1111".into()),
             ],
         };
-        assert_eq!(areas(&[line]), vec![(IRect::new(0, 0, 240, 20), Kind::Card)]);
+        assert_eq!(
+            areas(&[line]),
+            vec![(IRect::new(0, 0, 240, 20), Kind::Card)]
+        );
     }
 
     #[test]
@@ -371,6 +452,9 @@ mod tests {
             text: "bob@example.com".into(),
             words: vec![(IRect::default(), "bob@example.com".into())],
         };
-        assert_eq!(areas(&[line]), vec![(IRect::new(0, 0, 100, 20), Kind::Email)]);
+        assert_eq!(
+            areas(&[line]),
+            vec![(IRect::new(0, 0, 100, 20), Kind::Email)]
+        );
     }
 }

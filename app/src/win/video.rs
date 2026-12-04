@@ -69,8 +69,7 @@ pub(crate) struct PlaybackShutdown(Player);
 #[cfg(target_os = "macos")]
 impl PlaybackShutdown {
     pub(crate) fn join(self) -> Result<(), String> {
-        self
-            .0
+        self.0
             .thread
             .join()
             .map_err(|_| "the video playback thread panicked".to_owned())
@@ -155,7 +154,11 @@ impl Session {
     pub fn frame_at(&mut self, at: f64) -> Option<Pixmap> {
         self.preview.cancel();
         let source = self.timeline.source_time(hns(at));
-        let frame = self.reader.frame_at(source.min(self.reader.duration.saturating_sub(1))).ok().flatten()?;
+        let frame = self
+            .reader
+            .frame_at(source.min(self.reader.duration.saturating_sub(1)))
+            .ok()
+            .flatten()?;
         let pm = to_pixmap(&frame);
         self.current = pm.clone();
         pm
@@ -200,7 +203,9 @@ pub(crate) fn publish(app: &mut App) {
         let _ = sink.set_video_duration(v.duration());
         let _ = sink.set_video_info(format!(
             "{} · Selection {:.2}–{:.2} s ({:.2} s){}",
-            v.info(), trim.0.min(trim.1), trim.0.max(trim.1),
+            v.info(),
+            trim.0.min(trim.1),
+            trim.0.max(trim.1),
             (trim.1 - trim.0).abs(),
             if v.is_dirty() { " · Unsaved cuts" } else { "" },
         ));
@@ -252,7 +257,8 @@ pub fn seek(app: &mut App, at: f64) {
     v.position = at.clamp(0.0, v.duration());
     v.current = None;
     let source = v.timeline.source_time(hns(v.position));
-    v.preview.request(source.min(v.reader.duration.saturating_sub(1)));
+    v.preview
+        .request(source.min(v.reader.duration.saturating_sub(1)));
     publish(app);
 }
 
@@ -284,7 +290,9 @@ fn play(app: &mut App) {
             for piece in pieces {
                 reader.seek(piece.start)?;
                 while !flag.load(Ordering::Acquire) {
-                    let Some(frame) = reader.next_video()? else { break };
+                    let Some(frame) = reader.next_video()? else {
+                        break;
+                    };
                     if frame.time < piece.start {
                         continue;
                     }
@@ -338,7 +346,10 @@ fn play(app: &mut App) {
         }
         app::post(move |app| {
             if let Some(v) = app.video.as_mut() {
-                if v.player.as_ref().is_some_and(|p| Arc::ptr_eq(&p.stop, &flag)) {
+                if v.player
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(&p.stop, &flag))
+                {
                     v.player.take();
                     if result.is_ok() {
                         v.position = end;
@@ -351,10 +362,7 @@ fn play(app: &mut App) {
             publish(app);
         });
     });
-    v.player = Some(Player {
-        stop,
-        thread,
-    });
+    v.player = Some(Player { stop, thread });
     publish(app);
 }
 
@@ -376,7 +384,13 @@ impl PlaybackAudio {
         }
         reader.select_video(false)?;
         reader.select_audio(true)?;
-        Ok(Self { reader, spec, pieces: pieces.to_vec(), index: 0, seek: true })
+        Ok(Self {
+            reader,
+            spec,
+            pieces: pieces.to_vec(),
+            index: 0,
+            seek: true,
+        })
     }
 
     fn next(&mut self) -> Result<Option<Vec<i16>>, String> {
@@ -410,7 +424,8 @@ fn audio_range(at: i64, piece: Span, spec: AudioSpec, samples: usize) -> std::op
     let frame_at = |time: i64| {
         let ticks = i128::from(time) - i128::from(at);
         ((ticks.max(0) * i128::from(spec.sample_rate) + i128::from(HNS_PER_SECOND) - 1)
-            / i128::from(HNS_PER_SECOND)).min(frames as i128) as usize
+            / i128::from(HNS_PER_SECOND))
+        .min(frames as i128) as usize
     };
     let first = frame_at(piece.start);
     let last = frame_at(piece.end).max(first);
@@ -535,13 +550,19 @@ fn export_segments(
                     break;
                 }
                 let range = audio_range(
-                    at, Span { start, end },
-                    audio_spec.expect("an audio reader has an audio format"), pcm.len(),
+                    at,
+                    Span { start, end },
+                    audio_spec.expect("an audio reader has an audio format"),
+                    pcm.len(),
                 );
                 if !range.is_empty() {
                     let clipped_at = at + range.start as i64 / channels * HNS_PER_SECOND / rate;
                     let n = range.len() as i64 / channels;
-                    writer.write_audio(&pcm[range], base + (clipped_at - start).max(0), n * HNS_PER_SECOND / rate)?;
+                    writer.write_audio(
+                        &pcm[range],
+                        base + (clipped_at - start).max(0),
+                        n * HNS_PER_SECOND / rate,
+                    )?;
                 }
             }
             progress((done + seconds(frame.time - start)) / total);
@@ -735,9 +756,13 @@ fn export_gif(
         .map_err(|e| e.to_string())?;
     let step = 1.0 / fps;
     let mut next = 0.0;
-    let total = pieces.iter().map(|piece| seconds(piece.duration())).sum::<f64>();
+    let mut timing = GifTiming::default();
+    let total = pieces
+        .iter()
+        .map(|piece| seconds(piece.duration()))
+        .sum::<f64>();
     let mut offset = 0.0;
-    let delay = image::Delay::from_numer_denom_ms((1000.0 / fps).round() as u32, 1);
+    let mut pending: Option<(image::RgbaImage, f64)> = None;
     for piece in pieces {
         reader.seek(piece.start)?;
         while let Some(frame) = reader.next_video()? {
@@ -748,10 +773,9 @@ fn export_gif(
                 continue;
             }
             let t = offset + seconds(frame.time - piece.start);
-            if t + 1e-3 < next {
+            if !should_sample_gif_frame(t, &mut next, step) {
                 continue;
             }
-            next += step;
             let Some(pm) = to_pixmap(&frame) else {
                 continue;
             };
@@ -774,14 +798,80 @@ fn export_gif(
             if options.dither {
                 dither(&mut rgba);
             }
-            encoder
-                .encode_frame(image::Frame::from_parts(rgba, 0, 0, delay))
-                .map_err(|e| e.to_string())?;
+            if let Some((previous, previous_time)) = pending.take() {
+                if let Some(delay_ms) =
+                    timing.frame_delay_ms(seconds_to_ns((t - previous_time).max(0.0))?)?
+                {
+                    encoder
+                        .encode_frame(image::Frame::from_parts(
+                            previous,
+                            0,
+                            0,
+                            image::Delay::from_numer_denom_ms(delay_ms, 1),
+                        ))
+                        .map_err(|e| e.to_string())?;
+                }
+                pending = Some((rgba, t));
+            } else {
+                // The first sampled frame is displayed from the beginning of the export.
+                pending = Some((rgba, 0.0));
+            }
             progress(t / total.max(0.01));
         }
         offset += seconds(piece.duration());
     }
+    if let Some((last, last_time)) = pending {
+        if let Some(delay_ms) =
+            timing.frame_delay_ms(seconds_to_ns((total - last_time).max(0.0))?)?
+        {
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    last,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay_ms, 1),
+                ))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
+}
+
+fn should_sample_gif_frame(time: f64, next: &mut f64, step: f64) -> bool {
+    if time + 1e-3 < *next {
+        return false;
+    }
+    *next += step;
+    true
+}
+
+fn seconds_to_ns(seconds: f64) -> Result<u64, String> {
+    if !seconds.is_finite() || seconds < 0.0 || seconds > u64::MAX as f64 / 1_000_000_000.0 {
+        return Err("invalid frame duration for GIF export".to_owned());
+    }
+    Ok((seconds * 1_000_000_000.0).round() as u64)
+}
+
+#[derive(Default)]
+struct GifTiming {
+    elapsed_ns: u64,
+    emitted_ticks: u64,
+}
+
+impl GifTiming {
+    fn frame_delay_ms(&mut self, duration_ns: u64) -> Result<Option<u32>, String> {
+        const TICK_NS: u64 = 10_000_000;
+        let elapsed_ns = self
+            .elapsed_ns
+            .checked_add(duration_ns)
+            .ok_or_else(|| "video duration is too long for GIF export".to_owned())?;
+        let ticks = elapsed_ns / TICK_NS + u64::from(elapsed_ns % TICK_NS >= TICK_NS / 2);
+        let frame_ticks = u16::try_from(ticks - self.emitted_ticks)
+            .map_err(|_| "a video frame lasts too long for GIF export".to_owned())?;
+        self.elapsed_ns = elapsed_ns;
+        self.emitted_ticks = ticks;
+        Ok((frame_ticks > 0).then_some(u32::from(frame_ticks) * 10))
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -810,17 +900,16 @@ impl Drop for PendingWork {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn pending_work() -> bool {
-    PENDING_EXPORTS.load(Ordering::Acquire) != 0
-        || {
-            #[cfg(target_os = "macos")]
-            {
-                PENDING_NARRATION_SAVES.load(Ordering::Acquire) != 0
-            }
-            #[cfg(windows)]
-            {
-                false
-            }
+    PENDING_EXPORTS.load(Ordering::Acquire) != 0 || {
+        #[cfg(target_os = "macos")]
+        {
+            PENDING_NARRATION_SAVES.load(Ordering::Acquire) != 0
         }
+        #[cfg(windows)]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -888,10 +977,11 @@ fn stem_of(path: &Path) -> String {
 }
 
 fn same_file_path(left: &Path, right: &Path) -> bool {
-    left == right || match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+    left == right
+        || match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        }
 }
 
 fn run_export(app: &mut App, gif: bool) {
@@ -904,7 +994,8 @@ fn run_export(app: &mut App, gif: bool) {
         (0.0, v.duration())
     };
     let pieces = v.timeline.pieces(hns(from), hns(to));
-    let segments: Vec<Segment> = pieces.iter()
+    let segments: Vec<Segment> = pieces
+        .iter()
         .map(|piece| (source.clone(), seconds(piece.start), seconds(piece.end)))
         .collect();
     let (kind, ext) = if gif {
@@ -954,7 +1045,10 @@ fn cut_selection(app: &mut App) {
     }
     v.stop_playing();
     let (a, b) = (v.trim.0.min(v.trim.1), v.trim.0.max(v.trim.1));
-    if let Err(error) = v.timeline.cut(hns(a), hns(b), hns(1.0 / v.reader.fps.max(1.0))) {
+    if let Err(error) = v
+        .timeline
+        .cut(hns(a), hns(b), hns(1.0 / v.reader.fps.max(1.0)))
+    {
         return app.set_status(error);
     }
     v.position = a.min(v.duration());
@@ -963,7 +1057,10 @@ fn cut_selection(app: &mut App) {
     if let Some(pm) = v.frame_at(at) {
         show(app, pm);
     }
-    app.set_status(format!("Cut {:.2} s. Play to preview; Ctrl+S saves an edited copy.", b - a));
+    app.set_status(format!(
+        "Cut {:.2} s. Play to preview; Ctrl+S saves an edited copy.",
+        b - a
+    ));
     publish(app);
 }
 
@@ -973,7 +1070,11 @@ fn history(app: &mut App, redo: bool) {
         return app.set_status("Wait for the video to finish saving.");
     }
     v.stop_playing();
-    let changed = if redo { v.timeline.redo() } else { v.timeline.undo() };
+    let changed = if redo {
+        v.timeline.redo()
+    } else {
+        v.timeline.undo()
+    };
     if !changed {
         return;
     }
@@ -983,7 +1084,11 @@ fn history(app: &mut App, redo: bool) {
     if let Some(pm) = v.frame_at(at) {
         show(app, pm);
     }
-    app.set_status(if redo { "Redid the video cut." } else { "Undid the video cut." });
+    app.set_status(if redo {
+        "Redid the video cut."
+    } else {
+        "Undid the video cut."
+    });
     publish(app);
 }
 
@@ -998,20 +1103,37 @@ pub fn save(app: &mut App, save_as: bool) {
         let name = format!("{} (edited).mp4", stem_of(&v.path));
         let source = v.path.clone();
         let spans = v.timeline.spans().to_vec();
-        app.pick_save("Save edited video as", &name, &[("MP4 video", "mp4")], move |app, out| {
-            if !app.video.as_ref().is_some_and(|v| v.path == source && v.timeline.spans() == spans) {
-                return app.set_status("The video changed while choosing a file. Save it again.");
-            }
-            save_to(app, out, None);
-        });
+        app.pick_save(
+            "Save edited video as",
+            &name,
+            &[("MP4 video", "mp4")],
+            move |app, out| {
+                if !app
+                    .video
+                    .as_ref()
+                    .is_some_and(|v| v.path == source && v.timeline.spans() == spans)
+                {
+                    return app
+                        .set_status("The video changed while choosing a file. Save it again.");
+                }
+                save_to(app, out, None);
+            },
+        );
     } else if let Some(path) = v.saved_path.clone() {
         save_to(app, path, None);
     } else {
         let stem = stem_of(&v.path);
-        let copy = app.library.recording_path().map_err(|error| error.to_string())
-            .and_then(|path| reserve_edited_copy(
-                path.parent().ok_or("The library recording has no parent folder.")?, &stem,
-            ));
+        let copy = app
+            .library
+            .recording_path()
+            .map_err(|error| error.to_string())
+            .and_then(|path| {
+                reserve_edited_copy(
+                    path.parent()
+                        .ok_or("The library recording has no parent folder.")?,
+                    &stem,
+                )
+            });
         match copy {
             Ok(copy) => save_to(app, copy.path.clone(), Some(copy)),
             Err(error) => app.set_status(format!("Could not save an edited copy: {error}")),
@@ -1038,13 +1160,21 @@ impl Drop for CopyReservation {
 fn reserve_edited_copy(folder: &Path, stem: &str) -> Result<CopyReservation, String> {
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     for index in 1_u64.. {
-        let suffix = if index == 1 { String::new() } else { format!(" {index}") };
+        let suffix = if index == 1 {
+            String::new()
+        } else {
+            format!(" {index}")
+        };
         let path = folder.join(format!("{stem} (edited){suffix}.mp4"));
         if path.exists() {
             continue;
         }
         let marker = path.with_extension("mp4.jiffshot-saving");
-        match std::fs::File::options().write(true).create_new(true).open(&marker) {
+        match std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
             Ok(_) => {
                 let copy = CopyReservation { path, marker };
                 if !copy.path.exists() {
@@ -1069,10 +1199,17 @@ impl SaveStage {
         let parent = out.parent().ok_or("The output has no parent folder.")?;
         loop {
             let folder = parent.join(format!(
-                ".jiffshot-video-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+                ".jiffshot-video-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match std::fs::create_dir(&folder) {
-                Ok(()) => return Ok(Self { file: folder.join("edited.mp4"), folder }),
+                Ok(()) => {
+                    return Ok(Self {
+                        file: folder.join("edited.mp4"),
+                        folder,
+                    })
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.to_string()),
             }
@@ -1092,10 +1229,12 @@ impl SaveStage {
                 // REPLACE_EXISTING preserves any concurrently created capture.
                 if unsafe {
                     windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                        from.as_ptr(), to.as_ptr(),
+                        from.as_ptr(),
+                        to.as_ptr(),
                         windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
                     )
-                } == 0 {
+                } == 0
+                {
                     Err(std::io::Error::last_os_error())
                 } else {
                     Ok(())
@@ -1103,13 +1242,17 @@ impl SaveStage {
             }
             #[cfg(not(windows))]
             std::fs::hard_link(&self.file, out)
-        }.map_err(|error| error.to_string())
+        }
+        .map_err(|error| error.to_string())
     }
 }
 
 impl Drop for SaveStage {
     fn drop(&mut self) {
-        for result in [std::fs::remove_file(&self.file), std::fs::remove_dir(&self.folder)] {
+        for result in [
+            std::fs::remove_file(&self.file),
+            std::fs::remove_dir(&self.folder),
+        ] {
             if let Err(error) = result {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     eprintln!("Could not clean up the video save staging area: {error}");
@@ -1131,7 +1274,8 @@ fn save_to(app: &mut App, out: PathBuf, reservation: Option<CopyReservation>) {
     v.saving = true;
     let source = v.path.clone();
     let spans = v.timeline.spans().to_vec();
-    let segments: Vec<Segment> = spans.iter()
+    let segments: Vec<Segment> = spans
+        .iter()
         .map(|span| (source.clone(), seconds(span.start), seconds(span.end)))
         .collect();
     app.set_status(format!("Saving edited video to {}…", out.display()));
@@ -1158,9 +1302,14 @@ fn save_to(app: &mut App, out: PathBuf, reservation: Option<CopyReservation>) {
             match result {
                 Ok(()) => {
                     app.video_saved(out.clone());
-                    app.set_status(format!("Saved edited video to {}. Original kept.", out.display()));
+                    app.set_status(format!(
+                        "Saved edited video to {}. Original kept.",
+                        out.display()
+                    ));
                 }
-                Err(error) => app.set_status(format!("Video save failed; cuts are still editable: {error}")),
+                Err(error) => app.set_status(format!(
+                    "Video save failed; cuts are still editable: {error}"
+                )),
             }
             publish(app);
         });
@@ -1171,7 +1320,10 @@ fn silent_copy(app: &mut App) {
     let Some(v) = app.video.as_mut() else { return };
     v.stop_playing();
     let source = v.path.clone();
-    let segments: Vec<Segment> = v.timeline.spans().iter()
+    let segments: Vec<Segment> = v
+        .timeline
+        .spans()
+        .iter()
         .map(|piece| (source.clone(), seconds(piece.start), seconds(piece.end)))
         .collect();
     let name = format!("{} (silent).mp4", stem_of(&source));
@@ -1212,7 +1364,10 @@ fn save_combined(app: &mut App, segments: Vec<Segment>) {
         &name,
         &[("MP4 video", "mp4")],
         move |app, out| {
-            if segments.iter().any(|(source, ..)| same_file_path(&out, source)) {
+            if segments
+                .iter()
+                .any(|(source, ..)| same_file_path(&out, source))
+            {
                 return app.set_status("Choose a different file than the videos being combined.");
             }
             app.set_status(format!("Combining {} videos…", segments.len()));
@@ -1225,12 +1380,18 @@ fn save_combined(app: &mut App, segments: Vec<Segment>) {
 
 /// Joins videos end to end (the open one first).
 fn combine(app: &mut App) {
-    let current = app.video.as_mut().map(|v| {
-        v.stop_playing();
-        v.timeline.spans().iter().map(|piece| {
-            (v.path.clone(), seconds(piece.start), seconds(piece.end))
-        }).collect::<Vec<Segment>>()
-    }).unwrap_or_default();
+    let current = app
+        .video
+        .as_mut()
+        .map(|v| {
+            v.stop_playing();
+            v.timeline
+                .spans()
+                .iter()
+                .map(|piece| (v.path.clone(), seconds(piece.start), seconds(piece.end)))
+                .collect::<Vec<Segment>>()
+        })
+        .unwrap_or_default();
     app.pick_files(
         "Videos to add at the end",
         true,
@@ -1999,7 +2160,11 @@ pub fn action(app: &mut App, what: &str) {
             app.set_status(state);
         }
         "frame" => {
-            if app.video.as_ref().is_some_and(|v| v.is_dirty() || v.is_saving()) {
+            if app
+                .video
+                .as_ref()
+                .is_some_and(|v| v.is_dirty() || v.is_saving())
+            {
                 return app.set_status("Save the edited video (Ctrl+S) before editing a frame.");
             }
             let frame = app.video.as_mut().and_then(|v| {
@@ -2035,6 +2200,35 @@ pub fn thumbnail(path: &Path) -> Option<Pixmap> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn gif_sampling_preserves_duration_for_rounded_delays_and_upsampling() {
+        for (source_fps, output_fps, expected_frames) in [(30, 12, 120), (15, 20, 150)] {
+            let duration = 10.0;
+            let step = 1.0 / f64::from(output_fps);
+            let mut next = 0.0;
+            let mut emitted = Vec::new();
+            for frame in 0..source_fps * duration as u32 {
+                let time = f64::from(frame) / f64::from(source_fps);
+                if should_sample_gif_frame(time, &mut next, step) {
+                    emitted.push(time);
+                }
+            }
+            assert_eq!(emitted.len(), expected_frames);
+
+            let mut timing = GifTiming::default();
+            let mut encoded_duration = 0;
+            for (index, &start) in emitted.iter().enumerate() {
+                let end = emitted.get(index + 1).copied().unwrap_or(duration);
+                let delay = timing
+                    .frame_delay_ms(seconds_to_ns(end - start).unwrap())
+                    .unwrap()
+                    .expect("sampled frames have a positive display interval");
+                encoded_duration += delay;
+            }
+            assert_eq!(encoded_duration, 10_000, "{source_fps} -> {output_fps} fps");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn pending_export_is_reported_as_pending_work() {
@@ -2066,11 +2260,58 @@ mod tests {
 
     #[test]
     fn clips_pcm_to_retained_source_ranges_on_sample_boundaries() {
-        let spec = AudioSpec { sample_rate: 4, channels: 2 };
-        assert_eq!(audio_range(hns(1.0), Span { start: hns(1.25), end: hns(1.75) }, spec, 8), 2..6);
-        assert_eq!(audio_range(hns(1.0), Span { start: 0, end: hns(1.5) }, spec, 8), 0..4);
-        assert_eq!(audio_range(hns(1.0), Span { start: hns(3.0), end: hns(4.0) }, spec, 8), 8..8);
-        assert_eq!(audio_range(0, Span { start: 1, end: hns(0.5) + 1 }, spec, 8), 2..6);
+        let spec = AudioSpec {
+            sample_rate: 4,
+            channels: 2,
+        };
+        assert_eq!(
+            audio_range(
+                hns(1.0),
+                Span {
+                    start: hns(1.25),
+                    end: hns(1.75)
+                },
+                spec,
+                8
+            ),
+            2..6
+        );
+        assert_eq!(
+            audio_range(
+                hns(1.0),
+                Span {
+                    start: 0,
+                    end: hns(1.5)
+                },
+                spec,
+                8
+            ),
+            0..4
+        );
+        assert_eq!(
+            audio_range(
+                hns(1.0),
+                Span {
+                    start: hns(3.0),
+                    end: hns(4.0)
+                },
+                spec,
+                8
+            ),
+            8..8
+        );
+        assert_eq!(
+            audio_range(
+                0,
+                Span {
+                    start: 1,
+                    end: hns(0.5) + 1
+                },
+                spec,
+                8
+            ),
+            2..6
+        );
     }
 
     #[test]
@@ -2078,31 +2319,62 @@ mod tests {
         let scratch = SaveStage::new(&std::env::temp_dir().join("jiffshot-save-test.mp4")).unwrap();
         let first = reserve_edited_copy(&scratch.folder, "Recording").unwrap();
         let second = reserve_edited_copy(&scratch.folder, "Recording").unwrap();
-        assert_ne!(first.path, second.path, "concurrent saves must reserve different names");
-        assert!(!first.path.exists(), "an incomplete video must not appear in the library");
+        assert_ne!(
+            first.path, second.path,
+            "concurrent saves must reserve different names"
+        );
+        assert!(
+            !first.path.exists(),
+            "an incomplete video must not appear in the library"
+        );
         assert!(first.marker.exists());
         drop(second);
 
         let stage = SaveStage::new(&first.path).unwrap();
         std::fs::write(&stage.file, b"finished video").unwrap();
         std::fs::write(&first.path, b"another capture").unwrap();
-        assert!(stage.publish(&first.path, false).is_err(), "a new save must not overwrite a concurrent capture");
+        assert!(
+            stage.publish(&first.path, false).is_err(),
+            "a new save must not overwrite a concurrent capture"
+        );
         assert_eq!(std::fs::read(&first.path).unwrap(), b"another capture");
         stage.publish(&first.path, true).unwrap();
         assert_eq!(std::fs::read(&first.path).unwrap(), b"finished video");
         drop(stage);
 
         let failed = SaveStage::new(&first.path).unwrap();
-        let result = export_segments(&[(scratch.folder.join("missing.mp4"), 0.0, 1.0)], &failed.file, true, |_| {});
+        let result = export_segments(
+            &[(scratch.folder.join("missing.mp4"), 0.0, 1.0)],
+            &failed.file,
+            true,
+            |_| {},
+        );
         assert!(result.is_err());
-        assert_eq!(std::fs::read(&first.path).unwrap(), b"finished video", "failed rendering must preserve the previous save");
-        assert!(same_file_path(&first.path, &scratch.folder.join(".").join(first.path.file_name().unwrap())));
+        assert_eq!(
+            std::fs::read(&first.path).unwrap(),
+            b"finished video",
+            "failed rendering must preserve the previous save"
+        );
+        assert!(same_file_path(
+            &first.path,
+            &scratch
+                .folder
+                .join(".")
+                .join(first.path.file_name().unwrap())
+        ));
         drop(failed);
         let marker = first.marker.clone();
         std::fs::remove_file(&first.path).unwrap();
         drop(first);
-        assert!(!marker.exists(), "reservations must be cleaned after success or failure");
-        assert_eq!(std::fs::read_dir(&scratch.folder).unwrap().count(), 0, "staging must be cleaned");
+        assert!(
+            !marker.exists(),
+            "reservations must be cleaned after success or failure"
+        );
+        assert_eq!(
+            std::fs::read_dir(&scratch.folder).unwrap().count(),
+            0,
+            "staging must be cleaned"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -2714,7 +2986,15 @@ mod tests {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) {
-                for name in ["slide.png", "blue.png", "source.mp4", "trim.mp4", "cut.mp4", "multiple.mp4", "cuts.gif"] {
+                for name in [
+                    "slide.png",
+                    "blue.png",
+                    "source.mp4",
+                    "trim.mp4",
+                    "cut.mp4",
+                    "multiple.mp4",
+                    "cuts.gif",
+                ] {
                     let _ = std::fs::remove_file(self.0.join(name));
                 }
                 let _ = std::fs::remove_dir(&self.0);
@@ -2757,7 +3037,14 @@ mod tests {
             })
             .collect();
         let source = scratch.0.join("source.mp4");
-        slideshow(&[image, blue], &source, &[1.5, 1.5], Some((spec, pcm)), |_| {}).unwrap();
+        slideshow(
+            &[image, blue],
+            &source,
+            &[1.5, 1.5],
+            Some((spec, pcm)),
+            |_| {},
+        )
+        .unwrap();
 
         let trim = scratch.0.join("trim.mp4");
         export_mp4(&source, &trim, (0.413, 1.713), |_| {}).expect("export trimmed audio");
@@ -2861,36 +3148,80 @@ mod tests {
         assert!(tone(&preview_pcm, 0.6, 0.7, 440.0) > 3.0 * tone(&preview_pcm, 0.6, 0.7, 880.0));
         assert!(tone(&preview_pcm, 1.0, 1.1, 880.0) > 3.0 * tone(&preview_pcm, 1.0, 1.1, 440.0));
         let multiple = scratch.0.join("multiple.mp4");
-        let pieces = edits.spans().iter().map(|piece| {
-            (source.clone(), seconds(piece.start), seconds(piece.end))
-        }).collect::<Vec<_>>();
+        let pieces = edits
+            .spans()
+            .iter()
+            .map(|piece| (source.clone(), seconds(piece.start), seconds(piece.end)))
+            .collect::<Vec<_>>();
         export_segments(&pieces, &multiple, true, |_| {}).unwrap();
         let exported_audio = samples(&multiple, 2.0);
-        assert!(tone(&exported_audio, 0.6, 0.7, 440.0) > 3.0 * tone(&exported_audio, 0.6, 0.7, 880.0));
-        assert!(tone(&exported_audio, 1.0, 1.1, 880.0) > 3.0 * tone(&exported_audio, 1.0, 1.1, 440.0));
+        assert!(
+            tone(&exported_audio, 0.6, 0.7, 440.0) > 3.0 * tone(&exported_audio, 0.6, 0.7, 880.0)
+        );
+        assert!(
+            tone(&exported_audio, 1.0, 1.1, 880.0) > 3.0 * tone(&exported_audio, 1.0, 1.1, 440.0)
+        );
         let mut movie = Reader::open(&multiple).unwrap();
-        assert!((seconds(movie.duration) - 2.0).abs() < 0.12, "edited duration must match the preview");
+        assert!(
+            (seconds(movie.duration) - 2.0).abs() < 0.12,
+            "edited duration must match the preview"
+        );
         for (at, channel) in [(0.2, 2), (1.4, 0)] {
-            let frame = movie.frame_at(hns(at)).unwrap().expect("an edited video frame");
+            let frame = movie
+                .frame_at(hns(at))
+                .unwrap()
+                .expect("an edited video frame");
             let pixel = &frame.bgra[(12 * frame.width as usize + 16) * 4..][..4];
-            assert!(pixel[channel] > 170, "the expected source clip must appear at {at}: {pixel:?}");
-            assert!(pixel[2 - channel] < 70, "removed source content must not appear at {at}: {pixel:?}");
+            assert!(
+                pixel[channel] > 170,
+                "the expected source clip must appear at {at}: {pixel:?}"
+            );
+            assert!(
+                pixel[2 - channel] < 70,
+                "removed source content must not appear at {at}: {pixel:?}"
+            );
         }
         let gif = scratch.0.join("cuts.gif");
-        export_gif(&source, &gif, edits.spans(), GifOptions {
-            fps: 10.0, max_width: 160, looped: false, fade: false, dither: false,
-        }, |_| {}).unwrap();
+        export_gif(
+            &source,
+            &gif,
+            edits.spans(),
+            GifOptions {
+                fps: 10.0,
+                max_width: 160,
+                looped: false,
+                fade: false,
+                dither: false,
+            },
+            |_| {},
+        )
+        .unwrap();
         use image::AnimationDecoder;
-        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(gif).unwrap())).unwrap();
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(
+            std::fs::File::open(gif).unwrap(),
+        ))
+        .unwrap();
         let frames = decoder.into_frames().collect_frames().unwrap();
-        assert_eq!(frames.len(), 20, "GIF must contain only the two retained seconds");
+        assert_eq!(
+            frames.len(),
+            20,
+            "GIF must contain only the two retained seconds"
+        );
         let red = frames[0].buffer().get_pixel(16, 12).0;
         let blue = frames[15].buffer().get_pixel(16, 12).0;
-        assert!(red[0] > 170 && red[2] < 70, "the first retained clip must be red: {red:?}");
-        assert!(blue[2] > 170 && blue[0] < 70, "the last retained clip must be blue: {blue:?}");
-        assert!((seconds(Reader::open(&source).unwrap().duration) - 3.0).abs() < 0.12, "the source must remain unchanged");
+        assert!(
+            red[0] > 170 && red[2] < 70,
+            "the first retained clip must be red: {red:?}"
+        );
+        assert!(
+            blue[2] > 170 && blue[0] < 70,
+            "the last retained clip must be blue: {blue:?}"
+        );
+        assert!(
+            (seconds(Reader::open(&source).unwrap().duration) - 3.0).abs() < 0.12,
+            "the source must remain unchanged"
+        );
     }
-
 }
 
 #[cfg(target_os = "macos")]
@@ -2932,7 +3263,12 @@ mod sound {
         }
     }
 
-    fn play_inner(path: &Path, pieces: &[Span], stop: &AtomicBool, volume: &AtomicU32) -> Result<(), String> {
+    fn play_inner(
+        path: &Path,
+        pieces: &[Span],
+        stop: &AtomicBool,
+        volume: &AtomicU32,
+    ) -> Result<(), String> {
         let mut reader = PlaybackAudio::open(path, pieces)?;
         let spec = reader.spec;
 
@@ -2950,7 +3286,9 @@ mod sound {
         // SAFETY: the format outlives the call; no callback.
         let status = unsafe { waveOutOpen(&mut out, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) };
         if status != 0 {
-            return Err(format!("Could not open the audio device (status {status})."));
+            return Err(format!(
+                "Could not open the audio device (status {status})."
+            ));
         }
         let header_size = std::mem::size_of::<WAVEHDR>() as u32;
         let mut queued: VecDeque<Block> = VecDeque::new();

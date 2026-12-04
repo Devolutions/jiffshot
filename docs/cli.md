@@ -91,8 +91,8 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `click [X,Y] [POINTER] [--right\|--middle] [--double] [--no-step] [--description T]` | Click; adds a guide step while a guide is in progress |
 | `move [X,Y] [POINTER]` | Move the pointer |
 | `drag X1,Y1 X2,Y2` | Drag |
-| `scroll N [POINTER] [--horizontal]` | Mouse wheel notches; positive is up (or right) |
-| `type TEXT [TARGET] [--delay-ms N]` | Type Unicode text; `\n` is Enter, `\t` is Tab |
+| `scroll N [POINTER] [--horizontal]` | Mouse wheel notches; positive vertical scrolls down; horizontal positive is right |
+| `type TEXT [TARGET] [--delay-ms N]` | Type Unicode text, including actual newline and tab characters |
 | `key COMBO [TARGET] [--repeat N]` | Key combinations: `ctrl+s`, `alt+f4`, `win+r`, `enter`, `f5`… |
 | `focus [TITLE] [--process P]` | Restore and bring a window to the front |
 | `ocr [TARGET] [--find TEXT]` | Recognized text lines with screen rectangles |
@@ -126,8 +126,9 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `video join --segments JSON --out F.mp4 [--duration S] [--transition S] [--captions-from-recording] [--idle-after S --idle-mode speed\|cut] [--idle-speed N] [--min-pause S] [--fps N] [--width W --height H] [--mute] [--overlays JSON]` | Join, speed, edit idle intervals and fit segments; add timed captions and image overlays |
 | `video edit PLAN.json` | Run one JSON edit plan to one MP4 and up to seven derived GIFs |
 
-**TARGET** picks what to capture, look at or type into (default: the monitor under the
-pointer): `--screen N`, `--desktop`, `--region X,Y,W,H`, or a window by `--window HWND`
+**TARGET** picks what to capture, look at or type into (the default is the primary
+display on Windows and macOS, and portal-managed on Linux): `--screen N`, `--desktop`,
+`--region X,Y,W,H`, or a window by `--window HWND`
 (decimal or `0x` hex), `--title`, `--process` or `--class`. Targeted windows are
 restored and brought to the front first unless `--no-activate`.
 
@@ -144,7 +145,7 @@ Options are `--kebab-case` and become the command's `snake_case` arguments; `--a
 ```powershell
 jiffshot-cli windows --process notepad          # pick the hwnd of the right window
 jiffshot-cli record start --window 0x86070A --out C:\demo\demo.mp4 --clicks --key demo-1
-jiffshot-cli type "Hello from an agent\n" --window 0x86070A
+jiffshot-cli type "Hello from an agent`n" --window 0x86070A
 jiffshot-cli click --window 0x86070A --element File
 jiffshot-cli wait text "Save as" --window 0x86070A --timeout-ms 5000
 jiffshot-cli key esc
@@ -581,7 +582,8 @@ not promises hidden behind a success response.
   owning application name.
 - Untargeted screenshots, scrolling captures and recordings use the primary display;
   OCR and text search without a target use the whole desktop.
-- Positive vertical `scroll` notches scroll down, the opposite of Windows;
+- The default target is the primary display.
+- Positive vertical `scroll` notches scroll down;
   positive horizontal notches scroll right.
 - `elements` and `--element` use the Accessibility API, and input uses Quartz events.
   Jiffshot needs Screen Recording and Accessibility permissions (and Microphone/Camera

@@ -164,7 +164,7 @@ impl Tool {
         !matches!(
             self,
             Tool::Select
-            | Tool::Move
+                | Tool::Move
                 | Tool::Fill
                 | Tool::Crop
                 | Tool::CutOut
@@ -188,11 +188,7 @@ impl Tool {
     pub fn lifts(self) -> bool {
         matches!(
             self,
-            Tool::Select
-                | Tool::Selection
-                | Tool::CutOut
-                | Tool::MagicWand
-                | Tool::SmartMove
+            Tool::Select | Tool::Selection | Tool::CutOut | Tool::MagicWand | Tool::SmartMove
         )
     }
 }
@@ -638,7 +634,8 @@ impl Editor {
     /// Allocates and wholly re-renders a released display.
     pub fn restore_display(&mut self) {
         if self.released.take().is_some() {
-            self.display = Pixmap::new(self.doc.width(), self.doc.height()).expect("non-zero document");
+            self.display =
+                Pixmap::new(self.doc.width(), self.doc.height()).expect("non-zero document");
             self.invalidate(self.doc.bounds());
         }
     }
@@ -649,7 +646,8 @@ impl Editor {
 
     /// The size the display has, or stands for while released.
     fn display_size(&self) -> (u32, u32) {
-        self.released.unwrap_or((self.display.width(), self.display.height()))
+        self.released
+            .unwrap_or((self.display.width(), self.display.height()))
     }
 
     pub fn is_modified(&self) -> bool {
@@ -742,7 +740,11 @@ impl Editor {
     pub fn set_variant(&mut self, value: &str) {
         let tool = self.tool;
         self.variants.insert(tool, value.to_owned());
-        if let Some(id) = self.selection {
+        if let Some(id) = self.selection.filter(|id| {
+            self.doc
+                .get(*id)
+                .is_some_and(|object| tool_for(object) == tool)
+        }) {
             let v = value.to_owned();
             self.edit(id, "Change type", Some(format!("variant{id}")), move |o| {
                 apply_variant(o, &v)
@@ -804,13 +806,13 @@ impl Editor {
         let key = format!("{property}{}", ids.join(","));
         for id in self.others.clone() {
             self.edit(id, "Change style", Some(key.clone()), |o| {
-                o.walk_mut(&mut |o| change(&mut o.style));
+                update_selected_style(o, property, &change);
                 o.fit_text();
             });
         }
         if let Some(id) = self.selection {
             self.edit(id, "Change style", Some(key), |o| {
-                change(&mut o.style);
+                update_selected_style(o, property, &change);
                 o.fit_text();
             });
             if self.selected().map(|o| tool_for(o)) != Some(self.tool) {
@@ -1094,7 +1096,7 @@ impl Editor {
         let ids = self.selected_ids();
         let boxes: Vec<(u64, Box2)> = ids
             .iter()
-            .filter_map(|id| Some((*id, self.doc.get(*id)?.rect()?)))
+            .filter_map(|id| Some((*id, self.doc.get(*id)?.bounds())))
             .collect();
         if boxes.len() < 2 {
             return;
@@ -1537,7 +1539,10 @@ impl Editor {
                     *label = self.doc.next_step_label();
                 }
                 let id = self.doc.insert(c);
-                if matches!(self.doc.get(id).map(|object| &object.kind), Some(Kind::Group { .. })) {
+                if matches!(
+                    self.doc.get(id).map(|object| &object.kind),
+                    Some(Kind::Group { .. })
+                ) {
                     self.relabel_duplicated_group_steps(id);
                 }
                 let b = self.doc.get(id).unwrap().bounds();
@@ -1559,7 +1564,10 @@ impl Editor {
         }
         self.checkpoint("Duplicate", None);
         let id = self.doc.insert(copy);
-        if matches!(self.doc.get(id).map(|object| &object.kind), Some(Kind::Group { .. })) {
+        if matches!(
+            self.doc.get(id).map(|object| &object.kind),
+            Some(Kind::Group { .. })
+        ) {
             self.relabel_duplicated_group_steps(id);
         }
         let b = self.doc.get(id).unwrap().bounds();
@@ -1590,7 +1598,10 @@ impl Editor {
                 *label = self.doc.next_step_label();
             }
             let id = self.doc.insert(object);
-            if matches!(self.doc.get(id).map(|object| &object.kind), Some(Kind::Group { .. })) {
+            if matches!(
+                self.doc.get(id).map(|object| &object.kind),
+                Some(Kind::Group { .. })
+            ) {
                 self.relabel_duplicated_group_steps(id);
             }
             let object_bounds = self
@@ -1598,7 +1609,8 @@ impl Editor {
                 .get(id)
                 .expect("pasted object was inserted")
                 .bounds();
-            bounds = Some(bounds.map_or(object_bounds, |current: Box2| current.union(&object_bounds)));
+            bounds =
+                Some(bounds.map_or(object_bounds, |current: Box2| current.union(&object_bounds)));
             ids.push(id);
         }
         if let Some(bounds) = bounds {
@@ -1886,10 +1898,13 @@ impl Editor {
             }
             return;
         }
-        for id in self.selected_ids() {
-            self.edit(id, "Move", Some("nudge".to_owned()), |o| {
-                o.translate(dx, dy)
-            });
+        let ids = self.selected_ids();
+        let key = format!(
+            "nudge{}",
+            ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
+        );
+        for id in ids {
+            self.edit(id, "Move", Some(key.clone()), |o| o.translate(dx, dy));
         }
     }
 
@@ -2640,7 +2655,7 @@ impl Editor {
                         .objects
                         .iter()
                         .rev()
-                        .filter(|o| o.rect().is_some_and(|r| r.intersects(&b)))
+                        .filter(|o| o.bounds().intersects(&b))
                         .map(|o| o.id),
                 );
                 if !b.is_degenerate(MIN_DRAG) {
@@ -2693,7 +2708,10 @@ impl Editor {
     fn discard_creation(&mut self, id: u64, history: std::sync::Arc<CreationHistory>) {
         // A later edit owns the latest checkpoint; restoring it would discard that edit.
         if self.doc.get(id).is_none()
-            || self.undo.last().is_none_or(|snapshot| snapshot.doc.get(id).is_some())
+            || self
+                .undo
+                .last()
+                .is_none_or(|snapshot| snapshot.doc.get(id).is_some())
         {
             return;
         }
@@ -2726,14 +2744,21 @@ impl Editor {
             };
         }
         if square {
-            let s = b.width().max(b.height());
-            return Box2::from_points(
-                start,
-                Pt::new(
-                    start.x + s * (p.x - start.x).signum(),
-                    start.y + s * (p.y - start.y).signum(),
-                ),
-            );
+            let distance = b.width().max(b.height());
+            let mut dx = (p.x - start.x).signum();
+            let mut dy = (p.y - start.y).signum();
+            if distance > 0.0 {
+                if dx == 0.0 {
+                    dx = if w - start.x >= start.x { 1.0 } else { -1.0 };
+                }
+                if dy == 0.0 {
+                    dy = if h - start.y >= start.y { 1.0 } else { -1.0 };
+                }
+            }
+            let max_x = if dx >= 0.0 { w - start.x } else { start.x };
+            let max_y = if dy >= 0.0 { h - start.y } else { start.y };
+            let s = distance.min(max_x).min(max_y);
+            return Box2::from_points(start, Pt::new(start.x + s * dx, start.y + s * dy));
         }
         b
     }
@@ -3223,6 +3248,23 @@ pub fn variant_of(o: &Object) -> Option<String> {
     Some(name.to_owned())
 }
 
+fn update_selected_style(object: &mut Object, property: &str, change: &impl Fn(&mut Style)) {
+    if matches!(&object.kind, Kind::Group { .. }) {
+        if property == "opacity" || property.starts_with("shadow") {
+            change(&mut object.style);
+            return;
+        }
+        object.walk_mut(&mut |member| {
+            if !matches!(&member.kind, Kind::Group { .. }) {
+                change(&mut member.style);
+                member.fit_text();
+            }
+        });
+    } else {
+        change(&mut object.style);
+    }
+}
+
 fn apply_variant(o: &mut Object, v: &str) {
     match &mut o.kind {
         Kind::Callout { shape, arrow, .. } => {
@@ -3265,7 +3307,8 @@ fn apply_variant(o: &mut Object, v: &str) {
             }
         }
         Kind::Stamp { stamp, .. } => *stamp = Stamp::from_name(v).unwrap_or(*stamp),
-        Kind::Pen { .. } => o.style.multiply = v == "Marker",
+        Kind::Pen { .. } if v == "Marker" => o.style.multiply = true,
+        Kind::Pen { .. } if v == "Pen" => o.style.multiply = false,
         _ => {}
     }
 }
@@ -3590,7 +3633,10 @@ mod tests {
         drag(&mut e, (45.0, 5.0), (65.0, 35.0));
         assert_eq!(e.selected_ids(), vec![second]);
 
-        let shift = Modifiers { shift: true, ..NONE };
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
         e.pointer_down(Pt::new(85.0, 5.0), shift, 4.0);
         e.pointer_move(Pt::new(95.0, 20.0), shift);
         e.pointer_up(Pt::new(105.0, 35.0), shift);
@@ -3599,6 +3645,226 @@ mod tests {
         e.pointer_down(Pt::new(150.0, 150.0), NONE, 4.0);
         e.pointer_up(Pt::new(150.0, 150.0), NONE);
         assert!(e.selected_ids().is_empty());
+    }
+
+    #[test]
+    fn rotated_visual_bounds_are_used_for_move_box_selection() {
+        let mut e = editor();
+        let id = e.add_object(
+            "Tall rectangle",
+            Kind::Shape {
+                rect: Box2::new(100.0, 100.0, 140.0, 110.0),
+                shape: ShapeKind::Rectangle,
+            },
+            Style {
+                fill: Rgba::RED,
+                width: 0.0,
+                ..Style::default()
+            },
+        );
+        e.set_selected_rotation(45.0);
+        e.set_tool(Tool::Move);
+
+        // This box intersects the rotated object's visual bounds, but neither
+        // its unrotated rectangle nor the rotated shape itself.
+        drag(&mut e, (102.0, 86.0), (109.0, 93.0));
+
+        assert_eq!(e.selected_ids(), vec![id]);
+    }
+
+    fn assert_square_marquee_stays_inside_canvas(tool: Tool) {
+        let mut e = editor();
+        e.set_tool(tool);
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        e.pointer_down(Pt::new(390.0, 280.0), shift, 4.0);
+        e.pointer_move(Pt::new(400.0, 300.0), shift);
+
+        let marquee = e.marquee().expect("square marquee preview");
+        assert_eq!(marquee.width(), marquee.height(), "{tool:?}");
+        assert!(
+            marquee.x0 >= 0.0 && marquee.y0 >= 0.0,
+            "{tool:?}: {marquee:?}"
+        );
+        assert!(
+            marquee.x1 <= 400.0 && marquee.y1 <= 300.0,
+            "{tool:?}: {marquee:?}"
+        );
+    }
+
+    #[test]
+    fn square_crop_at_canvas_edge_stays_square_and_inside_bounds() {
+        assert_square_marquee_stays_inside_canvas(Tool::Crop);
+    }
+
+    #[test]
+    fn square_selection_marquee_at_canvas_edge_stays_square_and_inside_bounds() {
+        assert_square_marquee_stays_inside_canvas(Tool::Selection);
+    }
+
+    #[test]
+    fn square_marquee_with_single_axis_drag_stays_square_at_canvas_edges() {
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        for tool in [Tool::Crop, Tool::Selection] {
+            for (start, end) in [
+                (Pt::new(390.0, 295.0), Pt::new(400.0, 295.0)),
+                (Pt::new(395.0, 295.0), Pt::new(395.0, 300.0)),
+            ] {
+                let mut e = editor();
+                e.set_tool(tool);
+                e.pointer_down(start, shift, 4.0);
+                e.pointer_move(end, shift);
+
+                let marquee = e.marquee().expect("square marquee preview");
+                assert_eq!(marquee.width(), marquee.height(), "{tool:?}: {marquee:?}");
+                assert!(
+                    marquee.x0 >= 0.0
+                        && marquee.y0 >= 0.0
+                        && marquee.x1 <= 400.0
+                        && marquee.y1 <= 300.0,
+                    "{tool:?}: {marquee:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn right_alignment_uses_rotated_visual_bounds() {
+        let mut e = editor();
+        let first = e.add_object(
+            "Rotated rectangle",
+            Kind::Shape {
+                rect: Box2::new(10.0, 10.0, 50.0, 30.0),
+                shape: ShapeKind::Rectangle,
+            },
+            Style::default(),
+        );
+        e.set_selected_rotation(45.0);
+        let second = e.add_object(
+            "Rectangle",
+            Kind::Shape {
+                rect: Box2::new(100.0, 10.0, 120.0, 30.0),
+                shape: ShapeKind::Rectangle,
+            },
+            Style::default(),
+        );
+        e.set_selection(vec![first, second]);
+
+        e.align_selected("right");
+
+        let first_right = e.doc.get(first).unwrap().bounds().x1;
+        let second_right = e.doc.get(second).unwrap().bounds().x1;
+        assert!(
+            (first_right - second_right).abs() < 0.01,
+            "rotated right edges differ: {first_right} vs {second_right}"
+        );
+    }
+
+    #[test]
+    fn nudges_after_selection_changes_undo_independently() {
+        let mut e = editor();
+        let (kind, style) = square(10.0, Rgba::RED);
+        let first = e.add_object("First", kind, style);
+        let (kind, style) = square(60.0, Rgba::BLACK);
+        let second = e.add_object("Second", kind, style);
+        let first_before = e.doc.get(first).unwrap().rect().unwrap();
+        let second_before = e.doc.get(second).unwrap().rect().unwrap();
+
+        e.set_selection(vec![first]);
+        e.nudge(1.0, 0.0);
+        e.set_selection(vec![second]);
+        e.nudge(0.0, 1.0);
+
+        assert!(e.undo());
+        assert_eq!(
+            e.doc.get(first).unwrap().rect(),
+            Some(first_before.offset(1.0, 0.0))
+        );
+        assert_eq!(e.doc.get(second).unwrap().rect(), Some(second_before));
+        assert!(e.undo());
+        assert_eq!(e.doc.get(first).unwrap().rect(), Some(first_before));
+    }
+
+    #[test]
+    fn group_style_edits_preserve_member_color_and_composite_opacity() {
+        let mut e = editor();
+        let group = |child_id, x| Kind::Group {
+            objects: vec![Object::new(
+                child_id,
+                Kind::Shape {
+                    rect: Box2::new(x, 10.0, x + 20.0, 30.0),
+                    shape: ShapeKind::Rectangle,
+                },
+                Style {
+                    fill: Rgba::RED,
+                    opacity: 1.0,
+                    width: 0.0,
+                    ..Style::default()
+                },
+            )],
+        };
+        let primary = e.add_object(
+            "Primary group",
+            group(100, 10.0),
+            Style {
+                opacity: 1.0,
+                ..Style::default()
+            },
+        );
+        let secondary = e.add_object(
+            "Secondary group",
+            group(200, 60.0),
+            Style {
+                opacity: 1.0,
+                ..Style::default()
+            },
+        );
+        e.set_selection(vec![primary, secondary]);
+
+        e.update_style("fill", |style| style.fill = Rgba::BLUE);
+        e.update_style("opacity", |style| style.opacity = 0.4);
+
+        let actual: Vec<_> = [primary, secondary]
+            .into_iter()
+            .map(|id| {
+                let object = e.doc.get(id).unwrap();
+                let Kind::Group { objects } = &object.kind else {
+                    panic!("expected selected object {id} to remain a group");
+                };
+                (
+                    object.style.opacity,
+                    objects[0].style.fill,
+                    objects[0].style.opacity,
+                )
+            })
+            .collect();
+        assert_eq!(actual, [(0.4, Rgba::BLUE, 1.0), (0.4, Rgba::BLUE, 1.0)]);
+    }
+
+    #[test]
+    fn changing_highlight_variant_keeps_selected_freehand_blend() {
+        let mut e = editor();
+        e.set_tool(Tool::Highlight);
+        let id = e.add_object(
+            "Prior freehand highlight",
+            Kind::Pen {
+                points: vec![Pt::new(20.0, 20.0), Pt::new(80.0, 40.0)],
+            },
+            Style {
+                multiply: true,
+                ..default_style(Tool::Highlight)
+            },
+        );
+
+        e.set_variant("Ellipse");
+
+        assert!(e.doc.get(id).unwrap().style.multiply);
+        assert!(matches!(&e.doc.get(id).unwrap().kind, Kind::Pen { .. }));
     }
 
     #[test]
@@ -3653,7 +3919,10 @@ mod tests {
                 rect: Box2::from_xywh(30.0, 40.0, 20.0, 16.0),
                 image: ImageRef::new("clipboard-image", image),
             },
-            Style { width: 0.0, ..Style::default() },
+            Style {
+                width: 0.0,
+                ..Style::default()
+            },
         );
 
         let copied = e.selected_objects_image().expect("selected image renders");
@@ -3673,10 +3942,15 @@ mod tests {
                 blur: 0.0,
                 rounded: false,
             },
-            Style { width: 0.0, ..Style::default() },
+            Style {
+                width: 0.0,
+                ..Style::default()
+            },
         );
 
-        let copied = e.selected_objects_image().expect("spotlight renders within the document");
+        let copied = e
+            .selected_objects_image()
+            .expect("spotlight renders within the document");
         assert_eq!((copied.width(), copied.height()), (400, 300));
         assert!(raster::pixel(&copied, 20, 20).a > 0);
         assert_eq!(raster::pixel(&copied, 150, 150), Rgba::TRANSPARENT);
@@ -3772,7 +4046,11 @@ mod tests {
                 .unwrap()
                 .1;
             assert_eq!(e.hover(handle, 4.0), Cursor::ResizeNwse, "{tool:?}");
-            drag(&mut e, (handle.x, handle.y), (handle.x + 30.0, handle.y + 20.0));
+            drag(
+                &mut e,
+                (handle.x, handle.y),
+                (handle.x + 30.0, handle.y + 20.0),
+            );
             assert_eq!(e.document().objects.len(), 1, "{tool:?}");
             assert_ne!(e.selection_box(), Some(before), "{tool:?} resize");
         }
@@ -3805,7 +4083,11 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!(e.hover(handle, 4.0), Cursor::ResizeNwse);
-        drag(&mut e, (handle.x, handle.y), (handle.x + 20.0, handle.y + 20.0));
+        drag(
+            &mut e,
+            (handle.x, handle.y),
+            (handle.x + 20.0, handle.y + 20.0),
+        );
         assert_eq!(e.document().objects.len(), 1);
         assert_ne!(e.selection_box(), Some(before));
     }
@@ -3816,7 +4098,10 @@ mod tests {
             let mut e = editor();
             e.set_tool(Tool::Move);
             e.paste_image(raster::solid(200, 100, Rgba::RED).unwrap());
-            assert_eq!(e.selection_box(), Some(Box2::new(100.0, 100.0, 300.0, 200.0)));
+            assert_eq!(
+                e.selection_box(),
+                Some(Box2::new(100.0, 100.0, 300.0, 200.0))
+            );
             e.pointer_down(Pt::new(300.0, 200.0), m, 4.0);
             // Passing close to and past the fixed corner must not lose the
             // ratio or move that corner.
@@ -3828,7 +4113,10 @@ mod tests {
             e.selected().and_then(Object::rect).unwrap()
         };
         assert_eq!(resize(NONE), Box2::new(100.0, 100.0, 420.0, 260.0));
-        let shift = Modifiers { shift: true, ..NONE };
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
         assert_eq!(resize(shift), Box2::new(100.0, 100.0, 340.0, 260.0));
     }
 
@@ -3931,9 +4219,15 @@ mod tests {
             assert!(e.undo());
             assert!(e.document().objects.is_empty());
             assert!(e.document().flatten().data() == original.data());
-            assert!(!e.undo(), "{fill:?} selection must not add another undo step");
+            assert!(
+                !e.undo(),
+                "{fill:?} selection must not add another undo step"
+            );
             assert!(e.redo());
-            assert_eq!(raster::pixel(e.document().background(), 30, 30), expected_fill);
+            assert_eq!(
+                raster::pixel(e.document().background(), 30, 30),
+                expected_fill
+            );
             assert_eq!(raster::pixel(&e.document().flatten(), 70, 50), picked);
         }
     }
@@ -3986,7 +4280,10 @@ mod tests {
             assert!(e.is_modified(), "{action}");
             assert_eq!(e.selected_region(), None, "{action}");
             assert!(e.undo(), "{action}");
-            assert!(e.document().background().data() == original.data(), "{action}");
+            assert!(
+                e.document().background().data() == original.data(),
+                "{action}"
+            );
             assert!(e.document().objects.is_empty(), "{action}");
             assert!(!e.undo(), "{action} must use one undo step");
         }
@@ -4101,9 +4398,21 @@ mod tests {
             let alt = Modifiers { alt: true, ..NONE };
 
             for (start, end, expected) in [
-                (Pt::new(50.0, 50.0), Pt::new(100.0, 90.0), IRect::new(50, 50, 50, 40)),
-                (Pt::new(70.0, 70.0), Pt::new(130.0, 120.0), IRect::new(70, 70, 60, 50)),
-                (Pt::new(0.0, 150.0), Pt::new(60.0, 200.0), IRect::new(0, 150, 60, 50)),
+                (
+                    Pt::new(50.0, 50.0),
+                    Pt::new(100.0, 90.0),
+                    IRect::new(50, 50, 50, 40),
+                ),
+                (
+                    Pt::new(70.0, 70.0),
+                    Pt::new(130.0, 120.0),
+                    IRect::new(70, 70, 60, 50),
+                ),
+                (
+                    Pt::new(0.0, 150.0),
+                    Pt::new(60.0, 200.0),
+                    IRect::new(0, 150, 60, 50),
+                ),
             ] {
                 e.select(None);
                 e.pointer_down(start, alt, 4.0);
@@ -4278,7 +4587,10 @@ mod tests {
         let after = before.offset(10.0, 15.0);
         let shape = e.add_object(
             "Shape",
-            Kind::Shape { rect: before, shape: ShapeKind::Rectangle },
+            Kind::Shape {
+                rect: before,
+                shape: ShapeKind::Rectangle,
+            },
             Style::default(),
         );
         e.set_tool(Tool::Arrow);
@@ -5015,9 +5327,18 @@ mod tests {
         let second = e.add_object("Add", step("2", 60.0), Style::default());
         e.set_selection(vec![first, second]);
         e.duplicate_selected().unwrap();
-        let labels: Vec<_> = e.document().objects.iter().filter_map(|object| {
-            if let Kind::Step { label, .. } = &object.kind { Some(label.as_str()) } else { None }
-        }).collect();
+        let labels: Vec<_> = e
+            .document()
+            .objects
+            .iter()
+            .filter_map(|object| {
+                if let Kind::Step { label, .. } = &object.kind {
+                    Some(label.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(labels, ["1", "2", "3", "4"]);
     }
 
@@ -5190,16 +5511,25 @@ mod tests {
         assert_eq!((e.display().width(), e.display().height()), (1, 1));
         let (kind, style) = square(10.0, Rgba::RED);
         e.add_object("Add", kind, style);
-        assert!(e.take_damage().is_none(), "a released display renders nothing");
+        assert!(
+            e.take_damage().is_none(),
+            "a released display renders nothing"
+        );
         assert!(e.undo_label().is_some(), "editing goes on while released");
 
         e.restore_display();
         assert!(!e.display_released());
         assert_eq!(e.take_damage(), Some(e.document().bounds()));
-        let (_, expected) = e.document().render_area(e.document().bounds(), true).unwrap();
+        let (_, expected) = e
+            .document()
+            .render_area(e.document().bounds(), true)
+            .unwrap();
         assert_eq!(e.display().data(), expected.data());
         e.restore_display();
-        assert!(e.take_damage().is_none(), "restoring twice re-renders nothing");
+        assert!(
+            e.take_damage().is_none(),
+            "restoring twice re-renders nothing"
+        );
     }
 
     #[test]
@@ -5210,11 +5540,19 @@ mod tests {
         e.release_display();
         assert_eq!(e.take_events() & EVENT_RESIZED, 0);
         e.load(Document::blank(120, 80, Rgba::WHITE));
-        assert_ne!(e.take_events() & EVENT_RESIZED, 0, "a new size is reported while released");
+        assert_ne!(
+            e.take_events() & EVENT_RESIZED,
+            0,
+            "a new size is reported while released"
+        );
         assert_eq!((e.display().width(), e.display().height()), (1, 1));
         e.restore_display();
         assert_eq!((e.display().width(), e.display().height()), (120, 80));
-        assert_eq!(e.take_events() & EVENT_RESIZED, 0, "restoring is not a size change");
+        assert_eq!(
+            e.take_events() & EVENT_RESIZED,
+            0,
+            "restoring is not a size change"
+        );
     }
 
     #[test]
@@ -5279,7 +5617,10 @@ mod tests {
         e.take_damage();
         let before = e.display().data().to_vec();
         assert!(e.ungroup_selected());
-        let (_, expected) = e.document().render_area(e.document().bounds(), true).unwrap();
+        let (_, expected) = e
+            .document()
+            .render_area(e.document().bounds(), true)
+            .unwrap();
         assert_ne!(before, expected.data());
         assert!(e.take_damage().is_some());
         assert_eq!(e.display().data(), expected.data());
