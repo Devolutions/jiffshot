@@ -8,7 +8,6 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 pub(crate) use jiffshot_capture::share::open_with_in;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use jiffshot_capture::share::temporary_export_path;
 
 /// Destinations offered in the Share panel, before the user's programs.

@@ -314,6 +314,10 @@ Use opaque redaction and export a flattened image for distribution. Editable `.j
 files intentionally retain the original background, including covered information.
 Automatic sensitive-pattern detection depends on OCR and does not find every secret;
 inspect its results before sharing.
+Windows library Copy and drag cancel if saved edits cannot be read or their export
+cannot be prepared; each edited-image transfer keeps its own snapshot. Editable
+documents also limit the total pixels in rotated annotation layers and effect
+shadows, including off-canvas geometry, to the engine's 33,177,600-pixel limit.
 
 ## Video post-production
 

@@ -7,6 +7,41 @@ use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{FreeLibrary, HWND};
 
+/// Reserves a unique per-transfer folder so consumers never observe a later export.
+pub fn temporary_export_path(stem: &str, ext: &str) -> Result<PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if stem.is_empty()
+        || matches!(stem, "." | "..")
+        || stem.contains(['\\', '/', ':', '\0'])
+        || ext.is_empty()
+        || ext.contains(['\\', '/', ':', '\0'])
+    {
+        return Err("invalid temporary sharing filename".into());
+    }
+    static NEXT_EXPORT: AtomicU64 = AtomicU64::new(0);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("could not prepare a temporary share: {error}"))?
+        .as_nanos();
+    for _ in 0..32 {
+        let sequence = NEXT_EXPORT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "jiffshot-share-{}-{timestamp}-{sequence}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir.join(format!("{stem}.{ext}"))),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("could not prepare a temporary sharing folder: {error}"))
+            }
+        }
+    }
+    Err("could not create a unique temporary sharing folder".into())
+}
+
 fn app_path_value(value: &str) -> Option<PathBuf> {
     let value = value.trim_end_matches('\0').trim().trim_matches('"');
     let path = PathBuf::from(value);
@@ -277,6 +312,31 @@ pub fn email(owner: isize, file: &Path, subject: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn temporary_exports_preserve_previous_transfers_with_the_same_name() {
+        let first = temporary_export_path("Capture", "png").unwrap();
+        let second = temporary_export_path("Capture", "png").unwrap();
+        assert_ne!(first.parent(), second.parent());
+        assert_eq!(first.file_name(), second.file_name());
+        std::fs::write(&first, b"redacted").unwrap();
+        std::fs::write(&second, b"later capture").unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"redacted");
+        for path in [&first, &second] {
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn temporary_exports_reject_path_components() {
+        for stem in ["", "..", r"..\capture", "../capture", "capture:stream"] {
+            assert!(temporary_export_path(stem, "png").is_err(), "{stem}");
+        }
+        for ext in ["", r"..\png", "../png", "png:stream"] {
+            assert!(temporary_export_path("capture", ext).is_err(), "{ext}");
+        }
+    }
 
     #[test]
     fn app_paths_reject_bare_names_and_relative_paths() {
