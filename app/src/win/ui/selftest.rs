@@ -2764,7 +2764,7 @@ fn library_navigation_script() -> Script {
     };
 
     // DIPs in the client area; negative y is relative to the bottom of the editor.
-    fn click(x: i32, y: i32, modifiers: usize) {
+    fn click(x: i32, y: i32, modifiers: usize, at_drag_threshold: bool) {
         let hwnd = crate::winutil::main_hwnd() as HWND;
         let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: this targets the fixture's HWND and changes only its UI thread's
@@ -2783,9 +2783,14 @@ fn library_navigation_script() -> Script {
             let point = |x| (y << 16 | x) as LPARAM;
             SendMessageW(hwnd, WM_MOUSEMOVE, modifiers, point(x));
             SendMessageW(hwnd, WM_LBUTTONDOWN, modifiers | 1, point(x));
-            // Still a click: the tray starts a drag only *past* the system threshold.
-            let end = point(x + GetSystemMetrics(SM_CXDRAG));
-            SendMessageW(hwnd, WM_MOUSEMOVE, modifiers | 1, end);
+            let end = if at_drag_threshold {
+                // A tile still activates here: a drag starts only past this threshold.
+                let end = point(x + GetSystemMetrics(SM_CXDRAG));
+                SendMessageW(hwnd, WM_MOUSEMOVE, modifiers | 1, end);
+                end
+            } else {
+                point(x)
+            };
             SendMessageW(hwnd, WM_LBUTTONUP, modifiers, end);
             assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
         }
@@ -2828,9 +2833,9 @@ fn library_navigation_script() -> Script {
         }).expect("initialize tray");
         300
     });
-    script.step(|_| { expect_image(43); click(60, -350, 0); 100 });
+    script.step(|_| { expect_image(43); click(60, -350, 0, false); 100 });
     script.step(|_| { arrow(VK_LEFT); 100 });
-    script.step(|_| { expect_image(43); click(60, -80, 0); 250 });
+    script.step(|_| { expect_image(43); click(60, -80, 0, true); 250 });
     for (id, key) in [(41, VK_RIGHT), (42, VK_LEFT), (41, VK_LEFT), (41, VK_RIGHT)] {
         script.step(move |_| {
             expect_image(id);
@@ -2839,21 +2844,22 @@ fn library_navigation_script() -> Script {
         });
     }
     script.step(|_| { expect_image(42); arrow(VK_RIGHT); 250 });
-    script.step(|_| { expect_image(43); click(580, -80, 0); 250 });
+    // Empty space uses a tap, whose motion threshold excludes the boundary.
+    script.step(|_| { expect_image(43); click(580, -80, 0, false); 250 });
     script.step(|_| {
-        assert_eq!(sink().library_selected.get_untracked(), 0);
-        click(60, -80, 4);
+        assert_eq!(sink().library_selected.get_untracked(), 0, "empty space must clear the current pick");
+        click(60, -80, 4, false);
         250
     });
     script.step(|_| {
         expect_image(43);
         assert_eq!(sink().library_selected.get_untracked(), 3);
-        click(580, -80, 0);
+        click(580, -80, 0, false);
         250
     });
     script.step(|_| {
-        assert_eq!(sink().library_selected.get_untracked(), 0);
-        click(60, -80, 8);
+        assert_eq!(sink().library_selected.get_untracked(), 0, "empty space must clear the Shift-selected range");
+        click(60, -80, 8, false);
         250
     });
     script.step(|_| {
@@ -2864,7 +2870,7 @@ fn library_navigation_script() -> Script {
     });
     script.step(|_| {
         assert!(sink().library_expanded.get_untracked());
-        click(60, 195, 0);
+        click(60, 195, 0, false);
         250
     });
     script.step(|test| {
