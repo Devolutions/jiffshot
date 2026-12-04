@@ -919,6 +919,7 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             object_clipboard: None,
             library_items: Vec::new(),
             library_selected: Default::default(),
+            library_selection_anchor: None,
             #[cfg(target_os = "macos")]
             library_copy_generation: 0,
             library_entries: Vec::new(),
@@ -980,6 +981,7 @@ pub struct App {
     object_clipboard: Option<ObjectClipboard>,
     library_items: Vec<library::Item>,
     library_selected: Vec<PathBuf>,
+    library_selection_anchor: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     library_copy_generation: u64,
     library_entries: Vec<library::Entry>,
@@ -4531,7 +4533,7 @@ impl App {
             .filter(|e| view.expanded || !closed.contains(&e.path))
             .cloned()
             .collect();
-        let shown = library::select(
+        let mut shown = library::select(
             &visible,
             &view.search,
             &view.filter,
@@ -4539,8 +4541,14 @@ impl App {
             std::time::SystemTime::now(),
         );
         let limit = if view.expanded { 600 } else { 120 };
+        shown.truncate(limit);
         self.library_selected
             .retain(|p| shown.iter().any(|e| &e.path == p));
+        if self.library_selection_anchor.as_ref().is_some_and(|anchor| {
+            !shown.iter().any(|entry| &entry.path == anchor)
+        }) {
+            self.library_selection_anchor = None;
+        }
         let mut previous: std::collections::HashMap<PathBuf, library::Item> =
             std::mem::take(&mut self.library_items)
                 .into_iter()
@@ -4548,7 +4556,6 @@ impl App {
                 .collect();
         self.library_items = shown
             .into_iter()
-            .take(limit)
             .map(|e| {
                 let (current, selected) = (
                     self.source.as_deref() == Some(e.path.as_path()),
@@ -4895,23 +4902,10 @@ impl App {
         }
     }
 
-    /// Pin, close, delete, rename, tag, select, copy or reveal library items.
+    /// Pin, close, delete, rename, tag, copy or reveal library items.
     pub fn library_action(&mut self, path: &Path, what: &str, value: Option<String>) {
         let targets = self.library_targets(path);
         match what {
-            "select" => {
-                if let Some(index) = self.library_selected.iter().position(|p| p == path) {
-                    self.library_selected.remove(index);
-                } else {
-                    self.library_selected.push(path.to_path_buf());
-                }
-                self.update_library_selection_order();
-                let count = self.library_selected.len() as f64;
-                self.put_num("LibrarySelected", count, |k, v| {
-                    k.set_library_selected(v as i64)
-                });
-                return;
-            }
             "reveal" => {
                 if let Err(error) = winutil::reveal(path) {
                     self.set_status(format!(
@@ -5029,6 +5023,9 @@ impl App {
                             self.library_selected.iter().position(|selected| selected == path)
                         {
                             self.library_selected[index] = new.clone();
+                        }
+                        if self.library_selection_anchor.as_deref() == Some(path) {
+                            self.library_selection_anchor = Some(new.clone());
                         }
                         let mut settings_changed = false;
                         for recent in &mut self.settings.recent {
@@ -5204,17 +5201,74 @@ impl App {
                 self.library_selected.push(item.path.clone());
             }
         }
-        self.update_library_selection_order();
-        let count = self.library_selected.len() as f64;
-        self.put_num("LibrarySelected", count, |k, v| {
-            k.set_library_selected(v as i64)
+        self.publish_library_selection();
+    }
+
+    pub fn select_library_item(&mut self, path: &Path, selection: library::Selection) {
+        use library::Selection;
+
+        let Some(clicked) = self.library_items.iter().position(|item| item.path == path) else {
+            return;
+        };
+        // The open (blue) tile remains a starting point after the picks are cleared.
+        let current = self.source.as_deref().and_then(|source| {
+            self.library_items.iter().position(|item| item.path == source)
         });
+        match selection {
+            Selection::Open => {
+                self.library_selection_anchor = Some(path.to_path_buf());
+                self.library_selected.clear();
+                self.library_selected.push(path.to_path_buf());
+            }
+            Selection::Toggle { include_current } => {
+                if let Some(current) = current.filter(|&index| {
+                    include_current && self.library_selected.is_empty() && index != clicked
+                }) {
+                    self.library_selected.push(self.library_items[current].path.clone());
+                }
+                self.library_selection_anchor = Some(path.to_path_buf());
+                if let Some(index) = self.library_selected.iter().position(|selected| selected == path) {
+                    self.library_selected.remove(index);
+                } else {
+                    self.library_selected.push(path.to_path_buf());
+                }
+            }
+            Selection::Range { additive } => {
+                let anchor = self
+                    .library_selection_anchor
+                    .as_deref()
+                    .and_then(|anchor| self.library_items.iter().position(|item| item.path == anchor))
+                    .or(current)
+                    .unwrap_or(clicked);
+                self.library_selection_anchor = Some(self.library_items[anchor].path.clone());
+                if !additive {
+                    self.library_selected.clear();
+                }
+                for item in &self.library_items[anchor.min(clicked)..=anchor.max(clicked)] {
+                    if !self.library_selected.contains(&item.path) {
+                        self.library_selected.push(item.path.clone());
+                    }
+                }
+            }
+        }
+        self.publish_library_selection();
+        if matches!(selection, Selection::Open) {
+            self.open_in_editor(path);
+        }
     }
 
     pub fn clear_library_selection(&mut self) {
-        self.library_selected.clear();
+        self.library_selection_anchor = None;
+        if !self.library_selected.is_empty() {
+            self.library_selected.clear();
+            self.publish_library_selection();
+        }
+    }
+
+    fn publish_library_selection(&mut self) {
         self.update_library_selection_order();
-        self.put_num("LibrarySelected", 0.0, |k, v| {
+        let count = self.library_selected.len() as f64;
+        self.put_num("LibrarySelected", count, |k, v| {
             k.set_library_selected(v as i64)
         });
     }

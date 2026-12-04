@@ -296,8 +296,8 @@ impl Item {
     }
 
     pub fn set_selected(&self, value: bool) {
-        *self.selected.lock().unwrap() = value;
-        if let Some(sink) = self.sink() {
+        let changed = std::mem::replace(&mut *self.selected.lock().unwrap(), value) != value;
+        if let (true, Some(sink)) = (changed, self.sink()) {
             let _ = sink.set_is_selected(value);
         }
     }
@@ -359,6 +359,26 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Selection {
+    Open,
+    Toggle { include_current: bool },
+    Range { additive: bool },
+}
+
+impl Selection {
+    pub fn from_modifiers(modifiers: rustolonia::KeyModifiers) -> Self {
+        let toggle = modifiers.contains(crate::ui::COMMAND_MODIFIER);
+        if modifiers.contains(rustolonia::KeyModifiers::SHIFT) {
+            Self::Range { additive: toggle }
+        } else if toggle {
+            Self::Toggle { include_current: true }
+        } else {
+            Self::Open
+        }
+    }
+}
+
 impl LibraryItemViewModel for Item {
     fn attach(&mut self, sink: LibraryItemViewModelSink) -> Result<()> {
         sink.set_path(self.path.to_string_lossy())?;
@@ -403,6 +423,12 @@ impl LibraryItemViewModel for Item {
         Ok(())
     }
 
+    fn select(&mut self, selection: Selection) -> Result<()> {
+        let path = self.path.clone();
+        app::post(move |app| app.select_library_item(&path, selection));
+        Ok(())
+    }
+
     fn toggle_pin(&mut self) -> Result<()> {
         self.act("pin", None);
         Ok(())
@@ -429,8 +455,7 @@ impl LibraryItemViewModel for Item {
     }
 
     fn toggle_select(&mut self) -> Result<()> {
-        self.act("select", None);
-        Ok(())
+        self.select(Selection::Toggle { include_current: false })
     }
 
     fn show_in_folder(&mut self) -> Result<()> {

@@ -836,6 +836,9 @@ fn script() -> Script {
     if env("JIFFSHOT_UITEST_LIBRARY_LATENCY").is_some() {
         return library_latency_script();
     }
+    if env("JIFFSHOT_UITEST_LIBRARY_SELECTION").is_some() {
+        return library_selection_script();
+    }
     #[cfg(windows)]
     if env("JIFFSHOT_UITEST_LIBRARY_NAVIGATION").is_some() {
         return library_navigation_script();
@@ -2753,7 +2756,7 @@ fn capture_editor_script() -> Script {
 fn library_navigation_script() -> Script {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LEFT, VK_RIGHT,
+        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LEFT, VK_RIGHT, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetSystemMetrics, SendMessageW, SM_CXDRAG, WM_KEYDOWN, WM_KEYUP,
@@ -2761,7 +2764,7 @@ fn library_navigation_script() -> Script {
     };
 
     // DIPs in the client area; negative y is relative to the bottom of the editor.
-    fn click(x: i32, y: i32, ctrl: bool) {
+    fn click(x: i32, y: i32, modifiers: usize, at_drag_threshold: bool) {
         let hwnd = crate::winutil::main_hwnd() as HWND;
         let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: this targets the fixture's HWND and changes only its UI thread's
@@ -2771,18 +2774,23 @@ fn library_navigation_script() -> Script {
             let mut saved = [0; 256];
             assert_ne!(GetKeyboardState(saved.as_mut_ptr()), 0);
             let mut state = saved;
-            state[VK_CONTROL as usize] = if ctrl { 0x80 } else { 0 };
+            state[VK_CONTROL as usize] = if modifiers & 8 != 0 { 0x80 } else { 0 };
+            state[VK_SHIFT as usize] = if modifiers & 4 != 0 { 0x80 } else { 0 };
             assert_ne!(SetKeyboardState(state.as_ptr()), 0);
             let dpi = GetDpiForWindow(hwnd) as i32;
             let x = x * dpi / 96;
             let y = y * dpi / 96 + if y < 0 { rect.bottom } else { 0 };
             let point = |x| (y << 16 | x) as LPARAM;
-            let modifiers = if ctrl { 8 } else { 0 };
             SendMessageW(hwnd, WM_MOUSEMOVE, modifiers, point(x));
             SendMessageW(hwnd, WM_LBUTTONDOWN, modifiers | 1, point(x));
-            // Still a click: the tray starts a drag only *past* the system threshold.
-            let end = point(x + GetSystemMetrics(SM_CXDRAG));
-            SendMessageW(hwnd, WM_MOUSEMOVE, modifiers | 1, end);
+            let end = if at_drag_threshold {
+                // A tile still activates here: a drag starts only past this threshold.
+                let end = point(x + GetSystemMetrics(SM_CXDRAG));
+                SendMessageW(hwnd, WM_MOUSEMOVE, modifiers | 1, end);
+                end
+            } else {
+                point(x)
+            };
             SendMessageW(hwnd, WM_LBUTTONUP, modifiers, end);
             assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
         }
@@ -2825,9 +2833,9 @@ fn library_navigation_script() -> Script {
         }).expect("initialize tray");
         300
     });
-    script.step(|_| { expect_image(43); click(60, -350, false); 100 });
+    script.step(|_| { expect_image(43); click(60, -350, 0, false); 100 });
     script.step(|_| { arrow(VK_LEFT); 100 });
-    script.step(|_| { expect_image(43); click(60, -80, false); 250 });
+    script.step(|_| { expect_image(43); click(60, -80, 0, true); 250 });
     for (id, key) in [(41, VK_RIGHT), (42, VK_LEFT), (41, VK_LEFT), (41, VK_RIGHT)] {
         script.step(move |_| {
             expect_image(id);
@@ -2835,24 +2843,108 @@ fn library_navigation_script() -> Script {
             250
         });
     }
-    script.step(|_| { expect_image(42); click(60, -80, true); 250 });
+    script.step(|_| { expect_image(42); arrow(VK_RIGHT); 250 });
+    // Empty space uses a tap, whose motion threshold excludes the boundary.
+    script.step(|_| { expect_image(43); click(580, -80, 0, false); 250 });
     script.step(|_| {
-        expect_image(42);
-        assert_eq!(sink().library_selected.get_untracked(), 1);
+        assert_eq!(sink().library_selected.get_untracked(), 0, "empty space must clear the current pick");
+        click(60, -80, 4, false);
+        250
+    });
+    script.step(|_| {
+        expect_image(43);
+        assert_eq!(sink().library_selected.get_untracked(), 3);
+        click(580, -80, 0, false);
+        250
+    });
+    script.step(|_| {
+        assert_eq!(sink().library_selected.get_untracked(), 0, "empty space must clear the Shift-selected range");
+        click(60, -80, 8, false);
+        250
+    });
+    script.step(|_| {
+        expect_image(43);
+        assert_eq!(sink().library_selected.get_untracked(), 2);
         set(sink().library_expanded.local(), true);
         250
     });
     script.step(|_| {
         assert!(sink().library_expanded.get_untracked());
-        click(60, 195, false);
+        click(60, 195, 0, false);
         250
     });
     script.step(|test| {
         expect_image(41);
         assert!(!sink().library_expanded.get_untracked(), "opening a capture must reveal the editor");
-        test.line("One click opened the capture, arrows compared adjacent captures, and Ctrl+click picked without opening.");
+        test.line("One click opened the capture, arrows compared adjacent captures, empty space cleared picks, and Ctrl/Shift clicks selected without opening.");
         0
     });
+    script
+}
+
+fn library_selection_script() -> Script {
+    use crate::library::Selection;
+    use rustolonia::KeyModifiers;
+
+    let mut script = Script(VecDeque::new());
+    script.wait(800).step(|test| {
+        let library = empty_scratch_library(test);
+        let image = jiffshot_capture::Frame::new(32, 20);
+        for index in 1..=5 {
+            image.save_png(&library.join(format!("Selection {index}.png"))).unwrap();
+        }
+        crate::app::act(|app| app.library_view(|view| view.sort = "Name".into())).unwrap();
+        crate::app::act(|app| app.refresh_library()).unwrap();
+        200
+    });
+    for expanded in [false, true] {
+        script.step(move |test| {
+            crate::app::act(|app| app.library_view(|view| view.expanded = expanded)).unwrap();
+            let items = sink().library.get_untracked();
+            assert_eq!(items.len(), 5);
+            let click = |index: usize, modifiers| {
+                let path = items[index].fields.get_untracked().path_identity;
+                crate::app::act(|app| {
+                    app.select_library_item(&path, Selection::from_modifiers(modifiers));
+                }).unwrap();
+            };
+            let selected = |expected: &[usize]| {
+                let actual: Vec<_> = items.iter().enumerate().filter_map(|(index, item)| {
+                    item.fields.get_untracked().is_selected.then_some(index)
+                }).collect();
+                assert_eq!(actual, expected);
+                assert_eq!(sink().library_selected.get_untracked(), expected.len() as i64);
+            };
+            let toggle = crate::ui::COMMAND_MODIFIER;
+            let shift = KeyModifiers::SHIFT;
+
+            click(0, KeyModifiers::from_bits_retain(0));
+            selected(&[0]);
+            click(2, toggle);
+            selected(&[0, 2]);
+            click(0, toggle);
+            selected(&[2]);
+            click(4, shift);
+            selected(&[0, 1, 2, 3, 4]);
+            click(1, shift);
+            selected(&[0, 1]);
+            crate::app::act(|app| app.clear_library_selection()).unwrap();
+            selected(&[]);
+            assert!(items[0].fields.get_untracked().is_current);
+            click(2, shift);
+            selected(&[0, 1, 2]);
+            crate::app::act(|app| app.clear_library_selection()).unwrap();
+            selected(&[]);
+            click(4, toggle);
+            selected(&[0, 4]);
+            click(2, toggle | shift);
+            selected(&[0, 2, 3, 4]);
+            crate::app::act(|app| app.clear_library_selection()).unwrap();
+            selected(&[]);
+            test.line(format!("library selection passed (expanded={expanded})"));
+            200
+        });
+    }
     script
 }
 
@@ -4047,9 +4139,11 @@ fn library_drag_script() -> Script {
     let saved_order = selected_order.clone();
     script.step(move |test| {
         assert_eq!(super::canvas().expect("editor canvas").document_size(), (5, 4), "the next normal click did not recover");
+        assert!(library_fixture_item(&library_fixture_path(SECOND)).fields.get_untracked().is_selected);
         crate::app::act(|app| {
             app.open_path(&library_fixture_path(FIRST));
             app.resize_to(9, 8);
+            app.clear_library_selection();
         }).expect("edit the first capture");
         let mut pick_order = sink()
             .library

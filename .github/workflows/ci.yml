@@ -118,7 +118,7 @@ jobs:
           $app = Start-Process "target\${{ matrix.target }}\release\jiffshot.exe" '--window' -Wait -PassThru -RedirectStandardError $stderr
           if ($app.ExitCode -ne 0) { Get-Content $stderr; exit $app.ExitCode }
           $log = Get-Content (Join-Path $env:JIFFSHOT_UITEST 'ui-log.txt')
-          if ($log -notcontains 'One click opened the capture, arrows compared adjacent captures, and Ctrl+click picked without opening.') {
+          if ($log -notcontains 'One click opened the capture, arrows compared adjacent captures, empty space cleared picks, and Ctrl/Shift clicks selected without opening.') {
             throw "Library navigation test did not finish: $log"
           }
 
