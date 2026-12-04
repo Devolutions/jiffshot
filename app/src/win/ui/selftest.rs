@@ -22,6 +22,7 @@
 //! `JIFFSHOT_UITEST_RECENT` checks recent-file actions with a scratch library.
 //! `JIFFSHOT_UITEST_LIBRARY` checks library actions with synthetic captures.
 //! `JIFFSHOT_UITEST_LIBRARY_LATENCY` checks large-library refresh and capture delivery.
+//! On Windows, `JIFFSHOT_UITEST_LIBRARY_NAVIGATION` checks tray clicks and arrow keys.
 //! On macOS, `JIFFSHOT_UITEST_CAPTURE_EDITOR` checks captured images in a reopened or already-open editor.
 //! `JIFFSHOT_UITEST_LIBRARY_COPY` checks library copy using a private pasteboard.
 //! `JIFFSHOT_UITEST_LIBRARY_DRAG` checks outgoing library drag gestures.
@@ -834,6 +835,10 @@ fn script() -> Script {
     }
     if env("JIFFSHOT_UITEST_LIBRARY_LATENCY").is_some() {
         return library_latency_script();
+    }
+    #[cfg(windows)]
+    if env("JIFFSHOT_UITEST_LIBRARY_NAVIGATION").is_some() {
+        return library_navigation_script();
     }
     #[cfg(windows)]
     if env("JIFFSHOT_UITEST_TASKBAR").is_some() {
@@ -2741,6 +2746,113 @@ fn capture_editor_script() -> Script {
             200
         });
     }
+    script
+}
+
+#[cfg(windows)]
+fn library_navigation_script() -> Script {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LEFT, VK_RIGHT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetSystemMetrics, SendMessageW, SM_CXDRAG, WM_KEYDOWN, WM_KEYUP,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+
+    // DIPs in the client area; negative y is relative to the bottom of the editor.
+    fn click(x: i32, y: i32, ctrl: bool) {
+        let hwnd = crate::winutil::main_hwnd() as HWND;
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: this targets the fixture's HWND and changes only its UI thread's
+        // keyboard state. The saved and modified state arrays each have 256 entries.
+        unsafe {
+            assert_ne!(GetClientRect(hwnd, &mut rect), 0);
+            let mut saved = [0; 256];
+            assert_ne!(GetKeyboardState(saved.as_mut_ptr()), 0);
+            let mut state = saved;
+            state[VK_CONTROL as usize] = if ctrl { 0x80 } else { 0 };
+            assert_ne!(SetKeyboardState(state.as_ptr()), 0);
+            let dpi = GetDpiForWindow(hwnd) as i32;
+            let x = x * dpi / 96;
+            let y = y * dpi / 96 + if y < 0 { rect.bottom } else { 0 };
+            let point = |x| (y << 16 | x) as LPARAM;
+            let modifiers = if ctrl { 8 } else { 0 };
+            SendMessageW(hwnd, WM_MOUSEMOVE, modifiers, point(x));
+            SendMessageW(hwnd, WM_LBUTTONDOWN, modifiers | 1, point(x));
+            // Still a click: the tray starts a drag only *past* the system threshold.
+            let end = point(x + GetSystemMetrics(SM_CXDRAG));
+            SendMessageW(hwnd, WM_MOUSEMOVE, modifiers | 1, end);
+            SendMessageW(hwnd, WM_LBUTTONUP, modifiers, end);
+            assert_ne!(SetKeyboardState(saved.as_ptr()), 0);
+        }
+    }
+
+    fn arrow(key: u16) {
+        let hwnd = crate::winutil::main_hwnd() as HWND;
+        // SAFETY: input is posted only to the fixture's editor, not the desktop.
+        unsafe {
+            assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, key as usize, 1), 0);
+            assert_ne!(PostMessageW(hwnd, WM_KEYUP, key as usize, 0xc0000001u32 as isize), 0);
+        }
+    }
+
+    fn expect_image(id: u8) {
+        assert_eq!(crate::canvas::with_display(|p| p.pixels()[0].red()), Some(id));
+        let current = sink().library.with_untracked(|items| {
+            items.iter()
+                .filter(|item| item.fields.with_untracked(|f| f.is_current))
+                .map(|item| item.fields.with_untracked(|f| f.label.clone()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(current, [format!("image-{id}")]);
+    }
+
+    let mut script = Script(VecDeque::new());
+    script.wait(500).step(|test| {
+        let folder = empty_scratch_library(test).join("2026-01");
+        std::fs::create_dir(&folder).expect("create synthetic capture folder");
+        for id in [41, 42, 43] {
+            let image = jiffshot_doc::Document::blank(50, 40, jiffshot_doc::Rgba::new(id, 0, 0, 255));
+            let capture = folder.join(format!("image-{id}.png"));
+            image.background().save_png(&capture).expect("save fixture image");
+            crate::library::write_thumbnail(&image, &capture);
+        }
+        crate::app::act(|app| {
+            app.library_view(|view| view.sort = "Name".into());
+            app.refresh_library();
+            app.open_path(&folder.join("image-43.png"));
+        }).expect("initialize tray");
+        300
+    });
+    script.step(|_| { expect_image(43); click(60, -350, false); 100 });
+    script.step(|_| { arrow(VK_LEFT); 100 });
+    script.step(|_| { expect_image(43); click(60, -80, false); 250 });
+    for (id, key) in [(41, VK_RIGHT), (42, VK_LEFT), (41, VK_LEFT), (41, VK_RIGHT)] {
+        script.step(move |_| {
+            expect_image(id);
+            arrow(key);
+            250
+        });
+    }
+    script.step(|_| { expect_image(42); click(60, -80, true); 250 });
+    script.step(|_| {
+        expect_image(42);
+        assert_eq!(sink().library_selected.get_untracked(), 1);
+        set(sink().library_expanded.local(), true);
+        250
+    });
+    script.step(|_| {
+        assert!(sink().library_expanded.get_untracked());
+        click(60, 195, false);
+        250
+    });
+    script.step(|test| {
+        expect_image(41);
+        assert!(!sink().library_expanded.get_untracked(), "opening a capture must reveal the editor");
+        test.line("One click opened the capture, arrows compared adjacent captures, and Ctrl+click picked without opening.");
+        0
+    });
     script
 }
 
@@ -4805,6 +4917,7 @@ fn library_script() -> Script {
             combined_sizes, expected_sizes,
             "combine must place image objects in pick order"
         );
+        crate::canvas::with_editor(|e| e.mark_saved()).expect("finish the untitled combine fixture");
         library_fixture_item(&library_fixture_path(SECOND))
             .model
             .run(|model| model.open());

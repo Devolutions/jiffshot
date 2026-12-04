@@ -3,18 +3,21 @@
 //! (wrapping). Click a capture to open it, Ctrl+click to pick it.
 
 use super::main_common::{
-    act, brand_text, choice_box, command, solid, with_lazy_context_menu, Ctx, Theme, Tone, ORANGE,
-    TRANSPARENT, WHITE,
+    act, brand_text, choice_box, command, retain_in_scope, solid, with_lazy_context_menu, Ctx,
+    Theme, Tone, ORANGE, TRANSPARENT, WHITE,
 };
-#[cfg(any(windows, target_os = "linux"))]
-use super::main_common::retain_in_scope;
 use crate::vm::{LibraryItemFields, LibraryItemViewModel, MainViewModelSink};
 use rustolonia::{
-    AnyEl, Border, Button, Dock, DockPanel, El, Ellipse, FontWeight, Grid, HorizontalAlignment,
-    Image, MenuItem, Orientation, Panel, Result, ScrollBarVisibility, ScrollViewer, Separator,
-    Signal, Slider, StackPanel, Stretch, TextBlock, TextBox, ToggleButton, VerticalAlignment,
-    WrapPanel,
+    Border, Button, ControlKeyDownEventArgs, Dock, DockPanel, El, Ellipse, FontWeight, Grid,
+    HorizontalAlignment, Image, Key, MenuItem, NavigationMethod, NodeRef, Orientation, Panel,
+    Result, ScrollBarVisibility, ScrollViewer, Separator, Signal, Slider, StackPanel, Stretch,
+    TextBlock, TextBox, ToggleButton, VerticalAlignment, WrapPanel,
 };
+
+#[cfg(windows)]
+type TileCard = Button;
+#[cfg(not(windows))]
+type TileCard = Border;
 
 /// The library panel, docked along the bottom.
 pub fn library_panel(ctx: &Ctx) -> El<Border> {
@@ -162,7 +165,9 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
         s.library
             .with(|list| list.iter().map(|item| item.key).collect::<Vec<u64>>())
     };
+    let panel = NodeRef::<WrapPanel>::new();
     let tiles = WrapPanel::el()
+        .node_ref(panel)
         .orientation(Orientation::Horizontal)
         .margin((10.0, 6.0))
         .item_spacing(8.0)
@@ -170,7 +175,13 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
         .children_for(
             keys,
             |k: &u64| *k,
-            move |key: Signal<u64>| tile(s, theme, key.get_untracked()),
+            move |key: Signal<u64>| {
+                let key = key.get_untracked();
+                tile(s, theme, key).with_op(move |_, card| {
+                    let arrows = card.subscribe_key_down(move |e| navigate_tile(s, panel, key, e))?;
+                    retain_in_scope(vec![arrows])
+                })
+            },
         );
     Border::el()
         .dock_panel_dock(Dock::Bottom)
@@ -208,6 +219,37 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
         )
 }
 
+fn navigate_tile(
+    sink: MainViewModelSink,
+    panel: NodeRef<WrapPanel>,
+    key: u64,
+    event: &mut ControlKeyDownEventArgs,
+) -> Result<()> {
+    if event.handled || !event.key_modifiers.is_empty() {
+        return Ok(());
+    }
+    let step = match event.key {
+        Key::Left => -1,
+        Key::Right => 1,
+        _ => return Ok(()),
+    };
+    event.handled = true;
+    let neighbor = sink.library.with_untracked(|items| {
+        let here = items.iter().position(|item| item.key == key)?;
+        let next = here.checked_add_signed(step)?;
+        Some((next, items.get(next)?.model.clone()))
+    });
+    if let (Some((index, model)), Some(panel)) = (neighbor, panel.get()) {
+        let target = panel.children()?.get(index)?;
+        if target.focus_with_navigation_method_and_key_modifiers(
+            NavigationMethod::Directional, event.key_modifiers,
+        )? {
+            model.call(|m| m.open())?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs `f` on the library item `key`, when it is still listed.
 fn on_item(
     sink: MainViewModelSink,
@@ -225,13 +267,13 @@ fn on_item(
 }
 
 /// A capture's thumbnail, name and tags.
-pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
+pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard> {
     let Some(fields) = s.library.with_untracked(|list| {
         list.iter()
             .find(|item| item.key == key)
             .map(|item| item.fields)
     }) else {
-        return Panel::el().into();
+        return TileCard::el();
     };
     let get = move |f: fn(&LibraryItemFields) -> bool| move || fields.with(f);
     let height = move || fields.with(|f| f.thumb_height);
@@ -331,7 +373,14 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                 .max_width(move || height() * 2.0)
                 .visible(move || fields.with(|f| !f.tags.is_empty())),
         );
-    let card = Border::el()
+    // A Windows tap can reject a small move that is still below the native
+    // drag-out threshold. A release inside the button is still a click.
+    #[cfg(windows)]
+    let card = Button::el().content(content);
+    #[cfg(not(windows))]
+    let card = Border::el().child(content);
+    let card = card
+        .focusable(true)
         .background(theme.brush(Tone::Chip))
         .border_thickness(2.0)
         .border_brush(move || {
@@ -348,24 +397,26 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
         })
         .corner_radius(6.0)
         .padding(4.0)
-        .tool_tip_tip(move || fields.with(|f| f.info.clone()))
-        .child(content);
+        .tool_tip_tip(move || fields.with(|f| f.info.clone()));
     #[cfg(windows)]
-    let card = card.with_op(move |_, border| {
-        let entered = border.subscribe_pointer_entered(move |_| {
+    let card = card.with_op(move |_, button| {
+        let entered = button.subscribe_pointer_entered(move |_| {
             fields.with(|f| crate::drag_out::hover(&f.path_identity));
         })?;
-        let exited = border.subscribe_pointer_exited(move |_| {
+        let exited = button.subscribe_pointer_exited(move |_| {
             fields.with(|f| crate::drag_out::leave(&f.path_identity));
         })?;
-        let tapped = border.subscribe_tapped(move |args| {
-            if args.key_modifiers.contains(crate::ui::COMMAND_MODIFIER) {
+        let clicked = button.subscribe_click(move |_| {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+            // Click has no modifier payload; read the state for this input message.
+            // SAFETY: GetKeyState accepts the virtual-key code and takes no pointers.
+            if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
                 on_item(s, key, |m| m.toggle_select());
             } else {
                 on_item(s, key, |m| m.open());
             }
         })?;
-        retain_in_scope(vec![entered, exited, tapped])
+        retain_in_scope(vec![entered, exited, clicked])
     });
     #[cfg(target_os = "linux")]
     let card = card.with_op(move |_, border| {
@@ -498,7 +549,6 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> AnyEl {
                 .into(),
         ]
     })
-    .into()
 }
 
 /// A submenu row with a text box and a button that sends its text.

@@ -103,6 +103,25 @@ jobs:
         shell: pwsh
         run: .\app\tests\windows_startup_e2e_tests.ps1
 
+      - name: Test Windows library navigation
+        if: matrix.test
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $env:JIFFSHOT_UITEST = Join-Path $env:RUNNER_TEMP 'jiffshot-library-navigation'
+          $env:JIFFSHOT_LIBRARY = Join-Path $env:JIFFSHOT_UITEST 'library'
+          $env:APPDATA = $env:JIFFSHOT_CONFIG_DIR = Join-Path $env:JIFFSHOT_UITEST 'config'
+          $env:LOCALAPPDATA = $env:JIFFSHOT_LOCAL_DIR = Join-Path $env:JIFFSHOT_UITEST 'local'
+          New-Item -ItemType Directory -Path $env:JIFFSHOT_LIBRARY,$env:APPDATA,$env:LOCALAPPDATA | Out-Null
+          $env:JIFFSHOT_UITEST_LIBRARY_NAVIGATION = '1'
+          $stderr = Join-Path $env:JIFFSHOT_UITEST 'stderr.txt'
+          $app = Start-Process "target\${{ matrix.target }}\release\jiffshot.exe" '--window' -Wait -PassThru -RedirectStandardError $stderr
+          if ($app.ExitCode -ne 0) { Get-Content $stderr; exit $app.ExitCode }
+          $log = Get-Content (Join-Path $env:JIFFSHOT_UITEST 'ui-log.txt')
+          if ($log -notcontains 'One click opened the capture, arrows compared adjacent captures, and Ctrl+click picked without opening.') {
+            throw "Library navigation test did not finish: $log"
+          }
+
       - name: Agent CLI artifact workflow
         if: matrix.test
         shell: pwsh
