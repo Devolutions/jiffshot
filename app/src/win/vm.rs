@@ -1152,6 +1152,7 @@ pub trait LibraryItemViewModel: Send + 'static {
     fn delete(&mut self) -> Result<()>;
     fn rename(&mut self, value: String) -> Result<()>;
     fn set_tags(&mut self, value: String) -> Result<()>;
+    fn select(&mut self, selection: crate::library::Selection) -> Result<()>;
     fn toggle_select(&mut self) -> Result<()>;
     fn show_in_folder(&mut self) -> Result<()>;
     fn copy(&mut self) -> Result<()>;

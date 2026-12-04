@@ -1,11 +1,13 @@
 //! The library: the Recent Captures tray along the bottom (one scrolling
 //! row) and, with Library view on, the whole library filling the window
-//! (wrapping). Click a capture to open it, Ctrl+click to pick it.
+//! (wrapping). Click a capture to open it, Ctrl+click to toggle it, or
+//! Shift+click to select a range.
 
 use super::main_common::{
     act, brand_text, choice_box, command, retain_in_scope, solid, with_lazy_context_menu, Ctx,
     Theme, Tone, ORANGE, TRANSPARENT, WHITE,
 };
+use crate::library::Selection;
 use crate::vm::{LibraryItemFields, LibraryItemViewModel, MainViewModelSink};
 use rustolonia::{
     Border, Button, ControlKeyDownEventArgs, Dock, DockPanel, El, Ellipse, FontWeight, Grid,
@@ -82,7 +84,7 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                             m.combine_selected()
                         }))
                         .tool_tip_tip(crate::ui::shortcut(
-                            "Combine the captures picked with Ctrl+click",
+                            "Combine captures selected with Ctrl+click or Shift+click",
                         )),
                 )
                 .child(
@@ -214,7 +216,16 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                             ScrollBarVisibility::Disabled
                         }
                     })
-                    .content(tiles),
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                    .vertical_content_alignment(VerticalAlignment::Stretch)
+                    .content(
+                        Grid::el()
+                            // A sibling behind the tiles only receives taps in empty space.
+                            .child(Border::el().background(solid(TRANSPARENT)).on_tapped(|_| {
+                                crate::app::post(|app| app.clear_library_selection());
+                            }))
+                            .child(tiles),
+                    ),
             ),
         )
 }
@@ -398,6 +409,9 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
         .corner_radius(6.0)
         .padding(4.0)
         .tool_tip_tip(move || fields.with(|f| f.info.clone()));
+    let tap = move |modifiers| {
+        on_item(s, key, |m| m.select(Selection::from_modifiers(modifiers)));
+    };
     #[cfg(windows)]
     let card = card.with_op(move |_, button| {
         let entered = button.subscribe_pointer_entered(move |_| {
@@ -407,26 +421,25 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
             fields.with(|f| crate::drag_out::leave(&f.path_identity));
         })?;
         let clicked = button.subscribe_click(move |_| {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+            use rustolonia::KeyModifiers;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
             // Click has no modifier payload; read the state for this input message.
             // SAFETY: GetKeyState accepts the virtual-key code and takes no pointers.
-            if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
-                on_item(s, key, |m| m.toggle_select());
-            } else {
-                on_item(s, key, |m| m.open());
+            let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL as i32), GetKeyState(VK_SHIFT as i32)) };
+            let mut modifiers = KeyModifiers::from_bits_retain(0);
+            if ctrl < 0 {
+                modifiers = modifiers | KeyModifiers::CONTROL;
             }
+            if shift < 0 {
+                modifiers = modifiers | KeyModifiers::SHIFT;
+            }
+            tap(modifiers);
         })?;
         retain_in_scope(vec![entered, exited, clicked])
     });
     #[cfg(target_os = "linux")]
     let card = card.with_op(move |_, border| {
-        let tapped = border.subscribe_tapped(move |args| {
-            if args.key_modifiers.contains(crate::ui::COMMAND_MODIFIER) {
-                on_item(s, key, |m| m.toggle_select());
-            } else {
-                on_item(s, key, |m| m.open());
-            }
-        })?;
+        let tapped = border.subscribe_tapped(move |args| tap(args.key_modifiers))?;
         retain_in_scope(vec![tapped])
     });
     #[cfg(target_os = "macos")]
@@ -442,11 +455,7 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
                 if tap_state.load(Ordering::Acquire) != 0 {
                     return;
                 }
-                if args.key_modifiers.contains(crate::ui::COMMAND_MODIFIER) {
-                    on_item(s, key, |m| m.toggle_select());
-                } else {
-                    on_item(s, key, |m| m.open());
-                }
+                tap(args.key_modifiers);
             })?;
             crate::file_drag_macos::register_tile(control, path, suppress_tap, tapped)
         })
