@@ -60,7 +60,11 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
-    Some(dirs::config_dir()?.join("jiffshot").join("capture-window.json"))
+    Some(
+        dirs::config_dir()?
+            .join("jiffshot")
+            .join("capture-window.json"),
+    )
 }
 
 fn load() {
@@ -74,8 +78,11 @@ fn load() {
         if let Some(tab) = value["tab"].as_u64() {
             s.tab = if tab == 2 { 2 } else { 1 };
         }
-        if let Some(area) = value["area"].as_str().filter(|a| AREAS.iter().any(|(id, _)| id == a)) {
-            s.area = if area == "screen" { "fullscreen" } else { area }.to_owned();
+        if let Some(area) = value["area"]
+            .as_str()
+            .filter(|a| AREAS.iter().any(|(id, _)| id == a))
+        {
+            s.area = area.to_owned();
         }
         s.interval = value["interval"].as_u64().map_or(0, |n| n as u32);
         s.delay = value["delay"].as_u64().unwrap_or(0);
@@ -129,9 +136,13 @@ pub fn show() {
 fn hide() {
     if let Some(window) = with(|s| s.window.clone()) {
         if let Err(error) = crate::ui::capture_visibility::hide_window(&window) {
-            crate::app::post(move |app| app.toast(
-                "Capture failed", &format!("Could not hide the Capture window: {error}"), true,
-            ));
+            crate::app::post(move |app| {
+                app.toast(
+                    "Capture failed",
+                    &format!("Could not hide the Capture window: {error}"),
+                    true,
+                )
+            });
         }
     }
 }
@@ -150,7 +161,10 @@ fn toggle(id: &'static str, label: &'static str, on: bool) -> Value {
 }
 
 fn area_label(id: &str) -> &'static str {
-    AREAS.iter().find(|(a, _)| *a == id).map_or("Screen or window", |(_, l)| l)
+    AREAS
+        .iter()
+        .find(|(a, _)| *a == id)
+        .map_or("Screen or window", |(_, l)| l)
 }
 
 fn send_to_label() -> &'static str {
@@ -176,7 +190,9 @@ fn view_json() -> String {
                 format!("After {} s", s.delay)
             };
             match s.area.as_str() {
-                "scrolling" | "scrolling-h" | "panoramic" => ("Start", "Then press Stop to finish".to_owned()),
+                "scrolling" | "scrolling-h" | "panoramic" => {
+                    ("Start", "Then press Stop to finish".to_owned())
+                }
                 "text" => ("Read", "Copy the text found".to_owned()),
                 _ if interval => ("Start", format!("Every {} s", s.interval)),
                 _ => ("Capture", delay),
@@ -193,7 +209,11 @@ fn view_json() -> String {
         let toggles = if image {
             vec![
                 toggle("image:switch:cursor", "Include the cursor", s.cursor),
-                toggle("switch:preview", "Open captures in the editor", open_in_editor),
+                toggle(
+                    "switch:preview",
+                    "Open captures in the editor",
+                    open_in_editor,
+                ),
             ]
         } else {
             vec![
@@ -201,7 +221,11 @@ fn view_json() -> String {
                 toggle("video:switch:system-audio", "System audio", s.system_audio),
                 toggle("video:switch:webcam", "Webcam", s.webcam),
                 toggle("video:switch:microphone", "Microphone", s.microphone),
-                toggle("switch:preview", "Open recordings in the editor", open_in_editor),
+                toggle(
+                    "switch:preview",
+                    "Open recordings in the editor",
+                    open_in_editor,
+                ),
             ]
         };
         json!({
@@ -247,7 +271,10 @@ pub(crate) fn problem(text: String) {
 }
 
 fn menu(items: Vec<Value>) {
-    send(|sink, value| sink.set_menu(value), Value::Array(items).to_string());
+    send(
+        |sink, value| sink.set_menu(value),
+        Value::Array(items).to_string(),
+    );
 }
 
 fn entry(id: &str, label: &str, checked: bool) -> Value {
@@ -259,7 +286,12 @@ fn open_menu(name: &str) {
         "selection" => {
             let (image, area) = with(|s| (s.tab != 2, s.area.clone()));
             if image {
-                menu(AREAS.iter().map(|(id, label)| entry(&format!("area:{id}"), label, *id == area)).collect());
+                menu(
+                    AREAS
+                        .iter()
+                        .map(|(id, label)| entry(&format!("area:{id}"), label, *id == area))
+                        .collect(),
+                );
             } else {
                 menu(vec![entry("area:screen", "Screen (desktop dialog)", true)]);
             }
@@ -269,31 +301,55 @@ fn open_menu(name: &str) {
             let delays: Vec<Value> = DELAYS
                 .iter()
                 .map(|&n| {
-                    let label = if n == 0 { "No delay".to_owned() } else { format!("{n} seconds") };
+                    let label = if n == 0 {
+                        "No delay".to_owned()
+                    } else {
+                        format!("{n} seconds")
+                    };
                     entry(&format!("delay:{n}"), &label, delay == n)
                 })
                 .collect();
             let intervals: Vec<Value> = INTERVALS
                 .iter()
                 .map(|&n| {
-                    let label = if n == 0 { "Off".to_owned() } else { format!("Every {n} seconds") };
+                    let label = if n == 0 {
+                        "Off".to_owned()
+                    } else {
+                        format!("Every {n} seconds")
+                    };
                     entry(&format!("interval:{n}"), &label, interval == n)
                 })
                 .collect();
             let schedule = super::settings::schedule_preferences().ok();
-            let times: Vec<Value> = std::iter::once(entry("schedule:off", "Off", !schedule.is_some_and(|p| p.enabled)))
-                .chain(["09:00", "12:00", "15:00", "18:00"].map(|t| {
-                    let on = schedule.is_some_and(|p| p.enabled && p.time.to_string() == t);
-                    entry(&format!("schedule:{t}"), &format!("Every day at {t}"), on)
-                }))
-                .collect();
+            let times: Vec<Value> = std::iter::once(entry(
+                "schedule:off",
+                "Off",
+                !schedule.is_some_and(|p| p.enabled),
+            ))
+            .chain(["09:00", "12:00", "15:00", "18:00"].map(|t| {
+                let on = schedule.is_some_and(|p| p.enabled && p.time.to_string() == t);
+                entry(&format!("schedule:{t}"), &format!("Every day at {t}"), on)
+            }))
+            .collect();
             let presets = super::settings::screen_capture_presets().unwrap_or_default();
-            let mut preset_items: Vec<Value> = vec![entry("preset-save", "Save the current delay and cursor", false)];
+            let mut preset_items: Vec<Value> = vec![entry(
+                "preset-save",
+                "Save the current delay and cursor",
+                false,
+            )];
             for preset in &presets {
-                preset_items.push(entry(&format!("preset:{}", preset.name), &preset.name, false));
+                preset_items.push(entry(
+                    &format!("preset:{}", preset.name),
+                    &preset.name,
+                    false,
+                ));
             }
             for preset in &presets {
-                preset_items.push(entry(&format!("preset-del:{}", preset.name), &format!("Delete {}", preset.name), false));
+                preset_items.push(entry(
+                    &format!("preset-del:{}", preset.name),
+                    &format!("Delete {}", preset.name),
+                    false,
+                ));
             }
             let mut items = vec![
                 json!({"id": "", "label": "Delay", "enabled": true, "items": delays}),
@@ -315,7 +371,10 @@ fn open_menu(name: &str) {
         ]),
         "sendto" => {
             let copy = super::settings::copy_capture_to_clipboard().unwrap_or(false);
-            menu(vec![entry("sendto:none", "None", !copy), entry("sendto:clipboard", "Clipboard", copy)]);
+            menu(vec![
+                entry("sendto:none", "None", !copy),
+                entry("sendto:clipboard", "Clipboard", copy),
+            ]);
         }
         "edit" => menu(vec![entry("prefs", "Preferences…", false)]),
         "view" => menu(vec![entry("open-editor", "Open the editor", false)]),
@@ -334,14 +393,19 @@ fn pick(id: &str) {
             let result = super::settings::open_in_editor()
                 .and_then(|enabled| super::settings::set_open_in_editor(!enabled));
             if let Err(error) = result {
-                send(|sink, value| sink.set_problem(value), format!("Could not save the editor preference: {error}"));
+                send(
+                    |sink, value| sink.set_problem(value),
+                    format!("Could not save the editor preference: {error}"),
+                );
             }
         }
         "open-editor" => crate::app::post(|app| app.show_editor()),
         "close" => hide(),
         "cancel" => super::shared::finish_active(true),
         "sendto:none" | "sendto:clipboard" => {
-            if let Err(error) = super::settings::set_copy_capture_to_clipboard(id == "sendto:clipboard") {
+            if let Err(error) =
+                super::settings::set_copy_capture_to_clipboard(id == "sendto:clipboard")
+            {
                 super::shared::report(format!("Could not save the setting: {error}"));
             }
         }
@@ -350,7 +414,9 @@ fn pick(id: &str) {
             app.open_prefs("capture");
         }),
         "website" => {
-            let _ = std::process::Command::new("xdg-open").arg("https://github.com/Devolutions/jiffshot").spawn();
+            let _ = std::process::Command::new("xdg-open")
+                .arg("https://github.com/Devolutions/jiffshot")
+                .spawn();
         }
         "pause" => {
             if let Err(error) = super::control::record_pause() {
@@ -359,9 +425,13 @@ fn pick(id: &str) {
         }
         "preset-save" => {
             let (delay, cursor) = with(|s| (s.delay, s.cursor));
-            let name = format!("{delay} s delay, cursor {}", if cursor { "on" } else { "off" });
+            let name = format!(
+                "{delay} s delay, cursor {}",
+                if cursor { "on" } else { "off" }
+            );
             let included = super::capture::CaptureCursor::from_included(cursor);
-            if let Err(error) = super::settings::save_screen_capture_preset(&name, delay, included) {
+            if let Err(error) = super::settings::save_screen_capture_preset(&name, delay, included)
+            {
                 super::shared::report(format!("Could not save the preset: {error}"));
             }
         }
@@ -377,7 +447,9 @@ fn pick(id: &str) {
             }
         }
         _ if id.starts_with("schedule:") => {
-            let current = super::settings::schedule_preferences().map(|p| p.time).unwrap_or(super::settings::SchedulePreferences::default().time);
+            let current = super::settings::schedule_preferences()
+                .map(|p| p.time)
+                .unwrap_or(super::settings::SchedulePreferences::default().time);
             let result = match id["schedule:".len()..].parse::<super::schedule::ScheduleTime>() {
                 Ok(time) => super::settings::set_schedule_preferences(time, true),
                 Err(_) => super::settings::set_schedule_preferences(current, false),
@@ -426,18 +498,36 @@ fn act(action: &str) {
                 publish_view();
                 return;
             }
-            let (video, cursor, delay, audio, area, interval, webcam) =
-                with(|s| (s.tab == 2, s.cursor, s.delay, audio_name(s), s.area.clone(), s.interval, s.webcam));
-            let long_running = !video && (area.contains("scrolling") || area == "panoramic" || (area.ends_with("screen") && interval > 0));
+            let (video, cursor, delay, audio, area, interval, webcam) = with(|s| {
+                (
+                    s.tab == 2,
+                    s.cursor,
+                    s.delay,
+                    audio_name(s),
+                    s.area.clone(),
+                    s.interval,
+                    s.webcam,
+                )
+            });
+            let long_running = !video
+                && (area.contains("scrolling")
+                    || area == "panoramic"
+                    || (area.ends_with("screen") && interval > 0));
             let open_editor = match super::settings::open_in_editor() {
                 Ok(enabled) => enabled,
                 Err(error) => {
-                    send(|sink, value| sink.set_problem(value), format!("Could not read the editor preference: {error}"));
+                    send(
+                        |sink, value| sink.set_problem(value),
+                        format!("Could not read the editor preference: {error}"),
+                    );
                     return;
                 }
             };
             let request_id = crate::ui::capture_view::starting_capture(
-                !open_editor && !video && area != "text" && !(area.ends_with("screen") && interval > 0),
+                !open_editor
+                    && !video
+                    && area != "text"
+                    && !(area.ends_with("screen") && interval > 0),
             );
             if !long_running {
                 hide();
@@ -450,16 +540,39 @@ fn act(action: &str) {
             use super::overlay::Mode;
             use super::scroll::{Direction, Mode as ScrollMode};
             match area.as_str() {
-                "region" => super::shared::capture_overlay_with(Mode::Normal, false, delay, delivery),
-                "freehand" => super::shared::capture_overlay_with(Mode::Freehand, false, delay, delivery),
-                "multi" => super::shared::capture_overlay_with(Mode::MultiArea, false, delay, delivery),
-                "fixed" => super::shared::capture_overlay_with(Mode::Fixed(1280, 720), false, delay, delivery),
-                "repeat" => super::shared::capture_overlay_with(Mode::Normal, true, delay, delivery),
+                "region" => {
+                    super::shared::capture_overlay_with(Mode::Normal, false, delay, delivery)
+                }
+                "freehand" => {
+                    super::shared::capture_overlay_with(Mode::Freehand, false, delay, delivery)
+                }
+                "multi" => {
+                    super::shared::capture_overlay_with(Mode::MultiArea, false, delay, delivery)
+                }
+                "fixed" => super::shared::capture_overlay_with(
+                    Mode::Fixed(1280, 720),
+                    false,
+                    delay,
+                    delivery,
+                ),
+                "repeat" => {
+                    super::shared::capture_overlay_with(Mode::Normal, true, delay, delivery)
+                }
                 "text" => super::shared::capture_text(),
-                "scrolling" => super::shared::capture_scrolling_with(ScrollMode::Scrolling(Direction::Vertical), delivery),
-                "scrolling-h" => super::shared::capture_scrolling_with(ScrollMode::Scrolling(Direction::Horizontal), delivery),
-                "panoramic" => super::shared::capture_scrolling_with(ScrollMode::Panoramic, delivery),
-                "fullscreen" if interval == 0 => super::shared::capture_full_screen_with(cursor, delay, delivery),
+                "scrolling" => super::shared::capture_scrolling_with(
+                    ScrollMode::Scrolling(Direction::Vertical),
+                    delivery,
+                ),
+                "scrolling-h" => super::shared::capture_scrolling_with(
+                    ScrollMode::Scrolling(Direction::Horizontal),
+                    delivery,
+                ),
+                "panoramic" => {
+                    super::shared::capture_scrolling_with(ScrollMode::Panoramic, delivery)
+                }
+                "fullscreen" if interval == 0 => {
+                    super::shared::capture_full_screen_with(cursor, delay, delivery)
+                }
                 _ if interval > 0 => super::shared::capture_interval(interval, cursor),
                 _ => super::shared::capture_image_with_delivery(cursor, delay, delivery),
             }
@@ -491,5 +604,44 @@ impl CaptureViewModel for CaptureModel {
     fn run(&mut self, value: String) -> Result<()> {
         act(&value);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    static CONFIG_HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    struct RestoreConfigHome(Option<OsString>);
+
+    impl Drop for RestoreConfigHome {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("XDG_CONFIG_HOME", value);
+            } else {
+                std::env::remove_var("XDG_CONFIG_HOME");
+            }
+        }
+    }
+
+    #[test]
+    fn chooser_area_setting_round_trips_through_save_and_load() {
+        let _lock = CONFIG_HOME_LOCK
+            .lock()
+            .expect("config directory environment lock");
+        let directory = tempfile::tempdir().expect("temporary config directory");
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", directory.path());
+        let _restore = RestoreConfigHome(previous);
+
+        with(|state| state.area = "screen".to_owned());
+        save();
+        with(|state| state.area = "region".to_owned());
+        load();
+
+        assert_eq!(with(|state| state.area.clone()), "screen");
     }
 }

@@ -11,6 +11,32 @@ use std::time::Duration;
 const HALO_RADIUS: f32 = 28.0;
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct StreamGeometry {
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+fn frame_position(
+    pointer: (i32, i32),
+    stream: StreamGeometry,
+    frame_size: (usize, usize),
+) -> Option<(f32, f32)> {
+    let (origin_x, origin_y) = stream.position?;
+    let (stream_width, stream_height) = stream
+        .size
+        .unwrap_or((frame_size.0 as i32, frame_size.1 as i32));
+    if stream_width <= 0 || stream_height <= 0 || frame_size.0 == 0 || frame_size.1 == 0 {
+        return None;
+    }
+    Some((
+        (i64::from(pointer.0) - i64::from(origin_x)) as f32 * frame_size.0 as f32
+            / stream_width as f32,
+        (i64::from(pointer.1) - i64::from(origin_y)) as f32 * frame_size.1 as f32
+            / stream_height as f32,
+    ))
+}
+
 #[derive(Default)]
 struct Pointer {
     x: AtomicI32,
@@ -28,7 +54,10 @@ pub(super) fn draw_effect(
     (x, y): (f32, f32),
     pressed: bool,
 ) {
-    if width == 0 || height == 0 || stride < width * 4 || plane.len() < (height - 1) * stride + width * 4
+    if width == 0
+        || height == 0
+        || stride < width * 4
+        || plane.len() < (height - 1) * stride + width * 4
     {
         return;
     }
@@ -63,8 +92,8 @@ pub(super) fn draw_effect(
 
 /// Starts drawing the pointer effects on frames leaving `pad`, which must carry RGBA video.
 /// Returns false when the session cannot report the pointer.
-pub(super) fn attach(pad: &gst::Pad) -> bool {
-    if !x11::is_x11_session() || x11::pointer().is_none() {
+pub(super) fn attach(pad: &gst::Pad, geometry: StreamGeometry) -> bool {
+    if geometry.position.is_none() || !x11::is_x11_session() || x11::pointer().is_none() {
         return false;
     }
     let state = Arc::new(Pointer::default());
@@ -89,14 +118,19 @@ pub(super) fn attach(pad: &gst::Pad) -> bool {
     }
     pad.add_probe(gst::PadProbeType::BUFFER, move |pad, probe| {
         if state.known.load(Ordering::Acquire) {
-            draw_probe(pad, probe, &state);
+            draw_probe(pad, probe, &state, geometry);
         }
         gst::PadProbeReturn::Ok
     })
     .is_some()
 }
 
-fn draw_probe(pad: &gst::Pad, probe: &mut gst::PadProbeInfo<'_>, state: &Pointer) {
+fn draw_probe(
+    pad: &gst::Pad,
+    probe: &mut gst::PadProbeInfo<'_>,
+    state: &Pointer,
+    geometry: StreamGeometry,
+) {
     let Some(caps) = pad.current_caps() else {
         return;
     };
@@ -124,15 +158,22 @@ fn draw_probe(pad: &gst::Pad, probe: &mut gst::PadProbeInfo<'_>, state: &Pointer
     let Ok(plane) = frame.plane_data_mut(0) else {
         return;
     };
+    let Some(position) = frame_position(
+        (
+            state.x.load(Ordering::Relaxed),
+            state.y.load(Ordering::Relaxed),
+        ),
+        geometry,
+        (info.width() as usize, info.height() as usize),
+    ) else {
+        return;
+    };
     draw_effect(
         plane,
         stride,
         info.width() as usize,
         info.height() as usize,
-        (
-            state.x.load(Ordering::Relaxed) as f32,
-            state.y.load(Ordering::Relaxed) as f32,
-        ),
+        position,
         state.pressed.load(Ordering::Relaxed),
     );
 }
@@ -140,6 +181,36 @@ fn draw_probe(pad: &gst::Pad, probe: &mut gst::PadProbeInfo<'_>, state: &Pointer
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_position_is_mapped_to_monitor_frame_coordinates() {
+        assert_eq!(
+            frame_position(
+                (2000, 100),
+                StreamGeometry {
+                    position: Some((1920, 0)),
+                    size: Some((1920, 1080)),
+                },
+                (960, 540),
+            ),
+            Some((40.0, 50.0))
+        );
+    }
+
+    #[test]
+    fn pointer_position_is_unavailable_for_window_streams() {
+        assert_eq!(
+            frame_position(
+                (2000, 100),
+                StreamGeometry {
+                    position: None,
+                    size: Some((800, 600)),
+                },
+                (800, 600),
+            ),
+            None
+        );
+    }
 
     fn frame(width: usize, height: usize) -> Vec<u8> {
         [0, 0, 0, 255].repeat(width * height)

@@ -190,14 +190,47 @@ fn register_application_restart() -> Result<(), String> {
 }
 
 fn unregister_application_restart() {
-    use windows_sys::Win32::System::Recovery::RegisterApplicationRestart;
+    use windows_sys::Win32::System::Recovery::UnregisterApplicationRestart;
 
-    // SAFETY: a null command line unregisters the current process for restart.
-    let result = unsafe { RegisterApplicationRestart(std::ptr::null(), 0) };
-    if result != 0 {
-        jiffshot_workflow::log(&format!(
-            "Could not unregister the MSIX restart: 0x{:08X}",
-            result as u32
-        ));
+    if let Err(error) = unregister_application_restart_with(|| {
+        // SAFETY: this API takes no arguments and unregisters the current process.
+        unsafe { UnregisterApplicationRestart() }
+    }) {
+        jiffshot_workflow::log(&format!("Could not unregister the MSIX restart: {error}"));
+    }
+}
+
+fn unregister_application_restart_with(unregister: impl FnOnce() -> i32) -> Result<(), String> {
+    let result = unregister();
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("0x{:08X}", result as u32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_cleanup_calls_the_unregister_api() {
+        let mut called = false;
+        assert_eq!(
+            unregister_application_restart_with(|| {
+                called = true;
+                0
+            }),
+            Ok(())
+        );
+        assert!(called);
+    }
+
+    #[test]
+    fn restart_cleanup_reports_unregister_failures() {
+        assert_eq!(
+            unregister_application_restart_with(|| 0x8000_4005u32 as i32),
+            Err("0x80004005".to_owned())
+        );
     }
 }

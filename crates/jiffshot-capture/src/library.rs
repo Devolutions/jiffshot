@@ -120,15 +120,24 @@ pub fn edits_of(capture: &Path) -> Option<PathBuf> {
     Some(capture.with_extension(EDITS_EXT)).filter(|p| p.exists())
 }
 
-/// Files that belong with a capture: its sidecar, edits and pointer.
+/// Files that belong with a capture: metadata, edits, pointer and (for MP4s) recording marks.
 pub fn companions(capture: &Path) -> Vec<PathBuf> {
     let (cursor_image, cursor_metadata) = cursor_paths(capture);
-    vec![
+    let mut paths = vec![
         capture.with_extension("json"),
         capture.with_extension(EDITS_EXT),
         cursor_image,
         cursor_metadata,
-    ]
+    ];
+    if capture
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+    {
+        let mut recording_marks = capture.as_os_str().to_owned();
+        recording_marks.push(".jiffshot.json");
+        paths.push(PathBuf::from(recording_marks));
+    }
+    paths
 }
 
 /// Paths for an editable pointer image and its position metadata.
@@ -260,10 +269,17 @@ pub fn rename(capture: &Path, name: &str) -> io::Result<PathBuf> {
             "a capture name cannot end with .cursor or .thumb",
         ));
     }
+    let source_companions = companions(capture);
     let target_companions = companions(&target);
     std::fs::symlink_metadata(capture)?;
-    for destination in std::iter::once(&target).chain(target_companions.iter()) {
-        if path_exists(destination)? {
+    if path_exists(&target)? && !same_existing_path(&target, capture)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", target.display()),
+        ));
+    }
+    for (destination, source) in target_companions.iter().zip(source_companions.iter()) {
+        if path_exists(destination)? && !same_existing_path(destination, source)? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{} already exists", destination.display()),
@@ -271,7 +287,7 @@ pub fn rename(capture: &Path, name: &str) -> io::Result<PathBuf> {
         }
     }
     let mut files = Vec::new();
-    for (source, destination) in companions(capture).into_iter().zip(target_companions) {
+    for (source, destination) in source_companions.into_iter().zip(target_companions) {
         if path_exists(&source)? {
             files.push((source, destination));
         }
@@ -279,6 +295,20 @@ pub fn rename(capture: &Path, name: &str) -> io::Result<PathBuf> {
     files.push((capture.to_path_buf(), target.clone()));
     move_files_with_rollback(&files, rename_library_exclusively)?;
     Ok(target)
+}
+
+#[cfg(windows)]
+fn same_existing_path(left: &Path, right: &Path) -> io::Result<bool> {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => Ok(left == right),
+        (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(not(windows))]
+fn same_existing_path(_left: &Path, _right: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// A pointer image or thumbnail stored beside a capture, not a capture.
@@ -844,7 +874,6 @@ impl Library {
         let stem = format!("Recording {y:04}-{mo:02}-{d:02} {h:02}{mi:02}{s:02}");
         let mut path = folder.join(format!("{stem}.mp4"));
         for n in 2.. {
-            #[cfg(target_os = "macos")]
             let available = {
                 let mut available = !path_exists(&path)?;
                 for companion in companions(&path) {
@@ -855,8 +884,6 @@ impl Library {
                 }
                 available
             };
-            #[cfg(not(target_os = "macos"))]
-            let available = !path.exists();
             if available {
                 break;
             }
@@ -868,7 +895,11 @@ impl Library {
     /// Captures in the library (images and recordings), newest first.
     pub fn recent(&self, limit: usize) -> Vec<PathBuf> {
         let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        for entry in std::fs::read_dir(&self.root).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name();
             if name.to_string_lossy().starts_with('.') {
                 // Skip hidden/staging directories (such as `.tmpXXXXXX` or
@@ -1068,11 +1099,17 @@ mod tests {
 
         let empty = library.stage_recording_at((2000, 1, 2, 3, 4, 6)).unwrap();
         std::fs::write(empty.path(), b"").unwrap();
-        assert_eq!(empty.publish().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            empty.publish().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         let empty_exact = StagedRecording::for_destination(&root.join("empty.mp4")).unwrap();
         std::fs::write(empty_exact.path(), b"").unwrap();
         assert_eq!(
-            empty_exact.publish_to(&root.join("empty.mp4")).unwrap_err().kind(),
+            empty_exact
+                .publish_to(&root.join("empty.mp4"))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidData
         );
         assert!(!root.join("empty.mp4").exists());
@@ -1259,7 +1296,10 @@ mod tests {
         std::fs::create_dir(&temp_staging).unwrap();
         let valid_mp4 = {
             let mut bytes = Vec::new();
-            for (kind, payload) in [(*b"ftyp", b"isom\0\0\0\0".as_slice()), (*b"moov", b"\0\0\0\0")] {
+            for (kind, payload) in [
+                (*b"ftyp", b"isom\0\0\0\0".as_slice()),
+                (*b"moov", b"\0\0\0\0"),
+            ] {
                 bytes.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
                 bytes.extend_from_slice(&kind);
                 bytes.extend_from_slice(payload);
@@ -1360,6 +1400,87 @@ mod tests {
             b"unrelated file"
         );
         assert!(source.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_moves_recording_marks_sidecar_with_video() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "jiffshot-library-recording-marks-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("original.mp4");
+        let target = root.join("renamed.mp4");
+        let source_marks = PathBuf::from(format!("{}.jiffshot.json", source.display()));
+        let target_marks = PathBuf::from(format!("{}.jiffshot.json", target.display()));
+        std::fs::write(&source, b"recording").unwrap();
+        std::fs::write(&source_marks, b"recording marks").unwrap();
+
+        assert_eq!(rename(&source, "renamed").unwrap(), target);
+
+        assert_eq!(std::fs::read(&target_marks).unwrap(), b"recording marks");
+        assert!(!source_marks.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_allows_case_only_name_changes() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "jiffshot-library-case-rename-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("capture.png");
+        let target = root.join("Capture.png");
+        std::fs::write(&source, b"capture").unwrap();
+
+        assert_eq!(rename(&source, "Capture").unwrap(), target);
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"capture");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recording_path_skips_candidates_with_any_companion() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "jiffshot-library-recording-path-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let library = Library::new(root.clone());
+        let time = (2000, 1, 2, 3, 4, 5);
+        let mut candidate = library.recording_path_at(time).unwrap();
+
+        for extension in ["json", "jsd", "cursor.png", "cursor.json"] {
+            let companion = candidate.with_extension(extension);
+            std::fs::write(&companion, b"existing companion").unwrap();
+            let next = library.recording_path_at(time).unwrap();
+            assert_ne!(
+                next, candidate,
+                "recording candidate reused despite existing {extension} companion"
+            );
+            candidate = next;
+        }
+
+        let recording_marks = PathBuf::from(format!("{}.jiffshot.json", candidate.display()));
+        std::fs::write(&recording_marks, b"existing recording marks").unwrap();
+        let next = library.recording_path_at(time).unwrap();
+        assert_ne!(next, candidate, "recording candidate reused despite marks");
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,7 +1,7 @@
 //! Permission-aware monitor capture through the XDG ScreenCast portal and PipeWire.
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType, Streams};
-use ashpd::desktop::{PersistMode, Response, Session};
+use ashpd::desktop::{PersistMode, Response, ResponseError, Session};
 use futures_util::StreamExt;
 use gst::prelude::*;
 use gstreamer as gst;
@@ -575,6 +575,7 @@ struct RecordingPortalStream {
     session: zbus::zvariant::OwnedObjectPath,
     remote: OwnedFd,
     node_id: u32,
+    pointer_geometry: super::pointer_fx::StreamGeometry,
 }
 
 impl RecordingPortalStream {
@@ -647,11 +648,15 @@ async fn recording_portal_stream(
         else {
             return Ok(None);
         };
-        let node_id = streams
+        let stream = streams
             .streams()
             .first()
-            .ok_or_else(|| "the screen capture portal returned no streams".to_owned())?
-            .pipe_wire_node_id();
+            .ok_or_else(|| "the screen capture portal returned no streams".to_owned())?;
+        let node_id = stream.pipe_wire_node_id();
+        let pointer_geometry = super::pointer_fx::StreamGeometry {
+            position: stream.position(),
+            size: stream.size(),
+        };
         let remote = wait_for_recording_setup(
             recording_pipewire_remote(&portal, &session),
             commands,
@@ -662,16 +667,17 @@ async fn recording_portal_stream(
             return Ok(None);
         };
         let remote = remote?;
-        Ok(Some((remote, node_id)))
+        Ok(Some((remote, node_id, pointer_geometry)))
     }
     .await;
 
     match result {
-        Ok(Some((remote, node_id))) => Ok(Some(RecordingPortalStream {
+        Ok(Some((remote, node_id, pointer_geometry))) => Ok(Some(RecordingPortalStream {
             portal,
             session,
             remote,
             node_id,
+            pointer_geometry,
         })),
         Ok(None) => close_recording_session(&portal, &session, Ok(None)).await,
         Err(error) => close_recording_session(&portal, &session, Err(error)).await,
@@ -866,9 +872,14 @@ where
         .body()
         .deserialize()
         .map_err(|error| format!("screen capture returned an invalid response: {error}"))?;
+    classify_recording_response(response)
+}
+
+fn classify_recording_response<T>(response: Response<T>) -> Result<Option<T>, String> {
     match response {
         Response::Ok(value) => Ok(Some(value)),
-        Response::Err(error) => Err(format!("screen capture was cancelled or rejected: {error}")),
+        Response::Err(ResponseError::Cancelled) => Ok(None),
+        Response::Err(error) => Err(format!("screen capture was rejected: {error}")),
     }
 }
 
@@ -1092,6 +1103,7 @@ async fn record_opened_portal(
             audio_sources,
             frame_rate,
             &staged_path,
+            stream.pointer_geometry,
         )?;
         let result = run_recording(&pipeline, commands.clone(), &mut *state_changed)?;
         drop(pipeline);
@@ -1589,6 +1601,7 @@ fn recording_pipeline_with_sources(
         audio_sources,
         RecordingFrameRate::Source,
         path,
+        super::pointer_fx::StreamGeometry::default(),
     )
 }
 
@@ -1597,6 +1610,7 @@ fn recording_pipeline_with_sources(
 fn with_pointer_effects(
     pipeline: &gst::Pipeline,
     source: gst::Element,
+    stream_geometry: super::pointer_fx::StreamGeometry,
 ) -> Result<gst::Element, String> {
     if !super::x11::is_x11_session() || !super::settings::pointer_effects().unwrap_or(false) {
         return Ok(source);
@@ -1619,7 +1633,7 @@ fn with_pointer_effects(
     gst::Element::link_many([&source, &convert, &format])
         .map_err(|error| format!("could not connect pointer effects: {error}"))?;
     if let Some(pad) = format.static_pad("src") {
-        super::pointer_fx::attach(&pad);
+        super::pointer_fx::attach(&pad, stream_geometry);
     }
     Ok(format)
 }
@@ -1631,6 +1645,7 @@ fn recording_pipeline_with_layout(
     audio_sources: Vec<gst::Element>,
     frame_rate: RecordingFrameRate,
     path: &Path,
+    stream_geometry: super::pointer_fx::StreamGeometry,
 ) -> Result<gst::Pipeline, String> {
     let convert = gst::ElementFactory::make("videoconvert")
         .name("recording-video-converter")
@@ -1678,7 +1693,7 @@ fn recording_pipeline_with_layout(
     pipeline
         .add(&convert)
         .map_err(|error| format!("could not add recording video converter: {error}"))?;
-    let video_source = with_pointer_effects(&pipeline, video_source)?;
+    let video_source = with_pointer_effects(&pipeline, video_source, stream_geometry)?;
     gst::Element::link_many([&video_source, &convert])
         .map_err(|error| format!("could not connect recording video source: {error}"))?;
     let video_output = if let Some(frames_per_second) = frame_rate.frames_per_second() {
@@ -2248,6 +2263,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recording_portal_response_distinguishes_cancellation_and_failure() {
+        assert_eq!(classify_recording_response(Response::Ok(7)), Ok(Some(7)));
+        assert_eq!(
+            classify_recording_response::<u8>(Response::Err(ResponseError::Cancelled)),
+            Ok(None)
+        );
+        let error = classify_recording_response::<u8>(Response::Err(ResponseError::Other))
+            .expect_err("a rejected portal request must remain an error");
+        assert!(error.contains("screen capture was rejected"), "{error}");
+    }
+
+    #[test]
     fn recording_preflight_reports_only_missing_elements_and_docs() {
         let error = check_recording_elements(|name| !matches!(name, "pipewiresrc" | "x264enc"))
             .expect_err("missing elements must prevent recording");
@@ -2560,7 +2587,10 @@ mod tests {
         let info = jiffshot_capture::media::post::inspect(&path)
             .expect("finalized audio MP4 should be inspectable");
         assert!(info.duration > 0.5, "duration too short: {}", info.duration);
-        assert!(info.audio.is_some(), "finalized MP4 should keep its audio track");
+        assert!(
+            info.audio.is_some(),
+            "finalized MP4 should keep its audio track"
+        );
     }
 
     #[test]
