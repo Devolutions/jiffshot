@@ -1402,6 +1402,8 @@ impl App {
         let Some(s) = self.snapshot() else { return };
         if let Some(error) = crate::canvas::take_resize_error() {
             self.set_status(error);
+        } else if let Some(error) = crate::canvas::take_analyzer_error() {
+            self.set_status(error);
         } else if events & ed::EVENT_CANVAS_RESIZED != 0 {
             self.set_status(format!("Resized canvas to {} × {} px", s.size.0, s.size.1));
         } else if events & ed::EVENT_REGION_OVERLAP != 0 {
@@ -5313,7 +5315,10 @@ impl App {
         let Some(flat) = with_editor(|e| e.document().flatten()) else {
             return;
         };
-        let lines = crate::ocr::recognize(&flat).unwrap_or_default();
+        let lines = match crate::ocr::recognize(&flat) {
+            Ok(lines) => lines,
+            Err(error) => return self.set_status(format!("Text recognition failed: {error}")),
+        };
         let mut bars = 0;
         self.document_op("Simplify", |d| {
             d.flatten_objects();

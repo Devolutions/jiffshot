@@ -18,8 +18,6 @@ Requires:       libicu
 Requires:       openssl-libs
 Requires:       fontconfig
 Requires:       dejavu-sans-fonts
-Requires:       tesseract
-Requires:       tesseract-langpack-eng
 Requires:       gstreamer1 >= 1.24
 Requires:       gstreamer1-plugins-base >= 1.24
 Requires:       gstreamer1-plugins-good
@@ -28,6 +26,8 @@ Requires:       pipewire-gstreamer
 Requires:       desktop-file-utils
 Requires:       shared-mime-info
 Requires:       hicolor-icon-theme
+Recommends:     tesseract
+Recommends:     tesseract-langpack-eng
 Recommends:     gstreamer1-plugins-ugly
 Recommends:     gstreamer1-plugin-libav
 

@@ -196,6 +196,15 @@ pub fn take_resize_error() -> Option<String> {
         .map(|error| format!("Could not resize canvas: {error}"))
 }
 
+/// Takes a pending OCR analyzer error for display in the editor status.
+pub fn take_analyzer_error() -> Option<String> {
+    EDITOR
+        .lock()
+        .as_mut()?
+        .take_analyzer_error()
+        .map(|error| format!("Text recognition failed: {error}"))
+}
+
 /// Runs `f` on the editor (if started) without holding the lock afterwards.
 pub fn with_editor<R>(f: impl FnOnce(&mut Editor) -> R) -> Option<R> {
     EDITOR.lock().as_mut().map(f)

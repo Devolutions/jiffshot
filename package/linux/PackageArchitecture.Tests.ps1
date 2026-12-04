@@ -473,8 +473,14 @@ Describe 'Architecture packaging' {
         $content | Should -BeLikeExactly "*sha256sums_aarch64=('$arm64Hash')`n*"
         $content | Should -BeLikeExactly '*install -Dm755 "${src}/bin/jiffshot-cli" "${pkgdir}/usr/bin/jiffshot-cli"*'
         $content | Should -Not -Match '@[A-Z0-9_]+@'
-        foreach ($dep in 'tesseract', 'tesseract-data-eng', 'gst-plugins-ugly', 'gst-plugins-bad', 'gst-libav', 'gst-plugin-pipewire', 'gtk3', 'ttf-dejavu') {
-            $content | Should -BeLikeExactly "*'$dep'*"
+        $dependsBlock = [regex]::Match($content, '(?ms)^depends=\(\n(.*?)\n\)').Groups[1].Value
+        $optdependsBlock = [regex]::Match($content, '(?ms)^optdepends=\(\n(.*?)\n\)').Groups[1].Value
+        foreach ($dep in 'gst-plugins-ugly', 'gst-plugins-bad', 'gst-libav', 'gst-plugin-pipewire', 'gtk3', 'ttf-dejavu') {
+            $dependsBlock | Should -BeLikeExactly "*'$dep'*"
+        }
+        foreach ($opt in 'tesseract', 'tesseract-data-eng') {
+            $dependsBlock | Should -Not -BeLikeExactly "*'$opt'*"
+            $optdependsBlock | Should -BeLikeExactly "*'${opt}:*"
         }
         [void](Assert-ThrowsMatch { New-JiffshotArchPkgbuild -OutputPath $destination -Sha256X64 'not-a-hash' } '64-character lowercase SHA-256')
     }
@@ -644,6 +650,10 @@ Describe 'Architecture workflows' {
         $script | Should -BeLikeExactly '*dnf config-manager setopt fedora-cisco-openh264.enabled=1*'
         $script.IndexOf('fedora-cisco-openh264.enabled=1') | Should -BeLessThan $script.IndexOf('gstreamer1-plugin-libav')
         $spec = [System.IO.File]::ReadAllText((Join-Path $script:Assets 'jiffshot.spec')).Replace("`r`n", "`n")
+        $spec | Should -BeLikeExactly "*Recommends:     tesseract`n*"
+        $spec | Should -BeLikeExactly "*Recommends:     tesseract-langpack-eng`n*"
+        $spec | Should -Not -BeLikeExactly "*Requires:       tesseract`n*"
+        $spec | Should -Not -BeLikeExactly "*Requires:       tesseract-langpack-eng`n*"
         $spec | Should -BeLikeExactly "*Recommends:     gstreamer1-plugin-libav`n*"
         $spec | Should -Not -BeLikeExactly "*Recommends:     gstreamer1-libav`n*"
         $job.IndexOf('Install native Fedora build and packaging dependencies') | Should -BeLessThan $job.IndexOf('Test against native Fedora runtime libraries')
@@ -745,6 +755,9 @@ Describe 'Architecture workflows' {
                 'sha256sum --check "SHA256SUMS-linux-$4.txt"'
                 'validate-installed.ps1 -Arch "$4" -StaticHost'
                 'jiffshot-cli --help | grep -F "AVAILABLE ON LINUX"'
+                'could not load Tesseract OCR library'
+                'libtesseract5 tesseract-ocr-eng'
+                'tesseract tesseract-langpack-eng'
                 'test "$(uname -m)" = "$2"'
                 'package-removal-sentinel'
                 'apt-get remove -y jiffshot'
@@ -778,6 +791,8 @@ Describe 'Architecture workflows' {
                 'pacman -U --noconfirm'
                 'liblept|libleptonica|libtesseract|not found'
                 'validate-installed.ps1 -Arch x64 -StaticHost'
+                'could not load Tesseract OCR library'
+                'pacman -S --noconfirm --needed tesseract tesseract-data-eng'
                 'jiffshot --ocr /work/docs/images/editor.png'
                 'pacman -R --noconfirm jiffshot-bin'
                 'package-removal-sentinel'

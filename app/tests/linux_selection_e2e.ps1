@@ -3,10 +3,13 @@
 <#
 .SYNOPSIS
 Exercise editor clipboard imports, classic region selection, and tool switching on a private X11 display.
+.PARAMETER WithoutOcr
+Block Tesseract and Leptonica loading in child processes and verify the OCR error before exercising both editors.
 #>
 param(
     [Parameter(Mandatory)][string]$Binary,
-    [Parameter(Mandatory)][string]$RuntimeDir
+    [Parameter(Mandatory)][string]$RuntimeDir,
+    [switch]$WithoutOcr
 )
 
 Import-Module (Join-Path $PSScriptRoot 'LinuxE2E.psm1') -Force
@@ -121,9 +124,28 @@ try {
     New-SelectionFixture $source
     $xvfbLog = Join-Path $work 'xvfb.log'
     $appLog = Join-Path $work 'app.log'
+    $ocrLog = Join-Path $work 'ocr.log'
     try {
         $server = Start-E2EXvfb $xvfbLog
         $environment = New-E2EEnvironment $server.Display $work $runtime
+        if ($WithoutOcr) {
+            # Only children under test lose OCR; the test driver's label reader keeps it.
+            $audit = Join-Path $work 'without-ocr.so'
+            & cc -shared -fPIC -Wall -Wextra -Werror -o $audit (Join-Path $PSScriptRoot 'linux_without_ocr.c')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the missing-OCR library audit fixture.' }
+            $environment['LD_AUDIT'] = $audit
+            $app = Start-E2EProcess @($binaryPath, '--ocr', $source) $environment $work $ocrLog
+            Assert-E2E ($app.WaitForExit(15)) 'the OCR command did not finish without Tesseract'
+            Assert-E2E ($app.ExitCode -eq 1) "missing OCR must return an application error, not a loader failure: $($app.ExitCode)"
+            $errorText = [System.IO.File]::ReadAllText($ocrLog)
+            Assert-E2E ($errorText.Contains('jiffshot-test: blocked OCR library')) 'the audit fixture did not block OCR loading'
+            Assert-E2E ($errorText.Contains('could not load Tesseract OCR library')) 'missing OCR did not explain the unavailable library'
+            Assert-E2E ($errorText.Contains('libtesseract.so.5:')) 'missing OCR should report the primary libtesseract.so.5 SONAME'
+            Assert-E2E ($errorText.Contains('install Tesseract and English language data')) 'missing OCR did not explain how to enable it'
+            Stop-E2EProcess $app
+            $app = $null
+            Write-E2ELine 'Missing OCR returns an actionable application error; testing both editors without OCR'
+        }
         $environment['JIFFSHOT_CLASSIC_UI'] = '1'
         $app = Start-E2EProcess @($binaryPath, $source) $environment $work $appLog
         Wait-E2EUntil { $null -ne (Get-E2EWindowInfo $environment) } 'the classic editor'
@@ -338,10 +360,13 @@ try {
         }
         Assert-E2E ($driver.Capture(0, 0, 800, 500).CountNear(20, 200, 40, 2) -gt 1000) 'the shortcut replaced an unsaved image'
         Assert-E2E ($driver.Capture(0, 0, 800, 500).CountNear(200, 30, 180, 2) -lt 1000) 'the replacement clipboard image was displayed despite the warning'
+        if ($WithoutOcr) {
+            Assert-E2E (-not [System.IO.File]::ReadAllText($appLog).Contains('jiffshot-test: blocked OCR library')) 'non-OCR editor sessions must not attempt to load Tesseract at startup'
+        }
         Write-E2ELine 'Shared editor File menu and shortcut import the clipboard image safely'
     }
     catch {
-        Write-E2ELogTail @($xvfbLog, $appLog)
+        Write-E2ELogTail @($xvfbLog, $appLog, $ocrLog)
         throw
     }
     finally {

@@ -277,6 +277,7 @@ pub const EVENT_COLOR_PICKED: u32 = 32;
 pub const EVENT_CANVAS_RESIZE_ERROR: u32 = 64;
 pub const EVENT_CANVAS_RESIZED: u32 = 128;
 pub const EVENT_REGION_OVERLAP: u32 = 256;
+pub const EVENT_ANALYZER_ERROR: u32 = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -395,6 +396,18 @@ impl BackgroundFill {
 pub trait Analyzer: Send {
     /// Lines of text found in `area` of `image`.
     fn text_in(&mut self, image: &Pixmap, area: IRect) -> Vec<crate::smart::TextLine>;
+
+    /// Fallible text recognition in `area` of `image`.
+    ///
+    /// Implementations that can report missing or failing OCR backends should
+    /// override this method so the editor can surface the error.
+    fn try_text_in(
+        &mut self,
+        image: &Pixmap,
+        area: IRect,
+    ) -> Result<Vec<crate::smart::TextLine>, String> {
+        Ok(self.text_in(image, area))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -437,6 +450,7 @@ pub struct Editor {
     modified: bool,
     picked: Option<Rgba>,
     canvas_resize_error: Option<CanvasResizeError>,
+    analyzer_error: Option<String>,
     pub analyzer: Option<Box<dyn Analyzer>>,
     pub background_fill: BackgroundFill,
     /// Color of canvas areas added by resizing or expanding the canvas.
@@ -593,6 +607,7 @@ impl Editor {
             modified: false,
             picked: None,
             canvas_resize_error: None,
+            analyzer_error: None,
             analyzer: None,
             background_fill: BackgroundFill::Auto,
             custom_stamps: Vec::new(),
@@ -665,6 +680,7 @@ impl Editor {
         self.building = None;
         self.marquee = None;
         self.canvas_resize_error = None;
+        self.analyzer_error = None;
         self.modified = false;
         self.refresh_all();
         self.events |= EVENT_SELECTION | EVENT_DOCUMENT;
@@ -1185,6 +1201,10 @@ impl Editor {
 
     pub fn take_canvas_resize_error(&mut self) -> Option<CanvasResizeError> {
         self.canvas_resize_error.take()
+    }
+
+    pub fn take_analyzer_error(&mut self) -> Option<String> {
+        self.analyzer_error.take()
     }
 
     fn report_canvas_resize_error(&mut self, error: CanvasResizeError) {
@@ -3081,9 +3101,17 @@ impl Editor {
     }
 
     fn replace_text_in(&mut self, r: IRect) {
+        self.analyzer_error = None;
         let bg = self.doc.background_arc();
         let found = match self.analyzer.as_mut() {
-            Some(a) => a.text_in(&bg, r),
+            Some(a) => match a.try_text_in(&bg, r) {
+                Ok(lines) => lines,
+                Err(error) => {
+                    self.analyzer_error = Some(error);
+                    self.events |= EVENT_ANALYZER_ERROR;
+                    return;
+                }
+            },
             None => return,
         };
         if found.is_empty() {
@@ -4801,6 +4829,51 @@ mod tests {
                 assert!(e.redo());
             }
         }
+    }
+
+    #[test]
+    fn text_replace_surfaces_analyzer_errors_without_modifying_document() {
+        struct FailingAnalyzer {
+            fail: bool,
+        }
+
+        impl Analyzer for FailingAnalyzer {
+            fn text_in(&mut self, _image: &Pixmap, _area: IRect) -> Vec<crate::smart::TextLine> {
+                Vec::new()
+            }
+
+            fn try_text_in(
+                &mut self,
+                _image: &Pixmap,
+                _area: IRect,
+            ) -> Result<Vec<crate::smart::TextLine>, String> {
+                if self.fail {
+                    Err("Tesseract unavailable".to_owned())
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        }
+
+        let mut e = Editor::new(Document::blank(120, 80, Rgba::WHITE));
+        e.analyzer = Some(Box::new(FailingAnalyzer { fail: true }));
+        e.set_tool(Tool::TextReplace);
+        e.take_events();
+        drag(&mut e, (10.0, 10.0), (90.0, 50.0));
+
+        assert!(e.document().objects.is_empty());
+        assert!(!e.is_modified());
+        assert_eq!(e.undo_label(), None);
+        assert_eq!(
+            e.take_analyzer_error().as_deref(),
+            Some("Tesseract unavailable")
+        );
+        assert_eq!(e.take_analyzer_error(), None);
+        assert_ne!(e.take_events() & EVENT_ANALYZER_ERROR, 0);
+
+        e.analyzer = Some(Box::new(FailingAnalyzer { fail: false }));
+        drag(&mut e, (10.0, 10.0), (90.0, 50.0));
+        assert_eq!(e.take_analyzer_error(), None);
     }
 
     #[test]
