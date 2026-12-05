@@ -1,23 +1,51 @@
 //! One menu tree rendered as Avalonia controls or as the macOS menu bar.
 
 use super::main_common::reactive_items;
-use rustolonia::{AnyEl, Command, El, MenuItem, MenuItemToggleType, Separator, Signal};
+use rustolonia::{AccessText, AnyEl, Command, El, MenuItem, MenuItemToggleType, Separator, Signal};
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
 
+pub(super) enum MenuLabel {
+    /// Localized catalog key; may include `_` mnemonic markers.
+    Key(&'static str),
+    /// Dynamic localized label (no `_` mnemonic markers; literal text).
+    Dynamic(Box<dyn Fn() -> String>),
+    /// Literal text (such as a file name or program name); `_` is literal.
+    Literal(String),
+}
+
+impl MenuLabel {
+    fn into_header_el(self) -> AnyEl {
+        match self {
+            Self::Key(key) => AccessText::el().text(crate::i18n::text(key)).into(),
+            Self::Dynamic(f) => rustolonia::TextBlock::el().text(move || f()).into(),
+            Self::Literal(text) => AnyEl::from(text),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_text(&self) -> String {
+        match self {
+            Self::Key(key) => crate::i18n::t(key).replace('_', ""),
+            Self::Dynamic(f) => f().replace('_', "__"),
+            Self::Literal(text) => text.replace('_', "__"),
+        }
+    }
+}
+
 pub(super) enum MenuEntry {
     Action {
-        text: String,
+        label: MenuLabel,
         command: Command,
         gesture: Option<String>,
         enabled: Option<Signal<bool>>,
         checked: Option<Signal<bool>>,
     },
-    Disabled(String),
+    Disabled(MenuLabel),
     Separator,
-    Submenu(String, Vec<MenuEntry>),
+    Submenu(MenuLabel, Vec<MenuEntry>),
     Dynamic {
-        text: String,
+        label: MenuLabel,
         data: Box<dyn Fn() -> Vec<String>>,
         build: Box<dyn Fn(&Vec<String>) -> Vec<MenuEntry>>,
         #[cfg(target_os = "macos")]
@@ -26,8 +54,50 @@ pub(super) enum MenuEntry {
 }
 
 impl MenuEntry {
+    pub fn action_key(key: &'static str, command: Command, gesture: Option<&str>) -> Self {
+        Self::Action {
+            label: MenuLabel::Key(key),
+            command,
+            gesture: gesture.map(crate::ui::shortcut),
+            enabled: None,
+            checked: None,
+        }
+    }
+
     pub fn action(text: &str, command: Command, gesture: Option<&str>) -> Self {
-        Self::Action { text: text.to_owned(), command, gesture: gesture.map(crate::ui::shortcut), enabled: None, checked: None }
+        Self::Action {
+            label: MenuLabel::Literal(text.to_owned()),
+            command,
+            gesture: gesture.map(crate::ui::shortcut),
+            enabled: None,
+            checked: None,
+        }
+    }
+
+    pub fn action_dynamic(
+        label: impl Fn() -> String + 'static,
+        command: Command,
+        gesture: Option<&str>,
+    ) -> Self {
+        Self::Action {
+            label: MenuLabel::Dynamic(Box::new(label)),
+            command,
+            gesture: gesture.map(crate::ui::shortcut),
+            enabled: None,
+            checked: None,
+        }
+    }
+
+    pub fn disabled_key(key: &'static str) -> Self {
+        Self::Disabled(MenuLabel::Key(key))
+    }
+
+    pub fn submenu_key(key: &'static str, items: Vec<MenuEntry>) -> Self {
+        Self::Submenu(MenuLabel::Key(key), items)
+    }
+
+    pub fn submenu_dynamic(label: impl Fn() -> String + 'static, items: Vec<MenuEntry>) -> Self {
+        Self::Submenu(MenuLabel::Dynamic(Box::new(label)), items)
     }
 
     pub fn enabled(mut self, value: Signal<bool>) -> Self {
@@ -44,9 +114,13 @@ impl MenuEntry {
         self
     }
 
-    pub fn dynamic(text: &str, data: impl Fn() -> Vec<String> + 'static, build: impl Fn(&Vec<String>) -> Vec<MenuEntry> + 'static) -> Self {
+    pub fn dynamic_key(
+        key: &'static str,
+        data: impl Fn() -> Vec<String> + 'static,
+        build: impl Fn(&Vec<String>) -> Vec<MenuEntry> + 'static,
+    ) -> Self {
         Self::Dynamic {
-            text: text.replace('_', ""),
+            label: MenuLabel::Key(key),
             data: Box::new(data),
             build: Box::new(build),
             #[cfg(target_os = "macos")]
@@ -56,8 +130,8 @@ impl MenuEntry {
 
     pub fn control(self) -> El<MenuItem> {
         match self {
-            Self::Action { text, command, gesture, enabled, checked } => {
-                let mut item = MenuItem::el().header(text).command(command);
+            Self::Action { label, command, gesture, enabled, checked } => {
+                let mut item = MenuItem::el().header(label.into_header_el()).command(command);
                 if let Some(enabled) = enabled {
                     item = item.enabled(enabled);
                 }
@@ -69,11 +143,16 @@ impl MenuEntry {
                 }
                 item
             }
-            Self::Disabled(text) => MenuItem::el().header(text).enabled(false),
-            Self::Submenu(text, items) => MenuItem::el().header(text).items_iter(items.into_iter().map(AnyEl::from)),
-            Self::Dynamic { text, data, build, .. } => {
-                reactive_items(MenuItem::el().header(text), MenuItem::items, data, move |values| build(values).into_iter().map(AnyEl::from).collect())
+            Self::Disabled(label) => MenuItem::el().header(label.into_header_el()).enabled(false),
+            Self::Submenu(label, items) => {
+                MenuItem::el().header(label.into_header_el()).items_iter(items.into_iter().map(AnyEl::from))
             }
+            Self::Dynamic { label, data, build, .. } => reactive_items(
+                MenuItem::el().header(label.into_header_el()),
+                MenuItem::items,
+                data,
+                move |values| build(values).into_iter().map(AnyEl::from).collect(),
+            ),
             Self::Separator => unreachable!("separators are not menu items"),
         }
     }
@@ -133,11 +212,10 @@ mod native {
 
     fn native_item(entry: &MenuEntry, actions: &mut Vec<Command>) -> NativeMenuItem {
         match entry {
-            MenuEntry::Action { text, command, gesture, enabled, checked } => {
+            MenuEntry::Action { label, command, gesture, enabled, checked } => {
                 actions.push(command.clone());
                 let id = actions.len() as u32;
-                // NativeMenu interprets access-key markers; our labels are literal.
-                let text = text.replace('_', "__");
+                let text = label.native_text();
                 let mut item = match checked {
                     Some(value) => NativeMenuItem::check(id, &text, value.get()),
                     None => NativeMenuItem::command(id, &text),
@@ -148,13 +226,15 @@ mod native {
                 }
                 item
             }
-            MenuEntry::Disabled(text) => {
+            MenuEntry::Disabled(label) => {
                 actions.push(Command::new(|_| Ok(())));
-                NativeMenuItem::command(actions.len() as u32, text.replace('_', "__")).enabled(false)
+                NativeMenuItem::command(actions.len() as u32, label.native_text()).enabled(false)
             }
             MenuEntry::Separator => NativeMenuItem::separator(),
-            MenuEntry::Submenu(text, children) => NativeMenuItem::submenu(text.replace('_', "__"), children.iter().map(|child| native_item(child, actions)).collect()),
-            MenuEntry::Dynamic { text, data, build, cached } => {
+            MenuEntry::Submenu(label, children) => {
+                NativeMenuItem::submenu(label.native_text(), children.iter().map(|child| native_item(child, actions)).collect())
+            }
+            MenuEntry::Dynamic { label, data, build, cached } => {
                 let values = data();
                 let mut cached = cached.borrow_mut();
                 if cached.as_ref().is_none_or(|previous| previous.data != values) {
@@ -165,7 +245,10 @@ mod native {
                     let entries = scope.run(|| build(&values));
                     *cached = Some(DynamicItems { data: values, entries, scope });
                 }
-                NativeMenuItem::submenu(text.replace('_', "__"), cached.as_ref().expect("dynamic menu was built").entries.iter().map(|child| native_item(child, actions)).collect())
+                NativeMenuItem::submenu(
+                    label.native_text(),
+                    cached.as_ref().expect("dynamic menu was built").entries.iter().map(|child| native_item(child, actions)).collect(),
+                )
             }
         }
     }

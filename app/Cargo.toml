@@ -19,6 +19,7 @@ parking_lot = "0.12"
 serde.workspace = true
 serde_json.workspace = true
 jiffshot-doc = { path = "../crates/jiffshot-doc" }
+jiffshot-i18n = { path = "../crates/jiffshot-i18n" }
 
 [target.'cfg(windows)'.dependencies]
 jiffshot-capture = { path = "../crates/jiffshot-capture" }

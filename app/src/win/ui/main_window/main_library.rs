@@ -4,8 +4,8 @@
 //! Shift+click to select a range.
 
 use super::main_common::{
-    act, brand_text, choice_box, command, retain_in_scope, solid, with_lazy_context_menu, Ctx,
-    Theme, Tone, ORANGE, TRANSPARENT, WHITE,
+    act, brand_text, choice_box_mapped, command, retain_in_scope, solid, with_lazy_context_menu,
+    Ctx, Theme, Tone, ORANGE, TRANSPARENT, WHITE,
 };
 use crate::library::Selection;
 use crate::vm::{LibraryItemFields, LibraryItemViewModel, MainViewModelSink};
@@ -44,8 +44,8 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                 .vertical_alignment(VerticalAlignment::Center)
                 .child(
                     TextBox::el()
-                        .width(170.0)
-                        .placeholder_text("Search name, app, site, tag")
+                        .width(190.0)
+                        .placeholder_text(crate::i18n::text("library.search_placeholder"))
                         .text(s.library_search.two_way())
                         .font_size(11.0)
                         .padding((6.0, 3.0))
@@ -56,18 +56,28 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                         .vertical_content_alignment(VerticalAlignment::Center),
                 )
                 .child(
-                    choice_box(theme, move || s.library_filters.get(), s.library_filter.local())
-                        .min_width(120.0)
-                        .font_size(11.0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .tool_tip_tip("Show only"),
+                    choice_box_mapped(
+                        theme,
+                        move || s.library_filters.get(),
+                        s.library_filter.local(),
+                        jiffshot_i18n::library_filter_label,
+                    )
+                    .min_width(120.0)
+                    .font_size(11.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tool_tip_tip(crate::i18n::text("library.show_only_tip")),
                 )
                 .child(
-                    choice_box(theme, move || s.library_sorts.get(), s.library_sort.local())
-                        .min_width(90.0)
-                        .font_size(11.0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .tool_tip_tip("Sort by"),
+                    choice_box_mapped(
+                        theme,
+                        move || s.library_sorts.get(),
+                        s.library_sort.local(),
+                        jiffshot_i18n::library_sort_label,
+                    )
+                    .min_width(90.0)
+                    .font_size(11.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tool_tip_tip(crate::i18n::text("library.sort_by_tip")),
                 )
                 .child(
                     Slider::el()
@@ -76,28 +86,30 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                         .maximum(240.0)
                         .value(s.thumb_size.two_way())
                         .vertical_alignment(VerticalAlignment::Center)
-                        .tool_tip_tip("Thumbnail size"),
+                        .tool_tip_tip(crate::i18n::text("library.thumb_size_tip")),
                 )
                 .child(
-                    small(Button::el().content("Combine"))
+                    small(Button::el().content(crate::i18n::text("library.combine")))
                         .command(command(s.combine_selected_enabled.local(), |m| {
                             m.combine_selected()
                         }))
-                        .tool_tip_tip(crate::ui::shortcut(
-                            "Combine captures selected with Ctrl+click or Shift+click",
-                        )),
+                        .tool_tip_tip(move || {
+                            let c = crate::i18n::shortcut_display("Ctrl+click");
+                            let sh = crate::i18n::shortcut_display("Shift+click");
+                            crate::i18n::tf("library.combine_tip", &[("shortcut_ctrl", &c), ("shortcut_shift", &sh)])
+                        }),
                 )
                 .child(
                     ToggleButton::el()
-                        .content("Library view")
+                        .content(crate::i18n::text("library.view_button"))
                         .checked(expanded.two_way())
                         .padding((8.0, 2.0))
                         .font_size(11.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .tool_tip_tip(crate::ui::shortcut("Show the whole library (Ctrl+L)")),
+                        .tool_tip_tip(crate::i18n::tip_with_shortcut("library.view_tip", "Ctrl+L")),
                 )
                 .child(
-                    small(Button::el().content("Open folder"))
+                    small(Button::el().content(crate::i18n::text("library.open_folder")))
                         .command(command(s.open_library_folder_enabled.local(), |m| {
                             m.open_library_folder()
                         })),
@@ -112,44 +124,42 @@ pub fn library_panel(ctx: &Ctx) -> El<Border> {
                 .vertical_alignment(VerticalAlignment::Center)
                 .child(
                     TextBlock::el()
-                        .text(move || format!("{} selected", s.library_selected.get()))
+                        .text(move || {
+                            let n = s.library_selected.get().to_string();
+                            crate::i18n::tf("library.selected_count", &[("count", &n)])
+                        })
                         .font_size(11.0)
                         .vertical_alignment(VerticalAlignment::Center),
                 );
             #[cfg(any(windows, target_os = "macos"))]
             let actions = actions.child(
-                small(Button::el().content(
-                    TextBlock::el().text(move || {
-                        format!("Copy {}", s.library_selected.get())
-                    }),
-                ))
-                    .command(act(|| super::main_common::call(|m| m.copy_library_selection())))
-                    .tool_tip_tip(crate::ui::shortcut(
-                        "Copy the selected captures in pick order (Ctrl+C in Library view)",
-                    )),
+                small(Button::el().content(move || {
+                    let n = s.library_selected.get().to_string();
+                    crate::i18n::tf("library.copy_count", &[("count", &n)])
+                }))
+                .command(act(|| super::main_common::call(|m| m.copy_library_selection())))
+                .tool_tip_tip(crate::i18n::tip_with_shortcut("library.copy_tip", "Ctrl+C")),
             );
             actions
                 .child(
-                    small(Button::el().content("Delete"))
+                    small(Button::el().content(crate::i18n::text("common.delete")))
                         .command(act(|| super::main_common::call(|m| m.delete_library_selection())))
-                        .tool_tip_tip(crate::ui::shortcut(
-                            "Move the selected captures to the system trash (Delete in Library view)",
-                        )),
+                        .tool_tip_tip(crate::i18n::tip_with_shortcut("library.delete_tip", "Delete")),
                 )
                 .child(
-                    small(Button::el().content("Combine"))
+                    small(Button::el().content(crate::i18n::text("library.combine")))
                         .command(command(s.combine_selected_enabled.local(), |m| {
                             m.combine_selected()
                         })),
                 )
                 .child(
-                    small(Button::el().content("Clear"))
+                    small(Button::el().content(crate::i18n::text("common.clear")))
                         .command(act(|| super::main_common::call(|m| m.clear_library_selection()))),
                 )
         })
         .child(
             TextBlock::el()
-                .text("Library")
+                .text(crate::i18n::text("library.title"))
                 .font_weight(FontWeight::DemiBold)
                 .vertical_alignment(VerticalAlignment::Center),
         )
@@ -336,7 +346,7 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .vertical_alignment(VerticalAlignment::Top)
                 .visible(get(|f| f.is_pinned))
-                .tool_tip_tip("Pinned"),
+                .tool_tip_tip(crate::i18n::text("library.pinned_tip")),
         )
         .child(
             Ellipse::el()
@@ -347,7 +357,7 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
                 .vertical_alignment(VerticalAlignment::Top)
                 .margin(2.0)
                 .visible(get(|f| f.unsaved))
-                .tool_tip_tip("Unsaved edits"),
+                .tool_tip_tip(crate::i18n::text("library.unsaved_tip")),
         )
         .child(
             TextBlock::el()
@@ -466,94 +476,110 @@ pub(super) fn tile(s: MainViewModelSink, theme: Theme, key: u64) -> El<TileCard>
         };
         vec![
             MenuItem::el()
-                .header(TextBlock::el().text(move || {
+                .header(move || {
+                    let lang = crate::i18n::current();
                     let count = if fields.with(|f| f.is_selected) {
                         s.library_selected.get().max(0) as usize
                     } else {
                         1
                     };
-                    let noun = if count == 1 { "capture" } else { "captures" };
                     let shortcut = if cfg!(any(windows, target_os = "macos"))
                         && s.library_expanded.get()
                     {
-                        " (Ctrl+C)"
+                        format!(" ({})", crate::i18n::shortcut_display("Ctrl+C"))
                     } else {
-                        ""
+                        String::new()
                     };
-                    crate::ui::shortcut(&format!("Copy {count} {noun}{shortcut}"))
-                }))
+                    jiffshot_i18n::tpf_for(
+                        lang,
+                        "library.ctx.copy_one",
+                        "library.ctx.copy_other",
+                        count,
+                        &[("shortcut", &shortcut)],
+                    )
+                })
                 .command(on(|m| m.copy()))
                 .into(),
             MenuItem::el()
-                .header("Copy file paths")
+                .header(crate::i18n::text("library.ctx.copy_paths"))
                 .command(on(|m| m.copy_file_paths()))
                 .into(),
             Separator::el().into(),
             MenuItem::el()
-                .header("Pin / unpin")
+                .header(crate::i18n::text("library.ctx.pin_unpin"))
                 .command(on(|m| m.toggle_pin()))
                 .into(),
             MenuItem::el()
-                .header("Rename")
+                .header(crate::i18n::text("common.rename"))
                 .item(edit_row(
                     s,
                     key,
                     "",
                     move || fields.with(|f| f.new_name.clone()),
-                    "Rename",
+                    jiffshot_i18n::t("common.rename"),
                     |m, text| m.rename(text),
                 ))
                 .into(),
             MenuItem::el()
-                .header("Tags")
+                .header(crate::i18n::text("library.ctx.tags"))
                 .item(edit_row(
                     s,
                     key,
-                    "tag, another tag",
+                    jiffshot_i18n::t("library.ctx.tags_placeholder"),
                     move || fields.with(|f| f.tag_text.clone()),
-                    "Set",
+                    jiffshot_i18n::t("common.set"),
                     |m, text| m.set_tags(text),
                 ))
                 .into(),
             MenuItem::el()
-                .header(TextBlock::el().text(move || {
-                    crate::ui::shortcut(if fields.with(|f| f.is_selected) {
-                        "Unselect (Ctrl+click)"
-                    } else {
-                        "Select (Ctrl+click)"
-                    })
-                }))
+                .header(move || {
+                    let sc = crate::i18n::shortcut_display("Ctrl+click");
+                    crate::i18n::tf(
+                        if fields.with(|f| f.is_selected) {
+                            "library.ctx.unselect"
+                        } else {
+                            "library.ctx.select"
+                        },
+                        &[("shortcut", &sc)],
+                    )
+                })
                 .command(on(|m| m.toggle_select()))
                 .into(),
             MenuItem::el()
-                .header("Clear selection")
+                .header(crate::i18n::text("library.ctx.clear_selection"))
                 .visible(move || s.library_selected.get() > 0)
                 .command(act(|| super::main_common::call(|m| m.clear_library_selection())))
                 .into(),
             MenuItem::el()
-                .header("Show in folder")
+                .header(crate::i18n::text("library.ctx.show_in_folder"))
                 .command(on(|m| m.show_in_folder()))
                 .into(),
             Separator::el().into(),
             MenuItem::el()
-                .header("Close from tray")
+                .header(crate::i18n::text("library.ctx.close_from_tray"))
                 .command(on(|m| m.close()))
                 .into(),
             MenuItem::el()
-                .header(TextBlock::el().text(move || {
+                .header(move || {
+                    let lang = crate::i18n::current();
                     let count = if fields.with(|f| f.is_selected) {
                         s.library_selected.get().max(0) as usize
                     } else {
                         1
                     };
-                    let noun = if count == 1 { "capture" } else { "captures" };
                     let shortcut = if s.library_expanded.get() {
-                        " (Del)"
+                        format!(" ({})", crate::i18n::shortcut_display("Delete"))
                     } else {
-                        ""
+                        String::new()
                     };
-                    format!("Delete {count} {noun}{shortcut}")
-                }))
+                    jiffshot_i18n::tpf_for(
+                        lang,
+                        "library.ctx.delete_one",
+                        "library.ctx.delete_other",
+                        count,
+                        &[("shortcut", &shortcut)],
+                    )
+                })
                 .command(on(|m| m.delete()))
                 .into(),
         ]

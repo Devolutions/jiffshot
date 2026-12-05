@@ -89,10 +89,10 @@ const DARK: Palette = Palette {
 
 const TITLE: &str = "Jiffshot Capture";
 
-const MODES: [(&str, &str); 3] = [
-    ("Select", "Select an area, then choose what to create (Ctrl+1)"),
-    ("Image", "Capture an image (Ctrl+2)"),
-    ("Video", "Record video (Ctrl+3)"),
+const MODES: [(&str, &str, &str); 3] = [
+    ("capture.mode.select", "capture.mode.select.tip", "Ctrl+1"),
+    ("capture.mode.image", "capture.mode.image.tip", "Ctrl+2"),
+    ("capture.mode.video", "capture.mode.video.tip", "Ctrl+3"),
 ];
 
 const MODE_GLYPHS: [&str; 3] = ["\u{E8B3}", "\u{E722}", "\u{E714}"];
@@ -331,8 +331,9 @@ pub(crate) fn cancel_pending_capture(request_id: Option<u64>) {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn take_suppressed_save_toast(title: &str, problem: bool) -> bool {
+    let is_saved_title = title == "Capture saved" || title == jiffshot_i18n::t("capture.saved");
     !problem
-        && title == "Capture saved"
+        && is_saved_title
         && with_ui(|ui| {
             if ui.suppressed_save_toasts > 0 {
                 ui.suppressed_save_toasts -= 1;
@@ -385,13 +386,12 @@ pub(crate) fn image_finished(
         ui.confirmation_problem.set(saved && problem && reopen);
         ui.confirmation.set(
             if !saved || !reopen {
-                ""
+                String::new()
             } else if problem {
-                "Saved with problems"
+                jiffshot_i18n::t("capture.saved_problems").to_owned()
             } else {
-                "Capture saved"
-            }
-            .into(),
+                jiffshot_i18n::t("capture.saved").to_owned()
+            },
         );
         ui.confirmation_revision = ui.confirmation_revision.wrapping_add(1);
         let schedule = (saved && reopen).then_some((ui.scope.clone(), ui.confirmation_revision));
@@ -473,7 +473,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     let menu_buttons = Rc::new(RefCell::new(Vec::<MenuButton>::new()));
 
     #[cfg(not(target_os = "macos"))]
-    let menu_button = |label: &str, which: &'static str| {
+    let menu_button = |label_key: &'static str, which: &'static str| {
         let buttons = menu_buttons.clone();
         let hover_subs = subs.clone();
         let hover = scope.signal(false);
@@ -492,7 +492,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                         .padding((9.0, 4.0))
                         .corner_radius(5.0)
                         .background(move || if hover.get() || active_menu.get() == Some(which) { palette(dark).track } else { parts::TRANSPARENT })
-                        .child(TextBlock::el().text(label.to_owned()).foreground(move || palette(dark).text)),
+                        .child(TextBlock::el().text(move || crate::i18n::t(label_key).replace('_', "")).foreground(move || palette(dark).text)),
                 )
                 .on_pointer_entered(move |_| hover.set(true))
                 .on_pointer_exited(move |_| hover.set(false)),
@@ -526,10 +526,10 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                         .node_ref(menu_bar)
                         .spacing(2.0)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .child(menu_button("File", "file"))
-                        .child(menu_button("Edit", "edit"))
-                        .child(menu_button("View", "view"))
-                        .child(menu_button("Help", "help")),
+                        .child(menu_button("menu.file", "file"))
+                        .child(menu_button("menu.edit", "edit"))
+                        .child(menu_button("menu.view", "view"))
+                        .child(menu_button("menu.help", "help")),
                 ),
         )
         .child(caption_button(scope, dark, custom_caption, &subs, 2, "Minimize", false))
@@ -545,10 +545,10 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                 .node_ref(menu_bar)
                 .spacing(2.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .child(menu_button("File", "file"))
-                .child(menu_button("Edit", "edit"))
-                .child(menu_button("View", "view"))
-                .child(menu_button("Help", "help")),
+                .child(menu_button("menu.file", "file"))
+                .child(menu_button("menu.edit", "edit"))
+                .child(menu_button("menu.view", "view"))
+                .child(menu_button("menu.help", "help")),
         );
     #[cfg(target_os = "macos")]
     let title_bar = StackPanel::el().height(0.0).node_ref(menu_bar);
@@ -615,7 +615,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
         .child(
             Grid::el()
                 .column_definitions("*,*,*")
-                .children_iter(MODES.iter().enumerate().map(|(i, &(label, tip))| mode_button(dark, tab, &subs, i, label, tip))),
+                .children_iter(MODES.iter().enumerate().map(|(i, &(label_key, tip_key, sc))| mode_button(dark, tab, &subs, i, label_key, tip_key, sc))),
         );
     let mode_cluster = StackPanel::el()
         .width(172.0)
@@ -720,18 +720,18 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .child(glyph("\u{E8A7}", 14.0).foreground(move || palette(dark).muted))
-                .child(TextBlock::el().text("Editor").vertical_alignment(VerticalAlignment::Center)),
+                .child(TextBlock::el().text(crate::i18n::text("topbar.editor")).vertical_alignment(VerticalAlignment::Center)),
         ),
         &subs,
         |_| run("editor".into()),
     );
     let presets = on_click(
-        flat(dark).tool_tip_tip("Run, edit, import or export presets").content(
+        flat(dark).tool_tip_tip(crate::i18n::text("capture.menu.presets")).content(
             StackPanel::el()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .child(glyph("\u{E713}", 15.0))
-                .child(TextBlock::el().text("Presets").vertical_alignment(VerticalAlignment::Center)),
+                .child(TextBlock::el().text(crate::i18n::text("capture.menu.presets")).vertical_alignment(VerticalAlignment::Center)),
         ),
         &subs,
         |button: &Button| request("menu", "presets", button.upcast()),
@@ -1182,7 +1182,7 @@ fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<
 }
 
 /// One segment of the icon capsule mode switch.
-fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: usize, label: &str, tip: &str) -> El<Button> {
+fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: usize, label_key: &'static str, tip_key: &'static str, raw_shortcut: &'static str) -> El<Button> {
     let on = move || tab.get() == i;
     let selected_background = move || palette(dark).selection;
     let selected_foreground = move || {
@@ -1201,7 +1201,7 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .vertical_content_alignment(VerticalAlignment::Stretch)
             .background(move || if on() { selected_background() } else { parts::TRANSPARENT })
-            .tool_tip_tip(super::shortcut(tip))
+            .tool_tip_tip(crate::i18n::tip_with_shortcut(tip_key, raw_shortcut))
             .content(
                 Grid::el()
                     .child(
@@ -1225,7 +1225,7 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
                         )
                         .child(
                             TextBlock::el()
-                                .text(label.to_owned())
+                                .text(crate::i18n::text(label_key))
                                 .horizontal_alignment(HorizontalAlignment::Center)
                                 .font_size(11.5)
                                 .font_weight(move || if on() { FontWeight::DemiBold } else { FontWeight::Normal })
@@ -1259,7 +1259,7 @@ fn field_row(dark: Signal<bool>, subs: &Subscriptions, field: &FieldRow) -> El<G
                 .child(TextBlock::el().text(field.text.clone()).text_trimming("CharacterEllipsis").vertical_alignment(VerticalAlignment::Center).font_size(13.0)),
         );
     let grid = Grid::el()
-        .column_definitions("64,*,34")
+        .column_definitions("86,*,34")
         .height(30.0)
         .child(TextBlock::el().text(field.label.clone()).vertical_alignment(VerticalAlignment::Center).font_size(13.5))
         .child(on_click(drop, subs, move |button: &Button| request("menu", &id, button.upcast())));

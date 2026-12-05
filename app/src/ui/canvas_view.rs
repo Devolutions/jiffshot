@@ -715,6 +715,7 @@ impl Inner {
                 down: true,
                 key: Some(key),
                 modifiers,
+                ..
             } => Ok(self.on_key(*key, *modifiers)),
             SurfaceInput::Resize(metrics) => {
                 let notice = self.with_state("resize", |inner, st| {

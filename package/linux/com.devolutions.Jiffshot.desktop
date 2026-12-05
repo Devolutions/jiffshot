@@ -2,6 +2,7 @@
 Type=Application
 Name=Jiffshot
 Comment=Screen capture, recording, and non-destructive image editing
+Comment[fr]=Capture d'écran, enregistrement vidéo et édition d'image non destructive
 Exec=jiffshot %f
 TryExec=jiffshot
 Icon=com.devolutions.Jiffshot
@@ -12,32 +13,40 @@ Actions=Capture;InteractiveCapture;GrabText;Scrolling;HorizontalScrolling;Panora
 
 [Desktop Action Capture]
 Name=Capture screen or window
+Name[fr]=Capturer l'écran ou une fenêtre
 Exec=jiffshot --capture
 
 [Desktop Action InteractiveCapture]
 Name=Choose a screenshot in the desktop
+Name[fr]=Choisir une capture sur le bureau
 Exec=jiffshot --capture-interactive
 
 [Desktop Action GrabText]
 Name=Grab text from the screen
+Name[fr]=Extraire le texte de l'écran
 Exec=jiffshot --grab-text
 
 [Desktop Action Scrolling]
 Name=Scrolling capture
+Name[fr]=Capture par défilement
 Exec=jiffshot --scrolling
 
 [Desktop Action HorizontalScrolling]
 Name=Horizontal scrolling capture
+Name[fr]=Capture par défilement horizontal
 Exec=jiffshot --scrolling-horizontal
 
 [Desktop Action Panoramic]
 Name=Panoramic capture
+Name[fr]=Capture panoramique
 Exec=jiffshot --panoramic
 
 [Desktop Action Interval]
 Name=Interval capture
+Name[fr]=Capture par intervalle
 Exec=jiffshot --interval
 
 [Desktop Action Record]
 Name=Record screen
+Name[fr]=Enregistrer l'écran
 Exec=jiffshot --record

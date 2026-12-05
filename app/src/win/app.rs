@@ -1476,7 +1476,14 @@ impl App {
             k.set_amount(v)
         });
         self.put_num("Rotation", s.rotation.round(), |k, v| k.set_rotation(v));
-        let info = format!("{} × {} px · {} objects", s.size.0, s.size.1, s.objects);
+        let (w_str, h_str) = (s.size.0.to_string(), s.size.1.to_string());
+        let info = jiffshot_i18n::tpf_for(
+            jiffshot_i18n::language(),
+            "status.doc_info_one",
+            "status.doc_info_other",
+            s.objects,
+            &[("w", &w_str), ("h", &h_str)],
+        );
         self.put_str("DocumentInfo", &info, |k, v| k.set_document_info(v));
         let name = self
             .path
@@ -1484,10 +1491,11 @@ impl App {
             .or(self.source.as_ref())
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".to_owned());
+            .unwrap_or_else(|| jiffshot_i18n::t("app.untitled").to_owned());
         let title = format!(
-            "{}{name} — Jiffshot Editor",
-            if self.video.as_ref().map_or(s.modified, |v| v.is_dirty()) { "• " } else { "" }
+            "{}{}",
+            if self.video.as_ref().map_or(s.modified, |v| v.is_dirty()) { "• " } else { "" },
+            jiffshot_i18n::tf("app.editor_title_file", &[("name", &name)])
         );
         self.put_str("Title", &title, |k, v| k.set_title(v));
         self.mark_unsaved();
@@ -3508,9 +3516,13 @@ impl App {
             Some(effect) => {
                 let started = std::time::Instant::now();
                 self.document_op(name, |d| effects::apply(d, effect));
-                self.set_status(format!(
-                    "{name} applied in {:.0} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
+                let lang = jiffshot_i18n::language();
+                let shown_name = jiffshot_i18n::effect_name(lang, name);
+                let ms = format!("{:.0}", started.elapsed().as_secs_f64() * 1000.0);
+                self.set_status(jiffshot_i18n::tf_for(
+                    lang,
+                    "status.effect_applied",
+                    &[("name", &shown_name), ("ms", &ms)],
                 ));
             }
             None => self.set_status(format!("Unknown effect {name}")),
@@ -3571,10 +3583,10 @@ impl App {
             e.set_tool(tool);
         });
         let hint = match tool {
-            Tool::Move => "Click or drag annotations to select and move them. Drag empty space to select multiple annotations.",
-            Tool::Select => "Drag to select an image region. Use Move to select and edit annotations.",
-            Tool::Arrow => "Drag to draw an arrow. Use Move to select and edit annotations.",
-            Tool::Crop => "Drag to crop the image.",
+            Tool::Move => jiffshot_i18n::t("status.hint.move"),
+            Tool::Select => jiffshot_i18n::t("status.hint.select"),
+            Tool::Arrow => jiffshot_i18n::t("status.hint.arrow"),
+            Tool::Crop => jiffshot_i18n::t("status.hint.crop"),
             Tool::CutOut => "Drag a rectangle to lift it, then move it or use Cut. Horizontal and Vertical remove a band and close the gap.",
             Tool::Selection => "Drag to select part of the image, then move it.",
             Tool::SmartMove => "Drag around an object to lift it off the background.",
@@ -3682,6 +3694,11 @@ impl App {
             "theme" if crate::desktop_theme::is_supported_theme(arg) => {
                 self.settings.set_theme(arg);
             }
+            "language" => {
+                let pref = jiffshot_i18n::LanguagePreference::parse(Some(arg));
+                self.settings.set_language(pref.as_config_str());
+                self.apply_language_live(pref.as_config_str());
+            }
             "export-format" => {
                 self.settings.export_format =
                     Some(arg.to_ascii_lowercase()).filter(|f| !f.is_empty());
@@ -3731,6 +3748,25 @@ impl App {
     }
 
     // ---- property edits from the panel ---------------------------------
+
+    /// Applies a saved language preference live across Rustolonia, the editor,
+    /// the Capture window, and the system tray.
+    pub fn apply_language_live(&mut self, raw: &str) {
+        let pref = jiffshot_i18n::LanguagePreference::parse(Some(raw));
+        let lang = if let Some(scope) = SCOPE.lock().unwrap().clone() {
+            crate::i18n::apply(&scope, pref)
+        } else {
+            let lang = pref.resolve(None);
+            jiffshot_i18n::set_language(lang);
+            lang
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::capture_window::refresh_language();
+        #[cfg(target_os = "linux")]
+        crate::linux::capture_window::refresh();
+        let shown = jiffshot_i18n::language_preference_label(lang, pref);
+        self.set_status(jiffshot_i18n::tf("msg.language_changed", &[("language", &shown)]));
+    }
 
     pub fn style_edit(&mut self, property: &'static str, change: impl Fn(&mut Style)) {
         with_editor(|e| e.update_style(property, change));
@@ -4608,11 +4644,15 @@ impl App {
         } else {
             library::closed_count(entries, &view.closed)
         };
-        let mut info = format!(
-            "{} of {} captures in {}",
-            self.library_items.len(),
+        let shown_str = self.library_items.len().to_string();
+        let total_str = entries.len().to_string();
+        let root_str = self.library.root.display().to_string();
+        let mut info = jiffshot_i18n::tpf_for(
+            jiffshot_i18n::language(),
+            "status.library_info_one",
+            "status.library_info_other",
             entries.len(),
-            self.library.root.display()
+            &[("shown", &shown_str), ("total", &total_str), ("root", &root_str)],
         );
         if hidden > 0 {
             info += &format!(" · {hidden} closed from the tray");

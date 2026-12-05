@@ -236,7 +236,7 @@ fn on_input(input: &SurfaceInput) -> bool {
                     _ => return Some((false, None)),
                 }
             }
-            SurfaceInput::Key { down, key, modifiers } => {
+            SurfaceInput::Key { down, key, modifiers, .. } => {
                 host.model.set_modifiers(modifiers.shift(), modifiers.control());
                 let vk = if *down { virtual_key(*key) } else { 0 };
                 if vk == 0 {

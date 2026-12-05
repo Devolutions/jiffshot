@@ -12,6 +12,7 @@ mod linux;
 
 mod canvas;
 mod desktop_theme;
+pub(crate) mod i18n;
 mod library_tags;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]

@@ -13,6 +13,7 @@ test-control = ["jiffshot-control/test-util"]
 serde.workspace = true
 serde_json.workspace = true
 jiffshot-doc = { path = "../jiffshot-doc" }
+jiffshot-i18n = { path = "../jiffshot-i18n" }
 jiffshot-video = { path = "../jiffshot-video" }
 tiny-skia.workspace = true
 resvg = { version = "0.45", default-features = false }

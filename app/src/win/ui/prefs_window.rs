@@ -128,6 +128,35 @@ struct CardGroup {
 /// Concise helper subtitle explaining consequential or layout settings inline,
 /// inspired by UniGetUI's grouped settings cards.
 fn row_subtitle(tab_id: &str, row: &parts::Row) -> Option<&'static str> {
+    if let Some(key) = match row.id() {
+        Some("startup") => Some("prefs.sub.startup"),
+        Some("show_widget") => Some("prefs.sub.show_widget"),
+        Some("copy_clipboard") => Some("prefs.sub.copy_clipboard"),
+        Some("open_editor") => Some("prefs.sub.open_editor"),
+        Some("cursor_object") => Some("prefs.sub.cursor_object"),
+        Some("time_delay") => Some("prefs.sub.time_delay"),
+        Some("countdown") => Some("prefs.sub.countdown"),
+        Some("record_fps") => Some("prefs.sub.record_fps"),
+        Some("record_audio") => Some("prefs.sub.record_audio"),
+        Some("record_cursor") => Some("prefs.sub.record_cursor"),
+        Some("screen_draw") => Some("prefs.sub.screen_draw"),
+        Some("draw_fade") => Some("prefs.sub.draw_fade"),
+        Some("tray_icon") => Some("prefs.sub.tray_icon"),
+        Some("theme") => Some("prefs.sub.theme"),
+        Some("language") => Some("prefs.language.subtitle"),
+        Some("tool_labels") => Some("prefs.sub.tool_labels"),
+        Some("side_bar") => Some("prefs.sub.side_bar"),
+        Some("recent_tray") => Some("prefs.sub.recent_tray"),
+        Some("taskbar") => Some("prefs.sub.taskbar"),
+        Some("export_as") => Some("prefs.sub.export_as"),
+        Some("library_folder") => Some("prefs.sub.library_folder"),
+        Some("hotkey_capture") => Some("prefs.sub.hotkey_capture"),
+        Some("hotkey_fullscreen") => Some("prefs.sub.hotkey_fullscreen"),
+        Some("hotkey_repeat") => Some("prefs.sub.hotkey_repeat"),
+        _ => None,
+    } {
+        return Some(jiffshot_i18n::t(key));
+    }
     let label = match row {
         parts::Row::Number { label, .. }
         | parts::Row::Check { label, .. }
@@ -137,32 +166,34 @@ fn row_subtitle(tab_id: &str, row: &parts::Row) -> Option<&'static str> {
         | parts::Row::Hotkey { label, .. } => label.as_str(),
         _ => return None,
     };
-    match (tab_id, label) {
-        ("capture", l) if l.starts_with("Run Jiffshot") => Some("Launch in the background so global capture shortcuts stay ready"),
-        ("capture", "Show the Capture Widget at the top of the screen") => Some("Keep a compact quick-capture bar docked to the top of the primary display"),
-        ("capture", "Copy captures to the clipboard") | ("capture", "Copy each capture to the clipboard") => Some("Place every new screenshot on the clipboard automatically"),
-        ("capture", "Open captures in the editor") => Some("Open screenshots in Jiffshot Editor right after capture"),
-        ("capture", "Keep the pointer as a movable object in the editor") => Some("Capture the mouse cursor on its own layer so it can be moved or removed"),
-        ("capture", "Time delay (s)") => Some("Wait before capturing so menus or hover tooltips can be opened"),
-        ("capture", "Recording countdown (s)") => Some("Display a visual countdown before video recording starts"),
-        ("capture", "Recording frame rate") => Some("Higher frame rates produce smoother motion and larger video files"),
-        ("capture", "Recording sound") => Some("Choose which audio sources are mixed into screen recordings"),
-        ("capture", "Draw the pointer into recordings") => Some("Include the mouse cursor in recorded videos"),
-        ("capture", "Offer Screen Draw while recording") => Some("Allow live ink annotations on screen during recording"),
-        ("capture", "Screen Draw marks fade after (s, 0 keeps them)") => Some("Automatically fade live ink marks after a set duration"),
-        ("capture", "Show a tray icon") => Some("Keep Jiffshot accessible from the system notification area"),
-        ("editor", "Color theme (every Jiffshot window)") => Some("Applies across the editor, Capture window, Preferences, and notifications"),
-        ("editor", "Show tool names in the toolbar") => Some("Display captions below tool icons in the top toolbar"),
-        ("editor", "Show the side bar (Quick Styles and properties)") => Some("Show Quick Styles and tool settings along the right side of the editor"),
-        ("editor", "Show the Recent Captures tray") => Some("Dock recent library items along the bottom of the editor"),
-        ("editor", "Show Capture and Editor separately in the taskbar") => Some("Give each window its own Windows taskbar icon"),
-        ("editor", "Export as") => Some("Default file format selected when exporting an image"),
-        ("library", "Library folder") => Some("Directory where new screenshots and recordings are stored"),
-        ("hotkeys", "Capture") => Some("Start an interactive region, window, or full-screen capture"),
-        ("hotkeys", "Full screen") => Some("Capture the entire display immediately"),
-        ("hotkeys", "Repeat last region") => Some("Capture the previous screen area again without re-selecting"),
-        _ => None,
-    }
+    let key = match (tab_id, label) {
+        ("capture", l) if l.starts_with("Run Jiffshot") => "prefs.sub.startup",
+        ("capture", "Show the Capture Widget at the top of the screen") => "prefs.sub.show_widget",
+        ("capture", "Copy captures to the clipboard") | ("capture", "Copy each capture to the clipboard") => "prefs.sub.copy_clipboard",
+        ("capture", "Open captures in the editor") => "prefs.sub.open_editor",
+        ("capture", "Keep the pointer as a movable object in the editor") => "prefs.sub.cursor_object",
+        ("capture", "Time delay (s)") => "prefs.sub.time_delay",
+        ("capture", "Recording countdown (s)") => "prefs.sub.countdown",
+        ("capture", "Recording frame rate") => "prefs.sub.record_fps",
+        ("capture", "Recording sound") => "prefs.sub.record_audio",
+        ("capture", "Draw the pointer into recordings") => "prefs.sub.record_cursor",
+        ("capture", "Offer Screen Draw while recording") => "prefs.sub.screen_draw",
+        ("capture", "Screen Draw marks fade after (s, 0 keeps them)") => "prefs.sub.draw_fade",
+        ("capture", "Show a tray icon") => "prefs.sub.tray_icon",
+        ("editor", "Color theme (every Jiffshot window)") => "prefs.sub.theme",
+        ("editor", "Language") => "prefs.language.subtitle",
+        ("editor", "Show tool names in the toolbar") => "prefs.sub.tool_labels",
+        ("editor", "Show the side bar (Quick Styles and properties)") => "prefs.sub.side_bar",
+        ("editor", "Show the Recent Captures tray") => "prefs.sub.recent_tray",
+        ("editor", "Show Capture and Editor separately in the taskbar") => "prefs.sub.taskbar",
+        ("editor", "Export as") => "prefs.sub.export_as",
+        ("library", "Library folder") => "prefs.sub.library_folder",
+        ("hotkeys", "Capture") => "prefs.sub.hotkey_capture",
+        ("hotkeys", "Full screen") => "prefs.sub.hotkey_fullscreen",
+        ("hotkeys", "Repeat last region") => "prefs.sub.hotkey_repeat",
+        _ => return None,
+    };
+    Some(jiffshot_i18n::t(key))
 }
 
 /// Partitions `0..rows.len()` into logical card groups for `tab_id`.
@@ -179,30 +210,44 @@ fn group_tab_rows(tab_id: &str, rows: &[parts::Row]) -> Vec<CardGroup> {
             startup.extend(12..len);
             startup.push(1);
             vec![
-                CardGroup { heading: "Startup & Workspace", indices: startup },
-                CardGroup { heading: "Screenshots & Clipboard", indices: (2..6).collect() },
-                CardGroup { heading: "Video Recording", indices: (6..12).collect() },
+                CardGroup { heading: jiffshot_i18n::t("prefs.group.startup_workspace"), indices: startup },
+                CardGroup { heading: jiffshot_i18n::t("prefs.group.screenshots_clipboard"), indices: (2..6).collect() },
+                CardGroup { heading: jiffshot_i18n::t("prefs.group.video_recording"), indices: (6..12).collect() },
             ]
         }
-        "capture" => vec![CardGroup { heading: "General Capture", indices: (0..len).collect() }],
+        "capture" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.general_capture"), indices: (0..len).collect() }],
         "editor" if len >= 5 => {
+            let language = (5..len).find(|&index| rows[index].id() == Some("language"));
             let taskbar = (5..len).find(|&index| {
-                matches!(&rows[index], parts::Row::Check { label, .. } if label == "Show Capture and Editor separately in the taskbar")
+                rows[index].id() == Some("taskbar")
+                    || matches!(&rows[index], parts::Row::Check { label, .. } if label == "Show Capture and Editor separately in the taskbar")
             });
+            let mut appearance = Vec::with_capacity(6);
+            appearance.push(0);
+            if let Some(lang_idx) = language {
+                appearance.push(lang_idx);
+            }
+            appearance.extend(1..4);
+            if let Some(tb) = taskbar {
+                appearance.push(tb);
+            }
+            let export: Vec<usize> = (4..len)
+                .filter(|&index| Some(index) != taskbar && Some(index) != language)
+                .collect();
             vec![
-                CardGroup { heading: "Appearance & Workspace", indices: (0..4).chain(taskbar).collect() },
-                CardGroup { heading: "Export", indices: (4..len).filter(|&index| Some(index) != taskbar).collect() },
+                CardGroup { heading: jiffshot_i18n::t("prefs.group.appearance_workspace"), indices: appearance },
+                CardGroup { heading: jiffshot_i18n::t("prefs.group.export"), indices: export },
             ]
         }
-        "editor" => vec![CardGroup { heading: "Editor", indices: (0..len).collect() }],
-        "library" => vec![CardGroup { heading: "Storage Location", indices: (0..len).collect() }],
-        "share" => vec![CardGroup { heading: "External Destinations", indices: (0..len).collect() }],
+        "editor" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.tab.editor"), indices: (0..len).collect() }],
+        "library" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.storage_location"), indices: (0..len).collect() }],
+        "share" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.external_destinations"), indices: (0..len).collect() }],
         "hotkeys" if len >= 7 && matches!(rows.get(1), Some(parts::Row::Hotkey { .. })) => vec![
-            CardGroup { heading: "Global Shortcuts", indices: (0..6).collect() },
-            CardGroup { heading: "Capture Presets", indices: (6..len).collect() },
+            CardGroup { heading: jiffshot_i18n::t("prefs.group.global_shortcuts"), indices: (0..6).collect() },
+            CardGroup { heading: jiffshot_i18n::t("prefs.group.capture_presets"), indices: (6..len).collect() },
         ],
-        "hotkeys" => vec![CardGroup { heading: "Global Shortcuts", indices: (0..len).collect() }],
-        _ => vec![CardGroup { heading: "Settings", indices: (0..len).collect() }],
+        "hotkeys" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.global_shortcuts"), indices: (0..len).collect() }],
+        _ => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.settings"), indices: (0..len).collect() }],
     }
 }
 
@@ -352,7 +397,7 @@ fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions
     let ok = parts::on_click(
         with_role(
             Button::el()
-                .content("OK")
+                .content(jiffshot_i18n::t("common.ok"))
                 .default(true)
                 .horizontal_content_alignment(HorizontalAlignment::Center),
             dark,
@@ -427,7 +472,7 @@ fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions
     let cancel = parts::on_click(
         with_role(
             Button::el()
-                .content("Cancel")
+                .content(jiffshot_i18n::t("common.cancel"))
                 .cancel(true)
                 .horizontal_content_alignment(HorizontalAlignment::Center),
             dark,
@@ -451,7 +496,7 @@ fn build_dialog(scope: &AppScope, dialog: &Dialog, id: u64, subs: &Subscriptions
                 .child(cancel),
         );
     let window = Window::el()
-        .title("Jiffshot Preferences")
+        .title(format!("{} — {}", jiffshot_i18n::t("app.name"), jiffshot_i18n::t("app.preferences_title")))
         .icon(super::icon_file())
         .width(700.0)
         .height(620.0)
@@ -534,15 +579,15 @@ mod grouping_tests {
     use super::*;
 
     fn check_row(label: &str) -> parts::Row {
-        parts::Row::Check { label: label.to_owned(), value: false }
+        parts::Row::Check { id: None, label: label.to_owned(), value: false }
     }
 
     fn hotkey_row(label: &str) -> parts::Row {
-        parts::Row::Hotkey { label: label.to_owned(), value: String::new(), placeholder: "None".into() }
+        parts::Row::Hotkey { id: None, label: label.to_owned(), value: String::new(), placeholder: "None".into() }
     }
 
     fn note_row(text: &str) -> parts::Row {
-        parts::Row::Note { text: text.to_owned() }
+        parts::Row::Note { id: None, text: text.to_owned() }
     }
 
     fn assert_bijection(groups: &[CardGroup], expected_len: usize) {
@@ -597,5 +642,25 @@ mod grouping_tests {
         let hotkey_groups = group_tab_rows("hotkeys", &hotkeys);
         assert_eq!(hotkey_groups.len(), 2);
         assert_bijection(&hotkey_groups, 8);
+    }
+
+    #[test]
+    fn editor_language_row_groups_right_after_theme_regardless_of_label_language() {
+        let rows = vec![
+            parts::Row::Choice { id: Some("theme".into()), label: "Thème".into(), choices: vec![], value: 0 },
+            parts::Row::Check { id: Some("tool_labels".into()), label: "Noms".into(), value: true },
+            parts::Row::Check { id: Some("side_bar".into()), label: "Panneau".into(), value: true },
+            parts::Row::Check { id: Some("recent_tray".into()), label: "Bandeau".into(), value: true },
+            parts::Row::Choice { id: Some("export_as".into()), label: "Exporter".into(), choices: vec![], value: 0 },
+            parts::Row::Check { id: Some("taskbar".into()), label: "Barre des tâches".into(), value: false },
+            parts::Row::Choice { id: Some("language".into()), label: "Langue".into(), choices: vec![], value: 2 },
+        ];
+        let groups = group_tab_rows("editor", &rows);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].indices, vec![0, 6, 1, 2, 3, 5]);
+        assert_eq!(groups[1].indices, vec![4]);
+        assert_bijection(&groups, 7);
+        assert!(row_subtitle("editor", &rows[6]).is_some());
+        assert!(row_subtitle("editor", &rows[5]).is_some());
     }
 }

@@ -24,7 +24,7 @@ use self::main_library::library_panel;
 use self::main_menu::{create_flyout, share_flyout};
 use self::main_panel::{side_bar, side_bar_splitter};
 use self::main_tools::{effects_panel, tool_bar};
-use super::{shortcut, UiOnly};
+use super::UiOnly;
 use crate::vm::{MainBinding, MainViewModelSink};
 use rustolonia::{
     AnyEl, AppScope, Border, Button, Dock, DockPanel, DragDropEffects, Effect, El, FileDropEvent, FlyoutBase, FontWeight, HorizontalAlignment, Key,
@@ -137,13 +137,14 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
     // keep the exact 3-tool compact toolbar budget (`Select`, `Move`, `Arrow`, `More`).
     let bar_width = rustolonia::Signal::new(0.0_f64);
     let wide_chrome = move || bar_width.get() >= 1100.0;
-    let tab = move |label: &str, library: bool, tip: &str| {
+    let tab = move |label_key: &'static str, library: bool, tip: Box<dyn Fn() -> String>| {
         let on = move || expanded.get() == library;
         let underline_on = on;
         let weight_on = on;
         Button::el()
             .name(if library { "TabLibrary" } else { "TabEditor" })
-            .tool_tip_tip(tip.to_owned())
+            .automation_properties_name(crate::i18n::text(label_key))
+            .tool_tip_tip(move || tip())
             .padding((12.0, 5.0, 12.0, 4.0))
             .corner_radius(4.0)
             .background(move || if on() { theme.get(Tone::Well) } else { solid(TRANSPARENT) })
@@ -152,7 +153,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
                     .spacing(3.0)
                     .child(
                         TextBlock::el()
-                            .text(label.to_owned())
+                            .text(crate::i18n::text(label_key))
                             .horizontal_alignment(HorizontalAlignment::Center)
                             .font_weight(move || if weight_on() { FontWeight::DemiBold } else { FontWeight::Normal }),
                     )
@@ -168,7 +169,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
     // Panel toggles (`Properties`, `Effects`) keep their icon on narrow windows and
     // show their text label when wide; action buttons (`Create`, `Copy image`, `Share`)
     // keep their text label on narrow windows and add their leading icon when wide.
-    let toggle_content = move |path_data: &'static str, label: &str, active: rustolonia::Signal<bool>| {
+    let toggle_content = move |path_data: &'static str, label_key: &'static str, active: rustolonia::Signal<bool>| {
         let icon = Path::el()
             .width(14.0)
             .height(14.0)
@@ -177,7 +178,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
             .stroke_thickness(1.4)
             .vertical_alignment(VerticalAlignment::Center);
         let text = TextBlock::el()
-            .text(label.to_owned())
+            .text(crate::i18n::text(label_key))
             .margin((6.0, 0.0, 0.0, 0.0))
             .vertical_alignment(VerticalAlignment::Center)
             .visible(wide_chrome)
@@ -188,7 +189,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
             .child(icon)
             .child(text)
     };
-    let action_content = move |path_data: &'static str, label: &str, chevron: bool| {
+    let action_content = move |path_data: &'static str, label_key: &'static str, chevron: bool| {
         let icon = Path::el()
             .width(14.0)
             .height(14.0)
@@ -199,7 +200,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
             .vertical_alignment(VerticalAlignment::Center)
             .visible(wide_chrome);
         let text = TextBlock::el()
-            .text(label.to_owned())
+            .text(crate::i18n::text(label_key))
             .vertical_alignment(VerticalAlignment::Center);
         let row = StackPanel::el()
             .orientation(Orientation::Horizontal)
@@ -233,22 +234,29 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
                 .fill(solid(WHITE))
                 .vertical_alignment(VerticalAlignment::Center),
         )
-        .child(TextBlock::el().text("Capture").foreground(solid(WHITE)).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center));
+        .child(TextBlock::el().text(crate::i18n::text("topbar.capture")).foreground(solid(WHITE)).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center));
 
     let left = StackPanel::el()
         .dock_panel_dock(Dock::Left)
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .child(StackPanel::el().orientation(Orientation::Horizontal).spacing(2.0).child(tab("Editor", false, "Edit the current capture")).child(tab("Library", true, &shortcut("Browse all captures (Ctrl+L)"))))
+        .child(
+            StackPanel::el()
+                .orientation(Orientation::Horizontal)
+                .spacing(2.0)
+                .child(tab("topbar.editor", false, Box::new(crate::i18n::text("topbar.editor.tip"))))
+                .child(tab("topbar.library", true, Box::new(crate::i18n::tip_with_shortcut("topbar.library.tip", "Ctrl+L")))),
+        )
         .child(rule(theme, (4.0, 6.0)))
         .child(
             Button::el()
                 .name("OpenCaptureWindow")
+                .automation_properties_name(crate::i18n::text("topbar.capture"))
                 .content(capture_content)
                 .padding((11.0, 5.0))
                 .corner_radius(4.0)
-                .tool_tip_tip(shortcut("Open the Capture window (Ctrl+Shift+N)"))
+                .tool_tip_tip(crate::i18n::tip_with_shortcut("topbar.capture.tip", "Ctrl+Shift+N"))
                 .background(solid(RED))
                 .foreground(solid(WHITE))
                 .command(main_common::command(s.open_capture_window_enabled.local(), |m| m.open_capture_window())),
@@ -257,10 +265,11 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
             with_flyout(
                 Button::el()
                     .name("CreateMenu")
-                    .content(action_content(vicons::CREATE_PLUS, "Create", true))
+                    .automation_properties_name(crate::i18n::text("topbar.create"))
+                    .content(action_content(vicons::CREATE_PLUS, "topbar.create", true))
                     .padding((10.0, 5.0))
                     .corner_radius(4.0)
-                    .tool_tip_tip("Create an image from a template, combine images, or build a video from images"),
+                    .tool_tip_tip(crate::i18n::text("topbar.create.tip")),
                 create_flyout(ctx),
             ),
         )
@@ -274,38 +283,42 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
         .child(
             ToggleButton::el()
                 .name("TogglePropertiesPanel")
-                .content(toggle_content(vicons::PROPERTIES_SLIDERS, "Properties", s.show_side_bar.local()))
+                .automation_properties_name(crate::i18n::text("topbar.properties"))
+                .content(toggle_content(vicons::PROPERTIES_SLIDERS, "topbar.properties", s.show_side_bar.local()))
                 .checked(s.show_side_bar.two_way())
                 .padding((10.0, 5.0))
                 .corner_radius(4.0)
-                .tool_tip_tip("Show or hide the Properties panel"),
+                .tool_tip_tip(crate::i18n::text("topbar.properties.tip")),
         )
         .child(
             ToggleButton::el()
                 .name("ToggleEffectsPanel")
-                .content(toggle_content(vicons::EFFECTS_SPARKLE, "Effects", s.show_effects.local()))
+                .automation_properties_name(crate::i18n::text("topbar.effects"))
+                .content(toggle_content(vicons::EFFECTS_SPARKLE, "topbar.effects", s.show_effects.local()))
                 .checked(s.show_effects.two_way())
                 .padding((10.0, 5.0))
                 .corner_radius(4.0)
-                .tool_tip_tip("Show or hide the Effects panel"),
+                .tool_tip_tip(crate::i18n::text("topbar.effects.tip")),
         )
         .child(
             Button::el()
                 .name("CopyImage")
-                .content(action_content(vicons::COPY_SHEETS, "Copy image", false))
+                .automation_properties_name(crate::i18n::text("topbar.copy_image"))
+                .content(action_content(vicons::COPY_SHEETS, "topbar.copy_image", false))
                 .padding((10.0, 5.0))
                 .corner_radius(4.0)
-                .tool_tip_tip(shortcut("Copy the whole image to the clipboard (Ctrl+Shift+C)"))
+                .tool_tip_tip(crate::i18n::tip_with_shortcut("topbar.copy_image.tip", "Ctrl+Shift+C"))
                 .command(main_common::command(s.copy_image_enabled.local(), |m| m.copy_image())),
         )
         .child(
             with_flyout(
                 Button::el()
                     .name("ShareMenu")
-                    .content(action_content(vicons::SHARE_NODE, "Share", true))
+                    .automation_properties_name(crate::i18n::text("topbar.share"))
+                    .content(action_content(vicons::SHARE_NODE, "topbar.share", true))
                     .padding((10.0, 5.0))
                     .corner_radius(4.0)
-                    .tool_tip_tip("Send the capture to another app, export to a file, or print"),
+                    .tool_tip_tip(crate::i18n::text("topbar.share.tip")),
                 share_flyout(ctx),
             ),
         );

@@ -37,44 +37,46 @@ const RUN_AT_STARTUP: u32 = 26;
 const OPEN_LIBRARY_FOLDER: u32 = 27;
 const PREFERENCES: u32 = 28;
 const EXIT: u32 = 29;
+const RECENT_SUBMENU: u32 = 30;
+const MORE_MODES_SUBMENU: u32 = 31;
 const RECENT: u32 = 100;
 
 fn schedule_header(paused: bool) -> &'static str {
     if paused {
-        "Scheduled capture (_daily) — paused; review Time delay"
+        jiffshot_i18n::t("tray.schedule_paused")
     } else {
-        "Scheduled capture (_daily)"
+        jiffshot_i18n::t("tray.schedule")
     }
 }
 
 fn startup_header(notice: StartupNotice) -> &'static str {
     if cfg!(windows) {
         return match notice {
-            StartupNotice::None => "Run when Windows _starts",
-            StartupNotice::NeedsApproval => "Run when Windows _starts — enable in Windows",
-            StartupNotice::Legacy => "Run when Windows _starts — review older entry",
-            StartupNotice::StatusUnknown => "Run when Windows _starts — status unknown",
-            StartupNotice::Unavailable => "Run when Windows _starts — unavailable",
+            StartupNotice::None => jiffshot_i18n::t("tray.startup_win"),
+            StartupNotice::NeedsApproval => jiffshot_i18n::t("tray.startup_win_approval"),
+            StartupNotice::Legacy => jiffshot_i18n::t("tray.startup_win_legacy"),
+            StartupNotice::StatusUnknown => jiffshot_i18n::t("tray.startup_win_unknown"),
+            StartupNotice::Unavailable => jiffshot_i18n::t("tray.startup_win_unavailable"),
         };
     }
     match notice {
-        StartupNotice::None => "Open at _login",
-        StartupNotice::NeedsApproval => "Open at _login — needs approval",
-        StartupNotice::Legacy => "Open at _login — review older login item",
-        StartupNotice::StatusUnknown => "Open at _login — status unknown",
-        StartupNotice::Unavailable => "Open at _login — unavailable",
+        StartupNotice::None => jiffshot_i18n::t("tray.startup_mac"),
+        StartupNotice::NeedsApproval => jiffshot_i18n::t("tray.startup_mac_approval"),
+        StartupNotice::Legacy => jiffshot_i18n::t("tray.startup_mac_legacy"),
+        StartupNotice::StatusUnknown => jiffshot_i18n::t("tray.startup_mac_unknown"),
+        StartupNotice::Unavailable => jiffshot_i18n::t("tray.startup_mac_unavailable"),
     }
 }
 
 /// The switches: menu id, header, and the sink value it shows.
 fn switches(sink: &TrayViewModelSink) -> [(u32, &'static str, rustolonia::Signal<bool>); 7] {
     [
-        (TIME_LAPSE, "_Time-lapse", sink.time_lapse.local()),
+        (TIME_LAPSE, jiffshot_i18n::t("tray.time_lapse"), sink.time_lapse.local()),
         (SCHEDULE, schedule_header(sink.schedule_paused.get_untracked()), sink.schedule.local()),
-        (COPY_TO_CLIPBOARD, "Copy to clip_board", sink.copy_to_clipboard.local()),
-        (OPEN_IN_EDITOR, "Open in the edit_or", sink.open_in_editor.local()),
-        (INCLUDE_CURSOR, "Include the c_ursor", sink.include_cursor.local()),
-        (SHOW_WIDGET, "Show the Capture Wid_get", sink.show_widget.local()),
+        (COPY_TO_CLIPBOARD, jiffshot_i18n::t("tray.copy_clipboard"), sink.copy_to_clipboard.local()),
+        (OPEN_IN_EDITOR, jiffshot_i18n::t("tray.open_in_editor"), sink.open_in_editor.local()),
+        (INCLUDE_CURSOR, jiffshot_i18n::t("tray.include_cursor"), sink.include_cursor.local()),
+        (SHOW_WIDGET, jiffshot_i18n::t("tray.show_widget"), sink.show_widget.local()),
         (RUN_AT_STARTUP, startup_header(sink.startup_notice.get_untracked()), sink.run_at_startup.local()),
     ]
 }
@@ -93,7 +95,7 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
     let recent_items = if recent.is_empty() {
         vec![TrayMenuItem::Command {
             id: RECENT + 99,
-            header: "(none yet)".into(),
+            header: jiffshot_i18n::t("tray.none_yet").into(),
             enabled: false,
         }]
     } else {
@@ -104,38 +106,39 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
             .collect()
     };
     vec![
-        TrayMenuItem::command(CAPTURE, "_Capture"),
-        TrayMenuItem::command(CAPTURE_DELAYED, "Capture after the _delay"),
-        TrayMenuItem::command(CAPTURE_SCREEN, "Capture the _screen under the pointer"),
+        TrayMenuItem::command(CAPTURE, jiffshot_i18n::t("tray.capture")),
+        TrayMenuItem::command(CAPTURE_DELAYED, jiffshot_i18n::t("tray.capture_delayed")),
+        TrayMenuItem::command(CAPTURE_SCREEN, jiffshot_i18n::t("tray.capture_screen")),
         TrayMenuItem::Command {
             id: REPEAT_LAST,
-            header: "_Repeat the last area".into(),
+            header: jiffshot_i18n::t("tray.repeat_last").into(),
             enabled: sink.can_repeat.get_untracked(),
         },
         TrayMenuItem::Separator,
-        TrayMenuItem::command(CAPTURE_WINDOW, "Capture _window…"),
-        TrayMenuItem::command(SHOW_EDITOR, "Open Jiffshot _Editor"),
-        TrayMenuItem::submenu("Recent ca_ptures", recent_items),
+        TrayMenuItem::command(CAPTURE_WINDOW, jiffshot_i18n::t("tray.capture_window")),
+        TrayMenuItem::command(SHOW_EDITOR, jiffshot_i18n::t("tray.open_editor")),
+        TrayMenuItem::submenu_with_id(RECENT_SUBMENU, jiffshot_i18n::t("tray.recent_captures"), recent_items),
         TrayMenuItem::Separator,
-        TrayMenuItem::submenu(
-            "More capture _modes",
+        TrayMenuItem::submenu_with_id(
+            MORE_MODES_SUBMENU,
+            jiffshot_i18n::t("tray.more_modes"),
             vec![
-                TrayMenuItem::command(SCROLLING, "_Scrolling"),
-                TrayMenuItem::command(SCROLLING_HORIZONTAL, "Scrolling, _horizontal"),
-                TrayMenuItem::command(SCROLLING_BOTH, "Scrolling, _both directions"),
-                TrayMenuItem::command(PANORAMIC, "_Panoramic"),
-                TrayMenuItem::command(FREEHAND, "_Freehand"),
-                TrayMenuItem::command(MULTIPLE_AREAS, "_Multiple areas"),
-                TrayMenuItem::command(FIXED_SIZE, "Fixed si_ze"),
-                TrayMenuItem::command(MENU_CAPTURE, "M_enu (3 second countdown)"),
-                TrayMenuItem::command(GRAB_TEXT, "_Grab text"),
-                TrayMenuItem::command(STEP_CAPTURE, "S_tep Capture"),
+                TrayMenuItem::command(SCROLLING, jiffshot_i18n::t("tray.scrolling")),
+                TrayMenuItem::command(SCROLLING_HORIZONTAL, jiffshot_i18n::t("tray.scrolling_h")),
+                TrayMenuItem::command(SCROLLING_BOTH, jiffshot_i18n::t("tray.scrolling_both")),
+                TrayMenuItem::command(PANORAMIC, jiffshot_i18n::t("tray.panoramic")),
+                TrayMenuItem::command(FREEHAND, jiffshot_i18n::t("tray.freehand")),
+                TrayMenuItem::command(MULTIPLE_AREAS, jiffshot_i18n::t("tray.multi_areas")),
+                TrayMenuItem::command(FIXED_SIZE, jiffshot_i18n::t("tray.fixed_size")),
+                TrayMenuItem::command(MENU_CAPTURE, jiffshot_i18n::t("tray.menu_capture")),
+                TrayMenuItem::command(GRAB_TEXT, jiffshot_i18n::t("tray.grab_text")),
+                TrayMenuItem::command(STEP_CAPTURE, jiffshot_i18n::t("tray.step_capture")),
                 TrayMenuItem::Separator,
-                TrayMenuItem::command(FROM_CLIPBOARD, "From the _clipboard"),
-                TrayMenuItem::command(FROM_FILE, "From a _file…"),
+                TrayMenuItem::command(FROM_CLIPBOARD, jiffshot_i18n::t("tray.from_clipboard")),
+                TrayMenuItem::command(FROM_FILE, jiffshot_i18n::t("tray.from_file")),
             ],
         ),
-        TrayMenuItem::command(RECORD_VIDEO, "Record _video"),
+        TrayMenuItem::command(RECORD_VIDEO, jiffshot_i18n::t("tray.record_video")),
         TrayMenuItem::Separator,
         check(TIME_LAPSE),
         check(SCHEDULE),
@@ -146,10 +149,10 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
         TrayMenuItem::Separator,
         check(SHOW_WIDGET),
         check(RUN_AT_STARTUP),
-        TrayMenuItem::command(OPEN_LIBRARY_FOLDER, "Open the _library folder"),
-        TrayMenuItem::command(PREFERENCES, "_Preferences…"),
+        TrayMenuItem::command(OPEN_LIBRARY_FOLDER, jiffshot_i18n::t("tray.open_library")),
+        TrayMenuItem::command(PREFERENCES, jiffshot_i18n::t("tray.preferences")),
         TrayMenuItem::Separator,
-        TrayMenuItem::command(EXIT, "E_xit Jiffshot"),
+        TrayMenuItem::command(EXIT, jiffshot_i18n::t("tray.exit")),
     ]
 }
 
@@ -227,8 +230,9 @@ pub fn mount(scope: &AppScope, model: impl TrayViewModel) -> Result<TrayBinding>
     tray.set_icon(&super::tray_icon_file()?).inspect_err(|error| eprintln!("could not set the tray image: {error}"))?;
     tray.set_tool_tip("Jiffshot").inspect_err(|error| eprintln!("could not set the tray tooltip: {error}"))?;
     let sink = binding.sink;
-    // Every value the menu shows: a change rebuilds it.
+    // Every value the menu shows: a change (including UI language) rebuilds it.
     Effect::new(move || {
+        let _ = crate::i18n::current();
         sink.recent_captures.with(|_| ());
         sink.can_repeat.get();
         sink.schedule_paused.get();

@@ -409,7 +409,22 @@ pub(crate) fn run() -> Result<()> {
             }
         }
     });
-    App::load_from_env()?.run(move |scope| {
+    let initial_language_pref =
+        jiffshot_i18n::LanguagePreference::parse(jiffshot_capture::config::language().as_deref());
+    let app = App::load_from_env()?;
+    let initial_sys_culture = app
+        .system_culture()
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(jiffshot_i18n::detect_system_culture);
+    let initial_lang = initial_language_pref.resolve(initial_sys_culture.as_deref());
+    jiffshot_i18n::set_language(initial_lang);
+    let initial_culture = initial_language_pref.effective_culture_tag(initial_sys_culture.as_deref());
+    if let Err(error) = app.set_culture(&initial_culture) {
+        eprintln!("i18n: could not stage initial culture {initial_culture}: {error}");
+    }
+    app.run(move |scope| {
+        crate::i18n::init(scope, initial_language_pref);
         crate::ui::capture_visibility::install(scope)?;
         crate::ui::theme_kit::init(scope);
         let watch_scope = scope.clone();
