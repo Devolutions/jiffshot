@@ -144,7 +144,7 @@ fn top_bar(ctx: &Ctx) -> El<Border> {
         Button::el()
             .name(if library { "TabLibrary" } else { "TabEditor" })
             .automation_properties_name(crate::i18n::text(label_key))
-            .tool_tip_tip(move || tip())
+            .tool_tip_tip(tip)
             .padding((12.0, 5.0, 12.0, 4.0))
             .corner_radius(4.0)
             .background(move || if on() { theme.get(Tone::Well) } else { solid(TRANSPARENT) })

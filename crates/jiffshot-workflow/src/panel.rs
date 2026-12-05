@@ -2907,7 +2907,7 @@ mod tests {
         let old = geometry::saved_area_ticket(SavedAreaKind::Fixed, rect).unwrap();
         let p = panel(&s, "selection", false, "Capture").unwrap();
         assert!(p.rows.iter().any(
-            |row| matches!(row, Row::Note { text } if text == geometry::SESSION_ONLY_AREA_WARNING)
+            |row| matches!(row, Row::Note { text, .. } if text == geometry::SESSION_ONLY_AREA_WARNING)
         ));
         let mut values = panel_values(&p);
         assert_eq!(apply(&mut s, "selection", &values, false), Applied::Changed);
@@ -2935,7 +2935,7 @@ mod tests {
         assert!(geometry::saved_area_ticket(SavedAreaKind::Scheduled, rect).is_ok());
         let p = panel(&s, "delay", false, "Capture").unwrap();
         assert!(p.rows.iter().any(
-            |row| matches!(row, Row::Note { text } if text == geometry::SESSION_ONLY_AREA_WARNING)
+            |row| matches!(row, Row::Note { text, .. } if text == geometry::SESSION_ONLY_AREA_WARNING)
         ));
         let mut values = panel_values(&p);
         s.schedule = None;

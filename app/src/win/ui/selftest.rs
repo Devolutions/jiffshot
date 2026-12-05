@@ -5401,7 +5401,7 @@ fn saved_areas_script() -> Script {
 
         settings.macos_fixed_area.as_mut().unwrap().session_only = true;
         let fixed = panel::panel(&settings, "selection", false, "Capture").unwrap();
-        assert!(fixed.rows.iter().any(|row| matches!(row, panel::Row::Note { text } if text.contains("review it again after restarting"))));
+        assert!(fixed.rows.iter().any(|row| matches!(row, panel::Row::Note { text, .. } if text.contains("review it again after restarting"))));
         assert_eq!(values(&scope, &fixed).len(), 7);
         let mut scheduled = settings.clone();
         scheduled.schedule_area = Some((monitor.rect.x, monitor.rect.y, 100, 80));
@@ -5414,7 +5414,7 @@ fn saved_areas_script() -> Script {
         assert_eq!(panel::apply(&mut scheduled, "delay", &inputs, false), panel::Applied::Changed);
         scheduled.macos_schedule_area.as_mut().unwrap().session_only = true;
         let mut delay = panel::panel(&scheduled, "delay", false, "Capture").unwrap();
-        assert!(delay.rows.iter().any(|row| matches!(row, panel::Row::Note { text } if text.contains("review it again after restarting"))));
+        assert!(delay.rows.iter().any(|row| matches!(row, panel::Row::Note { text, .. } if text.contains("review it again after restarting"))));
         assert_eq!(values(&scope, &delay).len(), 10);
         test.line("session-only notices build in both saved-area panels");
         assert_eq!(delay.action.as_ref().map(|action| action.id), Some("select-scheduled-area"));

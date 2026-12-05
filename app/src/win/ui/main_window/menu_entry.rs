@@ -18,7 +18,7 @@ impl MenuLabel {
     fn into_header_el(self) -> AnyEl {
         match self {
             Self::Key(key) => AccessText::el().text(crate::i18n::text(key)).into(),
-            Self::Dynamic(f) => rustolonia::TextBlock::el().text(move || f()).into(),
+            Self::Dynamic(f) => rustolonia::TextBlock::el().text(f).into(),
             Self::Literal(text) => AnyEl::from(text),
         }
     }
