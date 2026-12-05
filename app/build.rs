@@ -1,5 +1,6 @@
 //! Embeds the program icon and version resource (see assets/icon_res.rs) and
-//! stages Rustolonia's shared host next to `jiffshot.exe` when it is used.
+//! stages Rustolonia's shared .NET host next to `jiffshot.exe` when it is used
+//! (not with `rust-host`, which links the pure-Rust host in).
 
 #[cfg(windows)]
 include!("../assets/icon_res.rs");
@@ -10,7 +11,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../assets/icon_res.rs");
     #[cfg(windows)]
     embed_icon("../assets/jiffshot.ico");
-    if std::env::var_os("CARGO_FEATURE_STATIC_HOST").is_some() {
+    if std::env::var_os("CARGO_FEATURE_RUST_HOST").is_some() {
+        // The pure-Rust host is linked in: there is no host library to stage.
+    } else if std::env::var_os("CARGO_FEATURE_STATIC_HOST").is_some() {
         link_linux_system_fontconfig();
     } else {
         copy_host();
