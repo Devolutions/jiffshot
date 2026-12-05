@@ -209,6 +209,15 @@ pub fn set_theme(theme: &str) {
     set_top("theme", Some(theme));
 }
 
+/// "system", "en", or "fr"; for every window.
+pub fn language() -> Option<String> {
+    top("language")
+}
+
+pub fn set_language(language: &str) {
+    set_top("language", Some(language));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

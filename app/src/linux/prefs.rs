@@ -43,38 +43,55 @@ fn text(values: &[Value], i: usize) -> String {
 
 /// The dialog's JSON, opening on `tab`.
 pub fn dialog(app: &App, tab: &str) -> String {
+    let lang = jiffshot_i18n::language();
     let s = &app.settings;
     let current_theme = s
         .theme
         .as_deref()
         .unwrap_or(crate::settings::DEFAULT_THEME);
     let theme = THEMES.iter().position(|t| *t == current_theme).unwrap_or(2);
+    let theme_labels: Vec<String> = THEMES
+        .iter()
+        .map(|name| jiffshot_i18n::theme_name(lang, name))
+        .collect();
+    let theme_refs: Vec<&str> = theme_labels.iter().map(String::as_str).collect();
     let format = FORMATS
         .iter()
         .position(|(_, ext)| *ext == s.export_format.as_deref().unwrap_or(""))
         .unwrap_or(0);
+    let format_labels: Vec<&str> = FORMATS
+        .iter()
+        .map(|(label, ext)| if ext.is_empty() { jiffshot_i18n::t_for(lang, "prefs.format.last_used") } else { *label })
+        .collect();
+    let language_pref = jiffshot_i18n::LanguagePreference::parse(s.language.as_deref());
+    let language_labels: Vec<String> = jiffshot_i18n::LanguagePreference::ALL
+        .iter()
+        .map(|&pref| jiffshot_i18n::language_preference_label(lang, pref))
+        .collect();
+    let language_refs: Vec<&str> = language_labels.iter().map(String::as_str).collect();
     let start: Vec<&str> = RecordingStartShortcut::ALL.iter().map(|c| c.label()).collect();
     let start_index = settings::global_recording_start().map_or(0, RecordingStartShortcut::index) as usize;
     json!({
         "tab": tab,
         "tabs": [
-            {"id": "capture", "title": "Capture", "rows": [
-                check("Show a tray icon", settings::tray_enabled().unwrap_or(false)),
-                check("Copy each capture to the clipboard", settings::copy_capture_to_clipboard().unwrap_or(false)),
-                note("The tray icon applies the next time Jiffshot starts."),
+            {"id": "capture", "title": jiffshot_i18n::t_for(lang, "prefs.tab.capture"), "rows": [
+                {"kind": "check", "id": "tray_icon", "label": jiffshot_i18n::t_for(lang, "prefs.row.tray_icon"), "value": settings::tray_enabled().unwrap_or(false)},
+                {"kind": "check", "id": "copy_clipboard", "label": jiffshot_i18n::t_for(lang, "prefs.row.copy_clipboard_linux"), "value": settings::copy_capture_to_clipboard().unwrap_or(false)},
+                note(jiffshot_i18n::t_for(lang, "prefs.note.tray_restart")),
             ]},
-            {"id": "editor", "title": "Editor", "rows": [
-                choice("Color theme (every Jiffshot window)", &THEMES, theme),
-                check("Show tool names in the toolbar", s.layout.labels),
-                check("Show the side bar (Quick Styles and properties)", s.layout.side_bar),
-                check("Show the Recent Captures tray", s.layout.tray),
-                choice("Export as", &FORMATS.map(|(label, _)| label), format),
+            {"id": "editor", "title": jiffshot_i18n::t_for(lang, "prefs.tab.editor"), "rows": [
+                {"kind": "choice", "id": "theme", "label": jiffshot_i18n::t_for(lang, "prefs.row.theme"), "choices": theme_refs, "value": theme},
+                {"kind": "check", "id": "tool_labels", "label": jiffshot_i18n::t_for(lang, "prefs.row.tool_labels"), "value": s.layout.labels},
+                {"kind": "check", "id": "side_bar", "label": jiffshot_i18n::t_for(lang, "prefs.row.side_bar"), "value": s.layout.side_bar},
+                {"kind": "check", "id": "recent_tray", "label": jiffshot_i18n::t_for(lang, "prefs.row.recent_tray"), "value": s.layout.tray},
+                {"kind": "choice", "id": "export_as", "label": jiffshot_i18n::t_for(lang, "prefs.row.export_as"), "choices": format_labels, "value": format},
+                {"kind": "choice", "id": "language", "label": jiffshot_i18n::t_for(lang, "prefs.language.label"), "choices": language_refs, "value": language_pref.index()},
             ]},
-            {"id": "library", "title": "Library", "rows": [
-                {"kind": "folder", "label": "Library folder", "value": app.library.root.display().to_string()},
-                note("New captures are saved here, and the editor lists them."),
+            {"id": "library", "title": jiffshot_i18n::t_for(lang, "prefs.tab.library"), "rows": [
+                {"kind": "folder", "id": "library_folder", "label": jiffshot_i18n::t_for(lang, "prefs.row.library_folder"), "value": app.library.root.display().to_string()},
+                note(jiffshot_i18n::t_for(lang, "prefs.note.library_linux")),
             ]},
-            {"id": "hotkeys", "title": "Hotkeys", "rows": [
+            {"id": "hotkeys", "title": jiffshot_i18n::t_for(lang, "prefs.tab.hotkeys"), "rows": [
                 check("Enable global shortcuts (through the desktop portal)", settings::global_shortcuts_enabled().unwrap_or(false)),
                 {"kind": "text", "label": "Preferred capture shortcut", "value": settings::global_capture_shortcut().unwrap_or_default()},
                 check("Recording pause and stop shortcuts", settings::global_recording_shortcuts().unwrap_or(false)),
@@ -114,6 +131,13 @@ pub fn apply(app: &mut App, json: &str) {
         let format = FORMATS[index(&editor, 4, FORMATS.len() - 1)].1;
         if app.settings.export_format.as_deref().unwrap_or("") != format {
             app.run(&format!("export-format:{format}"));
+        }
+        if let Some(lang_idx) = editor.get(5).and_then(Value::as_u64) {
+            let pref = jiffshot_i18n::LanguagePreference::from_index(lang_idx as usize);
+            let current = jiffshot_i18n::LanguagePreference::parse(app.settings.language.as_deref());
+            if pref != current {
+                app.run(&format!("language:{}", pref.as_config_str()));
+            }
         }
     }
 

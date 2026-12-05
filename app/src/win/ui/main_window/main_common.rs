@@ -247,15 +247,10 @@ pub fn time_text(seconds: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths % 600 / 10, tenths % 10)
 }
 
-/// A slider's value as its label shows it: whole numbers without decimals.
+/// A slider's value as its label shows it: whole numbers without decimals,
+/// formatted using the active locale's decimal separator.
 pub fn number_text(value: f64) -> String {
-    // Rounded to what is shown first (+0 drops the sign of a zero): -0.02 shows "0", not "-0".
-    let shown = (value * 10.0).round() / 10.0 + 0.0;
-    if shown.fract() == 0.0 {
-        format!("{shown:.0}")
-    } else {
-        format!("{shown:.1}")
-    }
+    jiffshot_i18n::format_decimal(crate::i18n::current(), value)
 }
 
 /// A file URI's or path's file name, decoded (recent file headers).
@@ -265,19 +260,32 @@ pub fn file_name(uri: &str) -> String {
 
 // ---- recurring controls -----------------------------------------------------
 
-/// A panel section's heading (`TextBlock.section`).
-pub fn section(theme: Theme, text: &str) -> El<TextBlock> {
-    TextBlock::el().text(text.to_owned()).font_size(11.0).font_weight(FontWeight::DemiBold).foreground(theme.brush(Tone::Muted)).margin((0.0, 14.0, 0.0, 6.0))
+/// A reactive localized panel section heading.
+pub fn section_key(theme: Theme, key: &'static str) -> El<TextBlock> {
+    TextBlock::el()
+        .text(crate::i18n::text(key))
+        .font_size(11.0)
+        .font_weight(FontWeight::DemiBold)
+        .foreground(theme.brush(Tone::Muted))
+        .margin((0.0, 14.0, 0.0, 6.0))
 }
 
-/// Small muted text.
-pub fn note(theme: Theme, text: &str) -> El<TextBlock> {
-    TextBlock::el().text(text.to_owned()).font_size(11.0).foreground(theme.brush(Tone::Muted)).text_wrapping(rustolonia::TextWrapping::Wrap)
+/// Reactive localized small muted text.
+pub fn note_key(theme: Theme, key: &'static str) -> El<TextBlock> {
+    TextBlock::el()
+        .text(crate::i18n::text(key))
+        .font_size(11.0)
+        .foreground(theme.brush(Tone::Muted))
+        .text_wrapping(rustolonia::TextWrapping::Wrap)
 }
 
-/// A compact button for panel actions (`Button.chip`).
-pub fn chip(label: &str) -> El<Button> {
-    Button::el().content(label.to_owned()).padding((8.0, 3.0)).margin((0.0, 0.0, 4.0, 4.0)).font_size(11.5)
+/// A reactive localized compact button for panel actions (uses Rustolonia's reactive closure `content`).
+pub fn chip_key(key: &'static str) -> El<Button> {
+    Button::el()
+        .content(crate::i18n::text(key))
+        .padding((8.0, 3.0))
+        .margin((0.0, 0.0, 4.0, 4.0))
+        .font_size(11.5)
 }
 
 /// A flat status-bar button (`Button.bar`).
@@ -452,13 +460,42 @@ where
 /// A list of strings bound to a string property: picking an entry sets `value`, and
 /// `value` selects its entry (none when it is not listed).
 pub fn choice_box(theme: Theme, items: impl Fn() -> Vec<String> + 'static, value: Signal<String>) -> El<ComboBox> {
-    choices(theme, items, move || value.get(), move |picked| value.set_if_changed(picked))
+    choices(theme, items, |entry| entry.to_owned(), move || value.get(), move |picked| value.set_if_changed(picked))
 }
 
-/// A list that runs `pick` with the chosen entry and goes back to showing
-/// none (Quick styles' Theme… list).
-pub fn action_box(theme: Theme, items: impl Fn() -> Vec<String> + 'static, pick: impl Fn(String) + 'static) -> El<ComboBox> {
-    choices(theme, items, String::new, pick).with_op(|scope, combo| {
+/// A list of canonical string IDs bound to `value` while rendering localized
+/// display labels from `label_of` (reactively updated when the UI language changes).
+pub fn choice_box_mapped(
+    theme: Theme,
+    items: impl Fn() -> Vec<String> + 'static,
+    value: Signal<String>,
+    label_of: impl Fn(jiffshot_i18n::Language, &str) -> String + 'static,
+) -> El<ComboBox> {
+    choices(
+        theme,
+        items,
+        move |entry| label_of(crate::i18n::current(), entry),
+        move || value.get(),
+        move |picked| value.set_if_changed(picked),
+    )
+}
+
+/// A list of canonical IDs that displays localized labels and calls `pick` with
+/// the canonical ID before resetting selection.
+pub fn action_box_mapped(
+    theme: Theme,
+    items: impl Fn() -> Vec<String> + 'static,
+    pick: impl Fn(String) + 'static,
+    label_of: impl Fn(jiffshot_i18n::Language, &str) -> String + 'static,
+) -> El<ComboBox> {
+    choices(
+        theme,
+        items,
+        move |entry| label_of(crate::i18n::current(), entry),
+        String::new,
+        pick,
+    )
+    .with_op(|scope, combo| {
         let (scope, reset) = (scope.clone(), combo.clone());
         combo.clone().on_selection_changed(&scope.clone(), move |_| {
             if reset.selected_index().unwrap_or(-1) >= 0 {
@@ -472,7 +509,13 @@ pub fn action_box(theme: Theme, items: impl Fn() -> Vec<String> + 'static, pick:
     })
 }
 
-fn choices(theme: Theme, items: impl Fn() -> Vec<String> + 'static, current: impl Fn() -> String + 'static, pick: impl Fn(String) + 'static) -> El<ComboBox> {
+fn choices(
+    theme: Theme,
+    items: impl Fn() -> Vec<String> + 'static,
+    label_of: impl Fn(&str) -> String + 'static,
+    current: impl Fn() -> String + 'static,
+    pick: impl Fn(String) + 'static,
+) -> El<ComboBox> {
     ComboBox::el().with_op(move |scope, combo| {
         let shown: Arc<Mutex<Shown>> = Arc::default();
         // Set while the list or its selection is changed from here.
@@ -481,10 +524,11 @@ fn choices(theme: Theme, items: impl Fn() -> Vec<String> + 'static, current: imp
             let (combo, shown, syncing) = (combo.clone(), shown.clone(), syncing.clone());
             Effect::new(move || {
                 let list = items();
+                let labels: Vec<String> = list.iter().map(|entry| label_of(entry)).collect();
                 let value = current();
                 let text = theme.get(Tone::Text);
                 syncing.store(true, Ordering::SeqCst);
-                let result = show_choices(&combo, &shown, list, text, &value);
+                let result = show_choices(&combo, &shown, list, labels, text, &value);
                 syncing.store(false, Ordering::SeqCst);
                 result
             })?;
@@ -505,36 +549,44 @@ fn choices(theme: Theme, items: impl Fn() -> Vec<String> + 'static, current: imp
     })
 }
 
-/// What a list shows: its entries, in the text color they were made with
+/// What a list shows: its canonical entries, rendered labels, and text color
 /// (an entry draws itself in the closed box, outside the theme's styles).
 #[derive(Default)]
 struct Shown {
     items: Vec<String>,
+    labels: Vec<String>,
     text: Option<Brush>,
 }
 
-/// Lists `list` in `combo` (when it or the text color changed) and selects
-/// `value`.
-fn show_choices(combo: &ComboBox, shown: &Mutex<Shown>, list: Vec<String>, text: Brush, value: &str) -> Result<()> {
+/// Lists `list` in `combo` (when it, its labels, or the text color changed)
+/// and selects `value`.
+fn show_choices(
+    combo: &ComboBox,
+    shown: &Mutex<Shown>,
+    list: Vec<String>,
+    labels: Vec<String>,
+    text: Brush,
+    value: &str,
+) -> Result<()> {
     let mut current = shown.lock().unwrap_or_else(PoisonError::into_inner);
-    if current.items != list || current.text != Some(text) {
+    if current.items != list || current.labels != labels || current.text != Some(text) {
         let items = combo.items()?;
         // Rebuilding the entries drops the selection; it is restored below.
         combo.set_selected_index(-1)?;
         items.clear()?;
-        for entry in &list {
+        for label in &labels {
             items.add({
                 let control = ComboBoxItem::new()?;
                 control.set_content(&{
                     let control = TextBlock::new()?;
-                    control.set_text(entry)?;
+                    control.set_text(label)?;
                     control.set_foreground(text)?;
                     control
                 })?;
                 control
             })?;
         }
-        *current = Shown { items: list, text: Some(text) };
+        *current = Shown { items: list, labels, text: Some(text) };
     }
     let index = current.items.iter().position(|s| s == value).and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
     if combo.selected_index()? != index {

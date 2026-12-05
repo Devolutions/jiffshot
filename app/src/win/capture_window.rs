@@ -271,6 +271,11 @@ pub fn refresh(state: &TrayState, settings: jiffshot_workflow::settings::Setting
     publish_view_if_visible();
 }
 
+/// Rebuilds the Capture window's JSON view when the UI language changes.
+pub fn refresh_language() {
+    publish_view();
+}
+
 fn publish_view() {
     let (sink, json) = with(|s| {
         let view = panel::unified_view(&s.settings, &s.capture_key, s.timelapse, capture::is_recording());

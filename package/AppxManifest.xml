@@ -27,6 +27,23 @@
   </Dependencies>
   <Resources>
     <Resource Language="en-us" />
+    <Resource Language="cs-cz" />
+    <Resource Language="de-de" />
+    <Resource Language="es-es" />
+    <Resource Language="fr-fr" />
+    <Resource Language="hu-hu" />
+    <Resource Language="it-it" />
+    <Resource Language="ja-jp" />
+    <Resource Language="nb-no" />
+    <Resource Language="nl-nl" />
+    <Resource Language="pl-pl" />
+    <Resource Language="pt-br" />
+    <Resource Language="ru-ru" />
+    <Resource Language="sv-se" />
+    <Resource Language="tr-tr" />
+    <Resource Language="uk-ua" />
+    <Resource Language="zh-hans" />
+    <Resource Language="zh-hant" />
   </Resources>
   <Applications>
     <Application Id="Jiffshot" Executable="jiffshot.exe" EntryPoint="Windows.FullTrustApplication">

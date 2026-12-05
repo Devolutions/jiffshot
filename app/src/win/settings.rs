@@ -29,6 +29,10 @@ pub struct Settings {
     /// (changed through `config::set_theme`).
     #[serde(skip)]
     pub theme: Option<String>,
+    /// The shared UI language preference ("system", "en", "fr"), as loaded
+    /// (changed through `config::set_language`).
+    #[serde(skip)]
+    pub language: Option<String>,
     pub video: VideoPrefs,
     pub library_view: LibraryView,
     pub layout: Layout,
@@ -242,6 +246,7 @@ impl Settings {
         let mut s: Settings = serde_json::from_value(jiffshot_capture::config::section("editor")).unwrap_or_default();
         s.library = jiffshot_capture::config::library();
         s.theme = jiffshot_capture::config::theme();
+        s.language = jiffshot_capture::config::language();
         s
     }
 
@@ -262,6 +267,12 @@ impl Settings {
     pub fn set_theme(&mut self, theme: &str) {
         self.theme = Some(theme.to_owned());
         jiffshot_capture::config::set_theme(theme);
+    }
+
+    /// Changes the shared UI language preference (`"system"`, `"en"`, `"fr"`).
+    pub fn set_language(&mut self, language: &str) {
+        self.language = Some(language.to_owned());
+        jiffshot_capture::config::set_language(language);
     }
 
     /// Changes the shared library folder.

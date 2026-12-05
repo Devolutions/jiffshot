@@ -67,13 +67,13 @@ enum ToastAction {
 }
 
 impl ToastAction {
-    const fn label(&self) -> &'static str {
+    fn label(&self) -> &'static str {
         match self {
-            ToastAction::OpenFile(_) => "Open",
-            ToastAction::OpenEditor => "Open in Editor",
-            ToastAction::OpenLibraryFolder => "Open folder",
-            ToastAction::OpenPrefs(_) => "Preferences",
-            ToastAction::RetryCapture(_) => "Retry",
+            ToastAction::OpenFile(_) => jiffshot_i18n::t("toast.action.open"),
+            ToastAction::OpenEditor => jiffshot_i18n::t("toast.action.open_editor"),
+            ToastAction::OpenLibraryFolder => jiffshot_i18n::t("toast.action.open_folder"),
+            ToastAction::OpenPrefs(_) => jiffshot_i18n::t("toast.action.preferences"),
+            ToastAction::RetryCapture(_) => jiffshot_i18n::t("toast.action.retry"),
         }
     }
 
@@ -117,15 +117,21 @@ fn looks_like_media_path(text: &str) -> bool {
 }
 
 fn classify_toast(title: &str, text: &str, problem: bool) -> (ToastSeverity, Option<ToastAction>) {
-    let title_lower = title.to_ascii_lowercase();
-    let text_lower = text.to_ascii_lowercase();
+    let title_lower = title.to_lowercase();
+    let text_lower = text.to_lowercase();
 
     let severity = if problem {
         if title_lower.contains("failed")
             || title_lower.contains("could not")
             || title_lower.contains("unavailable")
+            || title_lower.contains("échec")
+            || title_lower.contains("échoué")
+            || title_lower.contains("impossible")
+            || title_lower.contains("indisponible")
             || text_lower.contains("failed")
             || text_lower.starts_with("could not")
+            || text_lower.contains("échec")
+            || text_lower.starts_with("impossible")
         {
             ToastSeverity::Error
         } else {
@@ -134,6 +140,9 @@ fn classify_toast(title: &str, text: &str, problem: bool) -> (ToastSeverity, Opt
     } else if title_lower.contains("saved")
         || title_lower.contains("exported")
         || title_lower.contains("copied")
+        || title_lower.contains("enregistr")
+        || title_lower.contains("export")
+        || title_lower.contains("copi")
     {
         ToastSeverity::Success
     } else {
@@ -143,8 +152,8 @@ fn classify_toast(title: &str, text: &str, problem: bool) -> (ToastSeverity, Opt
     let action = if !problem {
         if looks_like_media_path(text) {
             Some(ToastAction::OpenFile(text.trim().to_owned()))
-        } else if title_lower.contains("saved") {
-            if text_lower.contains("opened in the editor") {
+        } else if title_lower.contains("saved") || title_lower.contains("enregistr") {
+            if text_lower.contains("opened in the editor") || text_lower.contains("ouvert dans l") {
                 Some(ToastAction::OpenLibraryFolder)
             } else {
                 Some(ToastAction::OpenEditor)
@@ -152,20 +161,32 @@ fn classify_toast(title: &str, text: &str, problem: bool) -> (ToastSeverity, Opt
         } else {
             None
         }
-    } else if title_lower.contains("hotkey") || text_lower.contains("hotkey") {
+    } else if title_lower.contains("hotkey")
+        || text_lower.contains("hotkey")
+        || title_lower.contains("raccourci")
+        || text_lower.contains("raccourci")
+    {
         Some(ToastAction::OpenPrefs("hotkeys"))
-    } else if title_lower.contains("preferences") {
-        let tab = if text_lower.contains("share") { "share" } else { "capture" };
+    } else if title_lower.contains("preferences") || title_lower.contains("préférences") {
+        let tab = if text_lower.contains("share") || text_lower.contains("partage") { "share" } else { "capture" };
         Some(ToastAction::OpenPrefs(tab))
-    } else if title_lower.contains("login") || title_lower.contains("startup") || title_lower.contains("permission") {
+    } else if title_lower.contains("login")
+        || title_lower.contains("startup")
+        || title_lower.contains("permission")
+        || title_lower.contains("démarrage")
+        || title_lower.contains("autorisation")
+    {
         Some(ToastAction::OpenPrefs("capture"))
-    } else if title_lower.contains("recording failed") {
+    } else if title_lower.contains("recording failed") || title_lower.contains("enregistrement") {
         Some(ToastAction::RetryCapture("video"))
-    } else if title_lower.contains("scrolling capture failed") {
+    } else if title_lower.contains("scrolling capture failed") || title_lower.contains("défilement") {
         Some(ToastAction::RetryCapture("scrolling"))
-    } else if title_lower.starts_with("grab text") {
+    } else if title_lower.starts_with("grab text") || title_lower.starts_with("extraire le texte") {
         Some(ToastAction::RetryCapture("text"))
-    } else if title_lower.contains("capture failed") || title_lower == "region not selected" {
+    } else if title_lower.contains("capture failed")
+        || title_lower == "region not selected"
+        || title_lower == "zone non sélectionnée"
+    {
         Some(ToastAction::RetryCapture("image"))
     } else {
         None

@@ -242,28 +242,55 @@ fn label_of<'a>(list: &[(&'a str, &str)], value: &str) -> &'a str {
         .map_or(list[0].0, |(l, _)| l)
 }
 
+fn selection_label(canonical: &str) -> &'static str {
+    match canonical {
+        "Region" => jiffshot_i18n::t("capture.sel.region"),
+        "Window" => jiffshot_i18n::t("capture.sel.window"),
+        "Fullscreen" => jiffshot_i18n::t("capture.sel.fullscreen"),
+        "Scrolling Window" => jiffshot_i18n::t("capture.sel.scrolling"),
+        "Grab Text" => jiffshot_i18n::t("capture.sel.grab_text"),
+        "Clipboard" => jiffshot_i18n::t("capture.sel.clipboard"),
+        "File" => jiffshot_i18n::t("capture.sel.file"),
+        "Menu" => jiffshot_i18n::t("capture.sel.menu"),
+        "Freehand" => jiffshot_i18n::t("capture.sel.freehand"),
+        "Multiple Area" => jiffshot_i18n::t("capture.sel.multi"),
+        "Panoramic" => jiffshot_i18n::t("capture.sel.panoramic"),
+        "Scrolling Horizontal" => jiffshot_i18n::t("capture.sel.horizontal"),
+        "Scrolling Both Ways" => jiffshot_i18n::t("capture.sel.both"),
+        _ => jiffshot_i18n::t("capture.sel.region"),
+    }
+}
+
 /// What a dropdown shows.
 pub fn field_text(s: &Settings, tab: usize, field: Field) -> String {
+    let lang = jiffshot_i18n::language();
     match field {
         Field::Selection if tab == 2 && video_fixed(s) => {
-            format!("Region ({} × {})", s.video_fixed_size.0, s.video_fixed_size.1)
+            let (w, h) = (s.video_fixed_size.0.to_string(), s.video_fixed_size.1.to_string());
+            jiffshot_i18n::tf_for(lang, "capture.sel.region_fixed", &[("w", &w), ("h", &h)])
         }
         Field::Selection if tab == 2 => {
-            label_of(VIDEO_SELECTIONS, &s.capture_window.video_selection).into()
+            selection_label(label_of(VIDEO_SELECTIONS, &s.capture_window.video_selection)).into()
         }
         Field::Selection => {
             let all: Vec<(&str, &str)> = SELECTIONS.iter().chain(ADVANCED).copied().collect();
             let name = label_of(&all, &s.capture_window.selection);
             if name == "Region" && fixed(s) {
-                format!("Region ({} × {})", s.fixed_size.0, s.fixed_size.1)
+                let (w, h) = (s.fixed_size.0.to_string(), s.fixed_size.1.to_string());
+                jiffshot_i18n::tf_for(lang, "capture.sel.region_fixed", &[("w", &w), ("h", &h)])
             } else {
-                name.into()
+                selection_label(name).into()
             }
         }
-        Field::Effects if s.capture_effects.is_empty() => "None".into(),
-        Field::Effects => s.capture_effects.join(", "),
-        Field::Share if tab == 2 => label_of(VIDEO_SHARES, &s.video_share).into(),
-        Field::Share => label_of(SHARES, &s.share).into(),
+        Field::Effects if s.capture_effects.is_empty() => jiffshot_i18n::t_for(lang, "common.none").into(),
+        Field::Effects => s
+            .capture_effects
+            .iter()
+            .map(|name| jiffshot_i18n::effect_name(lang, name))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Field::Share if tab == 2 => jiffshot_i18n::share_name(lang, label_of(VIDEO_SHARES, &s.video_share)),
+        Field::Share => jiffshot_i18n::share_name(lang, label_of(SHARES, &s.share)),
     }
 }
 
@@ -477,31 +504,65 @@ pub fn capture_timing(s: &Settings, tab: usize) -> CaptureTiming {
 
 /// What the Capture button says for the current tab and timer.
 pub fn capture_button(s: &Settings, tab: usize, _capture_key: &str, timelapse_running: bool) -> Action {
+    let lang = jiffshot_i18n::language();
     if tab == 2 {
-        let stops = crate::recorder::key_names().1.map_or("Stop it from the toolbar".into(), |k| format!("{k} stops"));
-        return action("Record", field_text(s, 2, Field::Selection), stops);
+        let stops = crate::recorder::key_names().1.map_or_else(
+            || jiffshot_i18n::t_for(lang, "capture.hint.stop_toolbar").to_owned(),
+            |k| {
+                let localized = jiffshot_i18n::localize_shortcut(lang, &k);
+                jiffshot_i18n::tf_for(lang, "capture.hint.key_stops", &[("key", &localized)])
+            },
+        );
+        return action(jiffshot_i18n::t_for(lang, "capture.verb.record"), field_text(s, 2, Field::Selection), stops);
     }
-    let what = if tab == 0 { "Select an area".to_owned() } else { field_text(s, 1, Field::Selection) };
-    // The global capture hotkey starts an interactive image capture, not necessarily this action.
-    let press = || "or press Enter".to_owned();
+    let what = if tab == 0 {
+        jiffshot_i18n::t_for(lang, "capture.detail.select_area").to_owned()
+    } else {
+        field_text(s, 1, Field::Selection)
+    };
+    let press = || jiffshot_i18n::t_for(lang, "capture.hint.or_enter").to_owned();
     match capture_timing(s, tab) {
-        CaptureTiming::Interval if timelapse_running => action("Stop", "Interval capture is running".into(), press()),
+        CaptureTiming::Interval if timelapse_running => action(
+            jiffshot_i18n::t_for(lang, "capture.verb.stop"),
+            jiffshot_i18n::t_for(lang, "capture.detail.interval_running").to_owned(),
+            press(),
+        ),
         CaptureTiming::Interval => {
-            let every = format!("Last area or screen under pointer · every {} s", s.interval_seconds.max(1));
-            action("Start", every, press())
+            let secs = s.interval_seconds.max(1).to_string();
+            let every = jiffshot_i18n::tf_for(lang, "capture.detail.interval_every", &[("seconds", &secs)]);
+            action(jiffshot_i18n::t_for(lang, "capture.verb.start"), every, press())
         }
         CaptureTiming::Schedule => {
             let at = s.schedule_default.clone().unwrap_or_else(|| "09:00".into());
             match &s.schedule {
-                Some(on) => action("Cancel", format!("Daily at {on}"), press()),
+                Some(on) => action(
+                    jiffshot_i18n::t_for(lang, "capture.verb.cancel"),
+                    jiffshot_i18n::tf_for(lang, "capture.detail.daily_at", &[("time", on)]),
+                    press(),
+                ),
                 None => {
-                    let area = if s.schedule_area.is_some() { "Saved area" } else { "Screen under pointer" };
-                    action("Schedule", format!("{area} · daily at {at}"), press())
+                    let area = if s.schedule_area.is_some() {
+                        jiffshot_i18n::t_for(lang, "capture.detail.saved_area")
+                    } else {
+                        jiffshot_i18n::t_for(lang, "capture.detail.screen_under_pointer")
+                    };
+                    action(
+                        jiffshot_i18n::t_for(lang, "capture.verb.schedule"),
+                        jiffshot_i18n::tf_for(lang, "capture.detail.schedule_summary", &[("area", area), ("time", &at)]),
+                        press(),
+                    )
                 }
             }
         }
-        _ if s.delay_seconds > 0 => action("Capture", format!("{what} · in {} s", s.delay_seconds), press()),
-        _ => action("Capture", what, press()),
+        _ if s.delay_seconds > 0 => {
+            let secs = s.delay_seconds.to_string();
+            action(
+                jiffshot_i18n::t_for(lang, "capture.verb.capture"),
+                jiffshot_i18n::tf_for(lang, "capture.detail.capture_in", &[("what", &what), ("seconds", &secs)]),
+                press(),
+            )
+        }
+        _ => action(jiffshot_i18n::t_for(lang, "capture.verb.capture"), what, press()),
     }
 }
 
@@ -581,14 +642,15 @@ pub fn unified_view(
     timelapse_running: bool,
     recording: bool,
 ) -> View {
+    let lang = jiffshot_i18n::language();
     let mode = s.capture_window.tab.min(2);
     let mut view = view(s, capture_key, timelapse_running);
     view.recording = recording;
     view.capture = if recording {
         action(
-            "Stop",
-            "Finish and open the video".into(),
-            "or press Enter".into(),
+            jiffshot_i18n::t_for(lang, "capture.verb.stop"),
+            jiffshot_i18n::t_for(lang, "capture.detail.finish_video").to_owned(),
+            jiffshot_i18n::t_for(lang, "capture.hint.or_enter").to_owned(),
         )
     } else {
         capture_button(s, mode, capture_key, timelapse_running)
@@ -597,14 +659,15 @@ pub fn unified_view(
     if !recording && view.timing == CaptureTiming::Manual {
         let mut notes = Vec::new();
         if mode == 0 {
-            view.capture.verb = "Select".into();
-            notes.push("Then choose".into());
+            view.capture.verb = jiffshot_i18n::t_for(lang, "capture.verb.select");
+            notes.push(jiffshot_i18n::t_for(lang, "capture.detail.then_choose").to_owned());
         }
         if mode != 2 && s.delay_seconds > 0 {
-            notes.push(format!("In {} s", s.delay_seconds));
+            let secs = s.delay_seconds.to_string();
+            notes.push(jiffshot_i18n::tf_for(lang, "capture.detail.in_seconds", &[("seconds", &secs)]));
         }
         if mode == 2 && video_area_for_image(s) != Some(s.capture_window.video_selection.as_str()) {
-            notes.push(format!("Records {video_area}"));
+            notes.push(jiffshot_i18n::tf_for(lang, "capture.detail.records_area", &[("area", &video_area)]));
         }
         view.capture.detail = notes.join("\n");
     }
@@ -613,37 +676,37 @@ pub fn unified_view(
         1 => image_share,
         2 => video_share,
         _ if image_share == video_share => image_share,
-        _ => format!("{image_share} · Video: {video_share}"),
+        _ => jiffshot_i18n::tf_for(lang, "capture.share_both", &[("image", &image_share), ("video", &video_share)]),
     };
     let area = if mode == 2 { video_area } else { field_text(s, 1, Field::Selection) };
     view.fields = vec![
-        FieldRow { id: if mode == 2 { "video:selection" } else { "area" }, label: "Area", text: area, gear: Some(if mode == 2 { "video:selection" } else { "image:selection" }) },
-        FieldRow { id: "send", label: "Send to", text: share, gear: None },
+        FieldRow { id: if mode == 2 { "video:selection" } else { "area" }, label: jiffshot_i18n::t_for(lang, "capture.field.area"), text: area, gear: Some(if mode == 2 { "video:selection" } else { "image:selection" }) },
+        FieldRow { id: "send", label: jiffshot_i18n::t_for(lang, "capture.field.send_to"), text: share, gear: None },
     ];
     if mode != 2 {
-        view.fields.push(FieldRow { id: "image:effects", label: "Effects", text: field_text(s, 1, Field::Effects), gear: None });
+        view.fields.push(FieldRow { id: "image:effects", label: jiffshot_i18n::t_for(lang, "capture.field.effects"), text: field_text(s, 1, Field::Effects), gear: None });
     }
     let manual = view.timing == CaptureTiming::Manual;
     let (system, mic) = audio(s);
     let cursor = match mode {
-        1 => Toggle { id: "image:switch:cursor", label: "Capture cursor", on: s.include_cursor, enabled: true },
-        2 => Toggle { id: "video:switch:record-cursor", label: "Record cursor", on: s.record_cursor, enabled: true },
-        _ => Toggle { id: "cursor-both", label: "Capture cursor", on: s.include_cursor && s.record_cursor, enabled: true },
+        1 => Toggle { id: "image:switch:cursor", label: jiffshot_i18n::t_for(lang, "capture.toggle.cursor"), on: s.include_cursor, enabled: true },
+        2 => Toggle { id: "video:switch:record-cursor", label: jiffshot_i18n::t_for(lang, "capture.toggle.record_cursor"), on: s.record_cursor, enabled: true },
+        _ => Toggle { id: "cursor-both", label: jiffshot_i18n::t_for(lang, "capture.toggle.cursor"), on: s.include_cursor && s.record_cursor, enabled: true },
     };
     view.toggles = vec![cursor];
     if mode != 2 {
-        view.toggles.push(Toggle { id: "image:switch:clipboard", label: "Copy images to clipboard", on: s.copy_to_clipboard, enabled: manual });
+        view.toggles.push(Toggle { id: "image:switch:clipboard", label: jiffshot_i18n::t_for(lang, "capture.toggle.clipboard"), on: s.copy_to_clipboard, enabled: manual });
     }
     if mode != 1 {
         view.toggles.extend([
-            Toggle { id: "video:switch:microphone", label: "Record microphone", on: mic, enabled: true },
-            Toggle { id: "video:switch:system-audio", label: "Record system audio", on: system, enabled: true },
-            Toggle { id: "video:switch:webcam", label: "Show webcam in recordings", on: s.webcam.is_some(), enabled: true },
+            Toggle { id: "video:switch:microphone", label: jiffshot_i18n::t_for(lang, "capture.toggle.microphone"), on: mic, enabled: true },
+            Toggle { id: "video:switch:system-audio", label: jiffshot_i18n::t_for(lang, "capture.toggle.system_audio"), on: system, enabled: true },
+            Toggle { id: "video:switch:webcam", label: jiffshot_i18n::t_for(lang, "capture.toggle.webcam"), on: s.webcam.is_some(), enabled: true },
         ]);
     }
     view.toggles.push(Toggle {
         id: "switch:preview",
-        label: if mode == 2 { "Open recordings in the editor" } else { "Open captures in the editor" },
+        label: if mode == 2 { jiffshot_i18n::t_for(lang, "capture.toggle.open_editor_video") } else { jiffshot_i18n::t_for(lang, "capture.toggle.open_editor_image") },
         on: s.open_in_editor,
         enabled: manual,
     });
@@ -703,8 +766,8 @@ fn options_menu(s: &Settings) -> Vec<MenuItem> {
         .iter()
         .map(|&switch| {
             let label = match (tab, switch) {
-                (0, Switch::Clipboard) => "Copy images".to_owned(),
-                (0, Switch::Cursor) => "Cursor (Image only)".to_owned(),
+                (0, Switch::Clipboard) => jiffshot_i18n::t("capture.menu.copy_images").to_owned(),
+                (0, Switch::Cursor) => jiffshot_i18n::t("capture.menu.cursor_image_only").to_owned(),
                 _ => switch_label(s, switch),
             };
             MenuItem {
@@ -715,7 +778,7 @@ fn options_menu(s: &Settings) -> Vec<MenuItem> {
         .collect();
     if tab != 2 {
         items.push(separator());
-        items.push(item("panel:delay", "Configure capture timing…"));
+        items.push(item("panel:delay", jiffshot_i18n::t("capture.menu.configure_timing")));
     }
     items
 }
@@ -724,6 +787,7 @@ fn options_menu(s: &Settings) -> Vec<MenuItem> {
 /// bar ("presets", "new-preset") or a title menu ("file", "edit", "view",
 /// "help").
 pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
+    let lang = jiffshot_i18n::language();
     let tab = s.capture_window.tab.min(2);
     match which {
         "options" => options_menu(s),
@@ -732,7 +796,7 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
             .map(|(l, v)| {
                 check(
                     format!("vsel:{v}"),
-                    *l,
+                    selection_label(l),
                     s.capture_window.video_selection == *v,
                 )
             })
@@ -745,17 +809,17 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
             };
             let mut items: Vec<MenuItem> = SELECTIONS
                 .iter()
-                .map(|(l, v)| check(format!("sel:{v}"), *l, *v == current))
+                .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
                 .collect();
             items.push(separator());
             let advanced: Vec<MenuItem> = ADVANCED
                 .iter()
-                .map(|(l, v)| check(format!("sel:{v}"), *l, *v == current))
+                .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
                 .collect();
             let in_advanced = ADVANCED.iter().any(|(_, v)| *v == current);
             items.push(MenuItem {
                 checked: in_advanced,
-                ..submenu("Advanced", advanced)
+                ..submenu(jiffshot_i18n::t_for(lang, "capture.sel.advanced"), advanced)
             });
             items
         }
@@ -766,7 +830,7 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
                 (SHARES, &s.share, "share")
             };
             list.iter()
-                .map(|(l, v)| check(format!("{prefix}:{v}"), *l, current == v))
+                .map(|(l, v)| check(format!("{prefix}:{v}"), jiffshot_i18n::share_name(lang, l), current == v))
                 .collect()
         }
         "effects" => {
@@ -777,7 +841,7 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
             let on = |name: &str| s.capture_effects.iter().any(|c| c == name);
             let effect = |name: &str| MenuItem {
                 keep_open: true,
-                ..check(format!("fx:{name}"), name, on(name))
+                ..check(format!("fx:{name}"), jiffshot_i18n::effect_name(lang, name), on(name))
             };
             let mut items = Vec::new();
             for (group, effects) in EFFECT_GROUPS {
@@ -789,12 +853,12 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
                 match effects.as_slice() {
                     [] => {}
                     [one] => items.push(MenuItem {
-                        label: (*group).into(),
+                        label: jiffshot_i18n::effect_group_name(lang, group),
                         ..effect(one)
                     }),
                     many => items.push(MenuItem {
                         checked: many.iter().any(|e| on(e)),
-                        ..submenu(*group, many.iter().map(|e| effect(e)).collect())
+                        ..submenu(jiffshot_i18n::effect_group_name(lang, group), many.iter().map(|e| effect(e)).collect())
                     }),
                 }
             }
@@ -811,9 +875,9 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
             items.push(separator());
             items.push(MenuItem {
                 enabled: !s.capture_effects.is_empty(),
-                ..item("fx-last", "Remove last effect")
+                ..item("fx-last", jiffshot_i18n::t_for(lang, "capture.menu.remove_last_effect"))
             });
-            items.push(check("fx-none", "None", s.capture_effects.is_empty()));
+            items.push(check("fx-none", jiffshot_i18n::t_for(lang, "common.none"), s.capture_effects.is_empty()));
             items
         }
         "presets" => {
@@ -821,23 +885,23 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
             if s.presets.is_empty() {
                 items.push(MenuItem {
                     enabled: false,
-                    ..item("", "No presets yet")
+                    ..item("", jiffshot_i18n::t_for(lang, "capture.menu.no_presets"))
                 });
             }
             for (i, p) in s.presets.iter().enumerate() {
                 let label = match &p.hotkey {
-                    Some(k) => format!("{}\t{k}", p.name),
+                    Some(k) => format!("{}\t{}", p.name, jiffshot_i18n::localize_shortcut(lang, k)),
                     None => p.name.clone(),
                 };
                 items.push(item(format!("preset:{i}"), label));
             }
             items.push(separator());
-            items.push(item("step", "Step Capture"));
+            items.push(item("step", jiffshot_i18n::t_for(lang, "capture.menu.step_capture")));
             items.push(separator());
-            items.push(item("panel:new-preset", "New preset from these settings…"));
+            items.push(item("panel:new-preset", jiffshot_i18n::t_for(lang, "capture.menu.new_preset")));
             if !s.presets.is_empty() {
                 items.push(submenu(
-                    "Edit",
+                    jiffshot_i18n::t_for(lang, "capture.menu.edit"),
                     s.presets
                         .iter()
                         .enumerate()
@@ -845,7 +909,7 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
                         .collect(),
                 ));
                 items.push(submenu(
-                    "Delete",
+                    jiffshot_i18n::t_for(lang, "common.delete"),
                     s.presets
                         .iter()
                         .enumerate()
@@ -853,59 +917,71 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
                         .collect(),
                 ));
             }
-            items.push(item("presets-import", "Import presets…"));
+            items.push(item("presets-import", jiffshot_i18n::t_for(lang, "capture.menu.import_presets")));
             items.push(MenuItem {
                 enabled: !s.presets.is_empty(),
-                ..item("presets-export", "Export presets…")
+                ..item("presets-export", jiffshot_i18n::t_for(lang, "capture.menu.export_presets"))
             });
             items
         }
         "new-preset" => vec![
-            item("panel:new-preset", "New preset from these settings…"),
-            item("presets-import", "Import presets…"),
+            item("panel:new-preset", jiffshot_i18n::t_for(lang, "capture.menu.new_preset")),
+            item("presets-import", jiffshot_i18n::t_for(lang, "capture.menu.import_presets")),
         ],
         "file" => vec![
-            item("panel:prefs", "Preferences…"),
+            item("panel:prefs", jiffshot_i18n::t_for(lang, "capture.menu.preferences")),
             separator(),
-            item("panel:new-preset", "New preset from these settings…"),
-            item("presets-import", "Import Presets…"),
-            item("presets-export", "Export Presets…"),
+            item("panel:new-preset", jiffshot_i18n::t_for(lang, "capture.menu.new_preset")),
+            item("presets-import", jiffshot_i18n::t_for(lang, "capture.menu.import_presets")),
+            item("presets-export", jiffshot_i18n::t_for(lang, "capture.menu.export_presets")),
             separator(),
-            item("open-editor", "Open Jiffshot Editor"),
-            item("open-library", "Open Library Folder"),
+            item("open-editor", jiffshot_i18n::t_for(lang, "capture.menu.open_editor")),
+            item("open-library", jiffshot_i18n::t_for(lang, "capture.menu.open_library")),
             separator(),
-            item("close", "Close Window\tEsc"),
-            item("exit", "Exit Jiffshot"),
+            item(
+                "close",
+                format!(
+                    "{}\t{}",
+                    jiffshot_i18n::t_for(lang, "capture.menu.close_window"),
+                    jiffshot_i18n::localize_shortcut(lang, "Esc")
+                ),
+            ),
+            item("exit", jiffshot_i18n::t_for(lang, "capture.menu.exit")),
         ],
         "edit" => vec![
-            item("reset", "Reset this tab's options"),
+            item("reset", jiffshot_i18n::t_for(lang, "capture.menu.reset_tab")),
             separator(),
-            item("panel:prefs", "Preferences…"),
+            item("panel:prefs", jiffshot_i18n::t_for(lang, "capture.menu.preferences")),
         ],
         "view" => {
-            let mut items: Vec<MenuItem> = TABS
+            let tab_keys = ["capture.mode.select", "capture.mode.image", "capture.mode.video"];
+            let mut items: Vec<MenuItem> = tab_keys
                 .iter()
                 .enumerate()
-                .map(|(t, name)| {
+                .map(|(t, key)| {
                     check(
                         format!("tab:{t}"),
                         format!(
-                            "{name}\t{}",
-                            crate::keys::display(&format!("{}+{}", crate::keys::COMMAND, t + 1))
+                            "{}\t{}",
+                            jiffshot_i18n::t_for(lang, key),
+                            jiffshot_i18n::localize_shortcut(
+                                lang,
+                                &crate::keys::display(&format!("{}+{}", crate::keys::COMMAND, t + 1))
+                            )
                         ),
                         t == tab,
                     )
                 })
                 .collect();
             items.push(separator());
-            items.push(check("widget", "Show Capture Widget", s.show_widget));
-            items.push(item("window:topmost", "Keep on Top"));
+            items.push(check("widget", jiffshot_i18n::t_for(lang, "capture.menu.show_widget"), s.show_widget));
+            items.push(item("window:topmost", jiffshot_i18n::t_for(lang, "capture.menu.keep_on_top")));
             items
         }
         "help" => vec![
-            item("panel:shortcuts", "Keyboard Shortcuts"),
+            item("panel:shortcuts", jiffshot_i18n::t_for(lang, "app.shortcuts_title")),
             separator(),
-            item("window:about", "About Jiffshot"),
+            item("window:about", jiffshot_i18n::t_for(lang, "app.about_title")),
         ],
         _ => Vec::new(),
     }
@@ -1137,35 +1213,49 @@ pub fn pick(s: &mut Settings, id: &str) -> Pick {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Row {
     Number {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         value: i64,
         min: i64,
         max: i64,
     },
     Check {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         value: bool,
     },
     Choice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         choices: Vec<String>,
         value: usize,
     },
     Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         value: String,
     },
     /// Read-only text.
     Note {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         text: String,
     },
     /// A folder path, with a button to choose one.
     Folder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         value: String,
     },
     /// A hotkey ("Ctrl+Shift+1"), recorded by pressing it; empty for none.
     Hotkey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         label: String,
         value: String,
         /// Shown while it is empty: what the empty value does.
@@ -1173,8 +1263,27 @@ pub enum Row {
     },
 }
 
+impl Row {
+    /// Attaches a stable language-independent identifier to this row.
+    #[must_use]
+    pub fn with_id(mut self, row_id: impl Into<String>) -> Self {
+        let value = Some(row_id.into());
+        match &mut self {
+            Row::Number { id, .. }
+            | Row::Check { id, .. }
+            | Row::Choice { id, .. }
+            | Row::Text { id, .. }
+            | Row::Note { id, .. }
+            | Row::Folder { id, .. }
+            | Row::Hotkey { id, .. } => *id = value,
+        }
+        self
+    }
+}
+
 pub fn number(label: &str, value: i64, min: i64, max: i64) -> Row {
     Row::Number {
+        id: None,
         label: label.into(),
         value,
         min,
@@ -1198,6 +1307,7 @@ fn coordinate_number(label: &str, value: i64) -> Row {
 
 pub fn check_row(label: &str, value: bool) -> Row {
     Row::Check {
+        id: None,
         label: label.into(),
         value,
     }
@@ -1205,6 +1315,7 @@ pub fn check_row(label: &str, value: bool) -> Row {
 
 pub fn choice(label: &str, choices: &[&str], value: usize) -> Row {
     Row::Choice {
+        id: None,
         label: label.into(),
         choices: choices.iter().map(|c| c.to_string()).collect(),
         value,
@@ -1213,17 +1324,30 @@ pub fn choice(label: &str, choices: &[&str], value: usize) -> Row {
 
 pub fn text(label: &str, value: impl Into<String>) -> Row {
     Row::Text {
+        id: None,
         label: label.into(),
         value: value.into(),
     }
 }
 
 pub fn note(text: impl Into<String>) -> Row {
-    Row::Note { text: text.into() }
+    Row::Note {
+        id: None,
+        text: text.into(),
+    }
+}
+
+pub fn folder(label: &str, value: impl Into<String>) -> Row {
+    Row::Folder {
+        id: None,
+        label: label.into(),
+        value: value.into(),
+    }
 }
 
 pub fn hotkey(label: &str, value: impl Into<String>, placeholder: impl Into<String>) -> Row {
     Row::Hotkey {
+        id: None,
         label: label.into(),
         value: value.into(),
         placeholder: placeholder.into(),
@@ -2783,7 +2907,7 @@ mod tests {
         let old = geometry::saved_area_ticket(SavedAreaKind::Fixed, rect).unwrap();
         let p = panel(&s, "selection", false, "Capture").unwrap();
         assert!(p.rows.iter().any(
-            |row| matches!(row, Row::Note { text } if text == geometry::SESSION_ONLY_AREA_WARNING)
+            |row| matches!(row, Row::Note { text, .. } if text == geometry::SESSION_ONLY_AREA_WARNING)
         ));
         let mut values = panel_values(&p);
         assert_eq!(apply(&mut s, "selection", &values, false), Applied::Changed);
@@ -2811,7 +2935,7 @@ mod tests {
         assert!(geometry::saved_area_ticket(SavedAreaKind::Scheduled, rect).is_ok());
         let p = panel(&s, "delay", false, "Capture").unwrap();
         assert!(p.rows.iter().any(
-            |row| matches!(row, Row::Note { text } if text == geometry::SESSION_ONLY_AREA_WARNING)
+            |row| matches!(row, Row::Note { text, .. } if text == geometry::SESSION_ONLY_AREA_WARNING)
         ));
         let mut values = panel_values(&p);
         s.schedule = None;

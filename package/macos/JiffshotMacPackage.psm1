@@ -133,6 +133,7 @@ function Get-MacDeploymentTarget([string]$Path, [string]$Arch) {
 function Get-MacInfoPlist([string]$Version) {
     return [ordered]@{
         CFBundleDevelopmentRegion = 'en'
+        CFBundleLocalizations = @('en', 'cs', 'de', 'es', 'fr', 'hu', 'it', 'ja', 'nb', 'nl', 'pl', 'pt', 'ru', 'sv', 'tr', 'uk', 'zh-Hans', 'zh-Hant')
         CFBundleDisplayName = 'Jiffshot'
         CFBundleExecutable = 'jiffshot'
         CFBundleIconFile = 'Jiffshot.icns'

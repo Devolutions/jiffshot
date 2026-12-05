@@ -15,9 +15,6 @@ use rustolonia::{AnyEl, AppScope, Command, El, MenuFlyout, MenuItem, MenuItemTog
 #[cfg(not(target_os = "macos"))]
 use rustolonia::Menu;
 
-/// Shown in Open recent while the list is empty.
-const NO_RECENT_FILES: &str = "(no recent files)";
-
 /// At most this many recent files are listed.
 const RECENT_FILES_SHOWN: usize = 10;
 
@@ -37,30 +34,24 @@ const CANVAS_COLORS: [(&str, &str); 12] = [
     ("Purple", "#FF8E24AA"),
 ];
 
-/// A menu header. Headers are text blocks, which do not underline access
-/// keys, so the schema's `_` markers are dropped.
-fn header(text: &str) -> String {
-    text.replace('_', "")
+/// A localized menu item that runs `command`, with an optional shortcut.
+fn item_key(key: &'static str, command: Command, gesture: Option<&str>) -> MenuEntry {
+    MenuEntry::action_key(key, command, gesture)
 }
 
-/// A menu item that runs `command`, with an optional shortcut.
-fn item(text: &str, command: Command, gesture: Option<&str>) -> MenuEntry {
-    MenuEntry::action(&header(text), command, gesture)
+/// A localized menu item for a view-model command.
+fn cmd_key(key: &'static str, enabled: Signal<bool>, f: Call, gesture: Option<&str>) -> MenuEntry {
+    item_key(key, command(enabled, f), gesture).enabled(enabled)
 }
 
-/// A menu item for a view-model command.
-fn cmd(text: &str, enabled: Signal<bool>, f: Call, gesture: Option<&str>) -> MenuEntry {
-    item(text, command(enabled, f), gesture).enabled(enabled)
+/// A localized check item that flips `value` (a writable property).
+fn toggle_key(key: &'static str, value: Signal<bool>) -> MenuEntry {
+    item_key(key, act(move || value.set(!value.get_untracked())), None).checked(value)
 }
 
-/// A check item that flips `value` (a writable property).
-fn toggle(text: &str, value: Signal<bool>) -> MenuEntry {
-    item(text, act(move || value.set(!value.get_untracked())), None).checked(value)
-}
-
-/// A submenu.
-fn submenu(text: &str, items: Vec<MenuEntry>) -> MenuEntry {
-    MenuEntry::Submenu(header(text), items)
+/// A localized submenu.
+fn submenu_key(key: &'static str, items: Vec<MenuEntry>) -> MenuEntry {
+    MenuEntry::submenu_key(key, items)
 }
 
 fn sep() -> MenuEntry {
@@ -85,9 +76,9 @@ pub fn install_native(ctx: &Ctx, window: &Window) -> Result<()> {
     let application = super::menu_entry::native_menu(
         &ctx.scope,
         vec![
-            item("About Jiffshot", act(move || with_owner(&about, dialogs::about)), None),
+            item_key("app.about_title", act(move || with_owner(&about, dialogs::about)), None),
             sep(),
-            item("Settings…", action("prefs:editor"), Some("Ctrl+OemComma")),
+            item_key("menu.app.settings", action("prefs:editor"), Some("Ctrl+OemComma")),
         ],
     )?;
     ctx.scope.set_application_menu(Some(&application))
@@ -95,30 +86,30 @@ pub fn install_native(ctx: &Ctx, window: &Window) -> Result<()> {
 
 fn file_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
-    submenu(
-        "_File",
+    submenu_key(
+        "menu.file",
         vec![
-            cmd("New _capture", s.new_capture_enabled.local(), |m| m.new_capture(), Some("Ctrl+Shift+N")),
-            cmd("Capture _window…", s.open_capture_window_enabled.local(), |m| m.open_capture_window(), None),
-            cmd("_Record video", s.record_video_enabled.local(), |m| m.record_video(), None),
-            cmd("_New image", s.new_image_enabled.local(), |m| m.new_image(), Some("Ctrl+N")),
-            cmd("New from clip_board", s.new_from_clipboard_enabled.local(), |m| m.new_from_clipboard(), Some("Ctrl+Shift+V")),
-            cmd("_Open…", s.open_enabled.local(), |m| m.open(), Some("Ctrl+O")),
+            cmd_key("menu.file.new_capture", s.new_capture_enabled.local(), |m| m.new_capture(), Some("Ctrl+Shift+N")),
+            cmd_key("menu.file.capture_window", s.open_capture_window_enabled.local(), |m| m.open_capture_window(), None),
+            cmd_key("menu.file.record_video", s.record_video_enabled.local(), |m| m.record_video(), None),
+            cmd_key("menu.file.new_image", s.new_image_enabled.local(), |m| m.new_image(), Some("Ctrl+N")),
+            cmd_key("menu.file.new_from_clipboard", s.new_from_clipboard_enabled.local(), |m| m.new_from_clipboard(), Some("Ctrl+Shift+V")),
+            cmd_key("menu.file.open", s.open_enabled.local(), |m| m.open(), Some("Ctrl+O")),
             open_recent(s),
-            cmd("Co_mbine images…", s.combine_images_enabled.local(), |m| m.combine_images(), None),
+            cmd_key("menu.file.combine_images", s.combine_images_enabled.local(), |m| m.combine_images(), None),
             sep(),
-            cmd("_Save", s.save_enabled.local(), |m| m.save(), Some("Ctrl+S")),
-            cmd("Save _as…", s.save_as_enabled.local(), |m| m.save_as(), Some("Ctrl+Shift+S")),
-            cmd("_Export image…", s.export_enabled.local(), |m| m.export(), Some("Ctrl+E")),
-            cmd("Copy _image", s.copy_image_enabled.local(), |m| m.copy_image(), Some("Ctrl+Shift+C")),
-            cmd("_Print…", s.print_enabled.local(), |m| m.print(), Some("Ctrl+P")),
-            cmd("D_uplicate file", s.duplicate_file_enabled.local(), |m| m.duplicate_file(), Some("Ctrl+Shift+D")),
-            cmd("_Close", s.close_file_enabled.local(), |m| m.close_file(), Some("Ctrl+W")),
-            cmd("Delete _file", s.delete_file_enabled.local(), |m| m.delete_file(), Some("Ctrl+Delete")),
+            cmd_key("menu.file.save", s.save_enabled.local(), |m| m.save(), Some("Ctrl+S")),
+            cmd_key("menu.file.save_as", s.save_as_enabled.local(), |m| m.save_as(), Some("Ctrl+Shift+S")),
+            cmd_key("menu.file.export", s.export_enabled.local(), |m| m.export(), Some("Ctrl+E")),
+            cmd_key("menu.file.copy_image", s.copy_image_enabled.local(), |m| m.copy_image(), Some("Ctrl+Shift+C")),
+            cmd_key("menu.file.print", s.print_enabled.local(), |m| m.print(), Some("Ctrl+P")),
+            cmd_key("menu.file.duplicate_file", s.duplicate_file_enabled.local(), |m| m.duplicate_file(), Some("Ctrl+Shift+D")),
+            cmd_key("menu.file.close", s.close_file_enabled.local(), |m| m.close_file(), Some("Ctrl+W")),
+            cmd_key("menu.file.delete_file", s.delete_file_enabled.local(), |m| m.delete_file(), Some("Ctrl+Delete")),
             sep(),
-            cmd("Open _library folder", s.open_library_folder_enabled.local(), |m| m.open_library_folder(), None),
+            cmd_key("menu.file.open_library", s.open_library_folder_enabled.local(), |m| m.open_library_folder(), None),
             #[cfg(not(target_os = "macos"))]
-            cmd("E_xit", s.exit_enabled.local(), |m| m.exit(), Some("Ctrl+Q")),
+            cmd_key("menu.file.exit", s.exit_enabled.local(), |m| m.exit(), Some("Ctrl+Q")),
         ],
     )
 }
@@ -126,9 +117,9 @@ fn file_menu(ctx: &Ctx) -> MenuEntry {
 /// File ▸ Open recent: the recent files by name, newest first.
 fn open_recent(sink: MainViewModelSink) -> MenuEntry {
     let enabled = sink.open_recent_file_enabled;
-    MenuEntry::dynamic("Open _recent", move || sink.recent_files.get(), move |files| {
+    MenuEntry::dynamic_key("menu.file.open_recent", move || sink.recent_files.get(), move |files| {
         if files.is_empty() {
-            return vec![MenuEntry::Disabled(NO_RECENT_FILES.to_owned())];
+            return vec![MenuEntry::disabled_key("menu.file.no_recent")];
         }
         files
             .iter()
@@ -150,34 +141,34 @@ fn open_recent(sink: MainViewModelSink) -> MenuEntry {
 
 fn edit_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
-    submenu(
-        "_Edit",
+    submenu_key(
+        "menu.edit",
         vec![
-            cmd("_Undo", s.undo_enabled.local(), |m| m.undo(), Some("Ctrl+Z")),
-            cmd("_Redo", s.redo_enabled.local(), |m| m.redo(), Some("Ctrl+Y")),
+            cmd_key("menu.edit.undo", s.undo_enabled.local(), |m| m.undo(), Some("Ctrl+Z")),
+            cmd_key("menu.edit.redo", s.redo_enabled.local(), |m| m.redo(), Some("Ctrl+Y")),
             sep(),
-            cmd("Cu_t", s.cut_enabled.local(), |m| m.cut(), Some("Ctrl+X")),
-            cmd("_Copy", s.copy_enabled.local(), |m| m.copy(), Some("Ctrl+C")),
-            cmd("_Paste", s.paste_enabled.local(), |m| m.paste(), Some("Ctrl+V")),
-            cmd("_Duplicate", s.duplicate_enabled.local(), |m| m.duplicate(), None),
-            cmd("De_lete", s.delete_enabled.local(), |m| m.delete(), Some("Delete")),
+            cmd_key("menu.edit.cut", s.cut_enabled.local(), |m| m.cut(), Some("Ctrl+X")),
+            cmd_key("menu.edit.copy", s.copy_enabled.local(), |m| m.copy(), Some("Ctrl+C")),
+            cmd_key("menu.edit.paste", s.paste_enabled.local(), |m| m.paste(), Some("Ctrl+V")),
+            cmd_key("menu.edit.duplicate", s.duplicate_enabled.local(), |m| m.duplicate(), None),
+            cmd_key("menu.edit.delete", s.delete_enabled.local(), |m| m.delete(), Some("Delete")),
             sep(),
-            cmd("Select _all", s.select_all_enabled.local(), |m| m.select_all(), Some("Ctrl+A")),
-            cmd("Dese_lect all", s.deselect_all_enabled.local(), |m| m.deselect_all(), Some("Ctrl+D")),
-            cmd("_Invert selection", s.invert_selection_enabled.local(), |m| m.invert_selection(), Some("Ctrl+Shift+I")),
-            cmd("_Group", s.group_enabled.local(), |m| m.group(), Some("Ctrl+Shift+G")),
-            cmd("U_ngroup", s.ungroup_enabled.local(), |m| m.ungroup(), Some("Ctrl+Shift+U")),
+            cmd_key("menu.edit.select_all", s.select_all_enabled.local(), |m| m.select_all(), Some("Ctrl+A")),
+            cmd_key("menu.edit.deselect_all", s.deselect_all_enabled.local(), |m| m.deselect_all(), Some("Ctrl+D")),
+            cmd_key("menu.edit.invert_selection", s.invert_selection_enabled.local(), |m| m.invert_selection(), Some("Ctrl+Shift+I")),
+            cmd_key("menu.edit.group", s.group_enabled.local(), |m| m.group(), Some("Ctrl+Shift+G")),
+            cmd_key("menu.edit.ungroup", s.ungroup_enabled.local(), |m| m.ungroup(), Some("Ctrl+Shift+U")),
             sep(),
-            cmd("Bring to _front", s.bring_to_front_enabled.local(), |m| m.bring_to_front(), Some("Ctrl+Shift+OemCloseBrackets")),
-            cmd("Bring _forward", s.bring_forward_enabled.local(), |m| m.bring_forward(), Some("Ctrl+Shift+F")),
-            cmd("Send _backward", s.send_backward_enabled.local(), |m| m.send_backward(), Some("Ctrl+Shift+B")),
-            cmd("Send to bac_k", s.send_to_back_enabled.local(), |m| m.send_to_back(), Some("Ctrl+Shift+OemOpenBrackets")),
+            cmd_key("menu.edit.bring_to_front", s.bring_to_front_enabled.local(), |m| m.bring_to_front(), Some("Ctrl+Shift+OemCloseBrackets")),
+            cmd_key("menu.edit.bring_forward", s.bring_forward_enabled.local(), |m| m.bring_forward(), Some("Ctrl+Shift+F")),
+            cmd_key("menu.edit.send_backward", s.send_backward_enabled.local(), |m| m.send_backward(), Some("Ctrl+Shift+B")),
+            cmd_key("menu.edit.send_to_back", s.send_to_back_enabled.local(), |m| m.send_to_back(), Some("Ctrl+Shift+OemOpenBrackets")),
             sep(),
-            cmd("Save as _quick style", s.save_quick_style_enabled.local(), |m| m.save_quick_style(), None),
+            cmd_key("menu.edit.save_quick_style", s.save_quick_style_enabled.local(), |m| m.save_quick_style(), None),
             #[cfg(not(target_os = "macos"))]
             sep(),
             #[cfg(not(target_os = "macos"))]
-            item("_Preferences…", action("prefs:editor"), Some("Ctrl+OemComma")),
+            item_key("menu.edit.preferences", action("prefs:editor"), Some("Ctrl+OemComma")),
         ],
     )
 }
@@ -188,41 +179,72 @@ fn image_menu(ctx: &Ctx) -> MenuEntry {
     let trim_scope = scope.clone();
     let colors = CANVAS_COLORS
         .iter()
-        .map(|&(name, hex)| item(name, act(move || s.canvas_color.set(hex.to_owned())), None))
+        .map(|&(name, hex)| {
+            MenuEntry::action_dynamic(
+                move || jiffshot_i18n::canvas_color_name(crate::i18n::current(), name),
+                act(move || s.canvas_color.set(hex.to_owned())),
+                None,
+            )
+        })
         .collect();
-    let effects = MenuEntry::dynamic("_Effects", move || s.effects.get(), |names| {
+    let effects = MenuEntry::dynamic_key("menu.image.effects", move || s.effects.get(), |names| {
         grouped_effects(names)
             .into_iter()
             .map(|(group, effects)| match effects.as_slice() {
-                [one] => item(one, action(format!("effect:{one}")), None),
-                _ => submenu(&group, effects.iter().map(|name| item(name, action(format!("effect:{name}")), None)).collect()),
+                [one] => {
+                    let canonical = one.clone();
+                    let label_key = one.clone();
+                    MenuEntry::action_dynamic(
+                        move || jiffshot_i18n::effect_name(crate::i18n::current(), &label_key),
+                        action(format!("effect:{canonical}")),
+                        None,
+                    )
+                }
+                _ => {
+                    let group_key = group.clone();
+                    MenuEntry::submenu_dynamic(
+                        move || jiffshot_i18n::effect_group_name(crate::i18n::current(), &group_key),
+                        effects
+                            .iter()
+                            .map(|name| {
+                                let canonical = name.clone();
+                                let label_key = name.clone();
+                                MenuEntry::action_dynamic(
+                                    move || jiffshot_i18n::effect_name(crate::i18n::current(), &label_key),
+                                    action(format!("effect:{canonical}")),
+                                    None,
+                                )
+                            })
+                            .collect(),
+                    )
+                }
             })
             .collect()
     });
-    submenu(
-        "_Image",
+    submenu_key(
+        "menu.image",
         vec![
-            cmd("_Crop", s.tool_crop_menu_enabled.local(), |m| m.tool_crop_menu(), None),
-            cmd("_Auto trim", s.auto_trim_enabled.local(), |m| m.auto_trim(), None),
-            item("_Trim…", act(move || ask_trim(&trim_scope, s)), None),
-            item("Resize _image…", act(move || ask_resize(&scope, s)), Some("Ctrl+Shift+R")),
+            cmd_key("menu.image.crop", s.tool_crop_menu_enabled.local(), |m| m.tool_crop_menu(), None),
+            cmd_key("menu.image.auto_trim", s.auto_trim_enabled.local(), |m| m.auto_trim(), None),
+            item_key("menu.image.trim", act(move || ask_trim(&trim_scope, s)), None),
+            item_key("menu.image.resize", act(move || ask_resize(&scope, s)), Some("Ctrl+Shift+R")),
             sep(),
-            cmd("Rotate _left", s.rotate_left_enabled.local(), |m| m.rotate_left(), None),
-            cmd("Rotate _right", s.rotate_right_enabled.local(), |m| m.rotate_right(), None),
-            cmd("Flip _horizontal", s.flip_horizontal_enabled.local(), |m| m.flip_horizontal(), None),
-            cmd("Flip _vertical", s.flip_vertical_enabled.local(), |m| m.flip_vertical(), None),
+            cmd_key("menu.image.rotate_left", s.rotate_left_enabled.local(), |m| m.rotate_left(), None),
+            cmd_key("menu.image.rotate_right", s.rotate_right_enabled.local(), |m| m.rotate_right(), None),
+            cmd_key("menu.image.flip_horizontal", s.flip_horizontal_enabled.local(), |m| m.flip_horizontal(), None),
+            cmd_key("menu.image.flip_vertical", s.flip_vertical_enabled.local(), |m| m.flip_vertical(), None),
             sep(),
-            cmd("Resize to _50%", s.resize50_enabled.local(), |m| m.resize50(), None),
-            cmd("Resize to _200%", s.resize200_enabled.local(), |m| m.resize200(), None),
-            cmd("E_xpand canvas to fit objects", s.expand_canvas_enabled.local(), |m| m.expand_canvas(), None),
-            cmd("_Flatten selected", s.flatten_selected_enabled.local(), |m| m.flatten_selected(), Some("Ctrl+T")),
-            cmd("Flatten a_ll", s.flatten_enabled.local(), |m| m.flatten(), Some("Ctrl+Shift+T")),
-            cmd("Smart _redact", s.smart_redact_enabled.local(), |m| m.smart_redact(), None),
+            cmd_key("menu.image.resize50", s.resize50_enabled.local(), |m| m.resize50(), None),
+            cmd_key("menu.image.resize200", s.resize200_enabled.local(), |m| m.resize200(), None),
+            cmd_key("menu.image.expand_canvas", s.expand_canvas_enabled.local(), |m| m.expand_canvas(), None),
+            cmd_key("menu.image.flatten_selected", s.flatten_selected_enabled.local(), |m| m.flatten_selected(), Some("Ctrl+T")),
+            cmd_key("menu.image.flatten_all", s.flatten_enabled.local(), |m| m.flatten(), Some("Ctrl+Shift+T")),
+            cmd_key("menu.image.smart_redact", s.smart_redact_enabled.local(), |m| m.smart_redact(), None),
             sep(),
-            cmd("_Grab text", s.grab_text_enabled.local(), |m| m.grab_text(), None),
-            cmd("_Simplify", s.simplify_enabled.local(), |m| m.simplify(), None),
+            cmd_key("menu.image.grab_text", s.grab_text_enabled.local(), |m| m.grab_text(), None),
+            cmd_key("menu.image.simplify", s.simplify_enabled.local(), |m| m.simplify(), None),
             sep(),
-            submenu("Canvas c_olor", colors),
+            submenu_key("menu.image.canvas_color", colors),
             effects,
         ],
     )
@@ -231,112 +253,125 @@ fn image_menu(ctx: &Ctx) -> MenuEntry {
 /// The Share menu: the share destinations, then Copy image, Export and Print.
 fn share_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
-    MenuEntry::dynamic("_Share", move || s.shares.get(), move |shares| {
+    MenuEntry::dynamic_key("menu.share", move || s.shares.get(), move |shares| {
         let mut items = share_items(shares);
         items.push(sep());
-        items.push(cmd("Copy image", s.copy_image_enabled.local(), |m| m.copy_image(), None));
-        items.push(cmd("Export…", s.export_enabled.local(), |m| m.export(), None));
-        items.push(cmd("Print…", s.print_enabled.local(), |m| m.print(), None));
+        items.push(cmd_key("menu.share.copy_image", s.copy_image_enabled.local(), |m| m.copy_image(), None));
+        items.push(cmd_key("menu.share.export", s.export_enabled.local(), |m| m.export(), None));
+        items.push(cmd_key("menu.share.print", s.print_enabled.local(), |m| m.print(), None));
         items
     })
 }
 
 /// Destinations are named after programs ("sublime_text"), not schema
-/// headers: their underscores are kept.
+/// headers: their underscores are kept. Built-in destinations are translated.
 fn share_items(shares: &[String]) -> Vec<MenuEntry> {
-    shares.iter().map(|name| MenuEntry::action(name, action(format!("share:{name}")), None)).collect()
+    shares
+        .iter()
+        .map(|name| {
+            let canonical = name.clone();
+            let label_key = name.clone();
+            MenuEntry::action_dynamic(
+                move || jiffshot_i18n::share_name(crate::i18n::current(), &label_key),
+                action(format!("share:{canonical}")),
+                None,
+            )
+        })
+        .collect()
 }
 
 /// Tools: every tool, the first nine on Ctrl+1 … Ctrl+9.
 fn tools_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
-    let tools: [(&str, Signal<bool>, Call); 23] = [
-        ("Select _region", s.tool_select_enabled.local(), |m| m.tool_select()),
-        ("_Move", s.tool_move_enabled.local(), |m| m.tool_move()),
-        ("_Arrow", s.tool_arrow_enabled.local(), |m| m.tool_arrow()),
-        ("_Line", s.tool_line_enabled.local(), |m| m.tool_line()),
-        ("_Shape", s.tool_shape_enabled.local(), |m| m.tool_shape()),
-        ("_Text", s.tool_text_enabled.local(), |m| m.tool_text()),
-        ("_Callout", s.tool_callout_enabled.local(), |m| m.tool_callout()),
-        ("S_tep", s.tool_step_enabled.local(), |m| m.tool_step()),
-        ("_Pen", s.tool_pen_enabled.local(), |m| m.tool_pen()),
-        ("_Highlight", s.tool_highlight_enabled.local(), |m| m.tool_highlight()),
-        ("_Blur", s.tool_blur_enabled.local(), |m| m.tool_blur()),
-        ("_Magnify", s.tool_magnify_enabled.local(), |m| m.tool_magnify()),
-        ("Spotlig_ht", s.tool_spotlight_enabled.local(), |m| m.tool_spotlight()),
-        ("Stam_p", s.tool_stamp_enabled.local(), |m| m.tool_stamp()),
-        ("_Fill", s.tool_fill_enabled.local(), |m| m.tool_fill()),
-        ("_Crop", s.tool_crop_enabled.local(), |m| m.tool_crop()),
-        ("Cut _Out", s.tool_cut_out_enabled.local(), |m| m.tool_cut_out()),
-        ("Se_lection", s.tool_selection_enabled.local(), |m| m.tool_selection()),
-        ("_Eyedropper", s.tool_eyedropper_enabled.local(), |m| m.tool_eyedropper()),
-        ("Smart _Move", s.tool_smart_move_enabled.local(), |m| m.tool_smart_move()),
-        ("Text _Replace", s.tool_text_replace_enabled.local(), |m| m.tool_text_replace()),
-        ("Magic _Wand", s.tool_magic_wand_enabled.local(), |m| m.tool_magic_wand()),
-        ("Era_ser", s.tool_eraser_enabled.local(), |m| m.tool_eraser()),
+    let tools: [(&'static str, Signal<bool>, Call); 23] = [
+        ("tool.menu.select", s.tool_select_enabled.local(), |m| m.tool_select()),
+        ("tool.menu.move", s.tool_move_enabled.local(), |m| m.tool_move()),
+        ("tool.menu.arrow", s.tool_arrow_enabled.local(), |m| m.tool_arrow()),
+        ("tool.menu.line", s.tool_line_enabled.local(), |m| m.tool_line()),
+        ("tool.menu.shape", s.tool_shape_enabled.local(), |m| m.tool_shape()),
+        ("tool.menu.text", s.tool_text_enabled.local(), |m| m.tool_text()),
+        ("tool.menu.callout", s.tool_callout_enabled.local(), |m| m.tool_callout()),
+        ("tool.menu.step", s.tool_step_enabled.local(), |m| m.tool_step()),
+        ("tool.menu.pen", s.tool_pen_enabled.local(), |m| m.tool_pen()),
+        ("tool.menu.highlight", s.tool_highlight_enabled.local(), |m| m.tool_highlight()),
+        ("tool.menu.blur", s.tool_blur_enabled.local(), |m| m.tool_blur()),
+        ("tool.menu.magnify", s.tool_magnify_enabled.local(), |m| m.tool_magnify()),
+        ("tool.menu.spotlight", s.tool_spotlight_enabled.local(), |m| m.tool_spotlight()),
+        ("tool.menu.stamp", s.tool_stamp_enabled.local(), |m| m.tool_stamp()),
+        ("tool.menu.fill", s.tool_fill_enabled.local(), |m| m.tool_fill()),
+        ("tool.menu.crop", s.tool_crop_enabled.local(), |m| m.tool_crop()),
+        ("tool.menu.cut_out", s.tool_cut_out_enabled.local(), |m| m.tool_cut_out()),
+        ("tool.menu.selection", s.tool_selection_enabled.local(), |m| m.tool_selection()),
+        ("tool.menu.eyedropper", s.tool_eyedropper_enabled.local(), |m| m.tool_eyedropper()),
+        ("tool.menu.smart_move", s.tool_smart_move_enabled.local(), |m| m.tool_smart_move()),
+        ("tool.menu.text_replace", s.tool_text_replace_enabled.local(), |m| m.tool_text_replace()),
+        ("tool.menu.magic_wand", s.tool_magic_wand_enabled.local(), |m| m.tool_magic_wand()),
+        ("tool.menu.eraser", s.tool_eraser_enabled.local(), |m| m.tool_eraser()),
     ];
     const GESTURES: [&str; 9] = ["Ctrl+D1", "Ctrl+D2", "Ctrl+D3", "Ctrl+D4", "Ctrl+D5", "Ctrl+D6", "Ctrl+D7", "Ctrl+D8", "Ctrl+D9"];
-    let items = tools.into_iter().enumerate().map(|(i, (text, enabled, f))| cmd(text, enabled, f, GESTURES.get(i).copied())).collect();
-    submenu("_Tools", items)
+    let items = tools.into_iter().enumerate().map(|(i, (key, enabled, f))| cmd_key(key, enabled, f, GESTURES.get(i).copied())).collect();
+    submenu_key("menu.tools", items)
 }
 
 fn view_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
     let grid = Signal::new(ctx.canvas.show_pixel_grid());
     let canvas = ctx.canvas_handle();
-    let pixel_grid = item(
-        "Pixel _grid",
+    let pixel_grid = item_key(
+        "menu.view.pixel_grid",
         act(move || {
             let canvas = canvas.get();
             canvas.set_show_pixel_grid(!canvas.show_pixel_grid());
             grid.set(canvas.show_pixel_grid());
         }),
         Some("Ctrl+G"),
-    ).checked(grid);
-    submenu(
-        "_View",
+    )
+    .checked(grid);
+    let theme_key = if cfg!(target_os = "linux") { "menu.view.cycle_theme_linux" } else { "menu.view.cycle_theme" };
+    submenu_key(
+        "menu.view",
         vec![
-            cmd("Zoom _in", s.zoom_in_enabled.local(), |m| m.zoom_in(), Some("Ctrl+OemPlus")),
-            cmd("Zoom _out", s.zoom_out_enabled.local(), |m| m.zoom_out(), Some("Ctrl+OemMinus")),
-            cmd("_Fit", s.zoom_fit_enabled.local(), |m| m.zoom_fit(), Some("Ctrl+Alt+D0")),
-            cmd("_Actual size", s.zoom_actual_enabled.local(), |m| m.zoom_actual(), Some("Ctrl+D0")),
+            cmd_key("menu.view.zoom_in", s.zoom_in_enabled.local(), |m| m.zoom_in(), Some("Ctrl+OemPlus")),
+            cmd_key("menu.view.zoom_out", s.zoom_out_enabled.local(), |m| m.zoom_out(), Some("Ctrl+OemMinus")),
+            cmd_key("menu.view.fit", s.zoom_fit_enabled.local(), |m| m.zoom_fit(), Some("Ctrl+Alt+D0")),
+            cmd_key("menu.view.actual_size", s.zoom_actual_enabled.local(), |m| m.zoom_actual(), Some("Ctrl+D0")),
             pixel_grid,
             sep(),
-            cmd("_Library view", s.toggle_library_view_enabled.local(), |m| m.toggle_library_view(), Some("Ctrl+L")),
-            cmd("Show captures _closed from the tray", s.show_closed_enabled.local(), |m| m.show_closed(), None),
+            cmd_key("menu.view.library_view", s.toggle_library_view_enabled.local(), |m| m.toggle_library_view(), Some("Ctrl+L")),
+            cmd_key("menu.view.show_closed", s.show_closed_enabled.local(), |m| m.show_closed(), None),
             sep(),
-            toggle("Side _bar", s.show_side_bar.local()),
-            toggle("_Effects panel", s.show_effects.local()),
-            toggle("Recent captures _tray", s.show_tray.local()),
-            toggle("Toolbar labe_ls", s.tool_labels.local()),
-            cmd("Show _all tools in their usual order", s.reset_toolbar_enabled.local(), |m| m.reset_toolbar(), None),
-            cmd(crate::desktop_theme::menu_cycle_label(), s.cycle_theme_enabled.local(), |m| m.cycle_theme(), None),
+            toggle_key("menu.view.side_bar", s.show_side_bar.local()),
+            toggle_key("menu.view.effects_panel", s.show_effects.local()),
+            toggle_key("menu.view.recent_tray", s.show_tray.local()),
+            toggle_key("menu.view.toolbar_labels", s.tool_labels.local()),
+            cmd_key("menu.view.reset_toolbar", s.reset_toolbar_enabled.local(), |m| m.reset_toolbar(), None),
+            cmd_key(theme_key, s.cycle_theme_enabled.local(), |m| m.cycle_theme(), None),
         ],
     )
 }
 
 fn video_menu(ctx: &Ctx) -> MenuEntry {
     let s = ctx.sink;
-    submenu(
-        "Vi_deo",
+    submenu_key(
+        "menu.video",
         vec![
-            cmd("_Play / pause", s.play_pause_enabled.local(), |m| m.play_pause(), None),
-            cmd("Mark selection _start", s.set_trim_start_enabled.local(), |m| m.set_trim_start(), None),
-            cmd("Mark selection _end", s.set_trim_end_enabled.local(), |m| m.set_trim_end(), None),
+            cmd_key("menu.video.play_pause", s.play_pause_enabled.local(), |m| m.play_pause(), None),
+            cmd_key("menu.video.mark_start", s.set_trim_start_enabled.local(), |m| m.set_trim_start(), None),
+            cmd_key("menu.video.mark_end", s.set_trim_end_enabled.local(), |m| m.set_trim_end(), None),
             sep(),
-            cmd("P_revious frame", s.prev_frame_enabled.local(), |m| m.prev_frame(), None),
-            cmd("_Next frame", s.next_frame_enabled.local(), |m| m.next_frame(), None),
-            cmd("_Mute", s.toggle_mute_enabled.local(), |m| m.toggle_mute(), None),
+            cmd_key("menu.video.prev_frame", s.prev_frame_enabled.local(), |m| m.prev_frame(), None),
+            cmd_key("menu.video.next_frame", s.next_frame_enabled.local(), |m| m.next_frame(), None),
+            cmd_key("menu.video.mute", s.toggle_mute_enabled.local(), |m| m.toggle_mute(), None),
             sep(),
-            cmd("Save _selection as MP4…", s.export_video_enabled.local(), |m| m.export_video(), None),
-            cmd("_Cut selection", s.cut_selection_enabled.local(), |m| m.cut_selection(), None),
-            cmd("Save edited _video", s.save_enabled.local(), |m| m.save(), None),
-            cmd("Save a si_lent copy…", s.silent_copy_enabled.local(), |m| m.silent_copy(), None),
-            cmd("Export _GIF…", s.export_gif_enabled.local(), |m| m.export_gif(), None),
-            cmd("C_ombine videos…", s.combine_videos_enabled.local(), |m| m.combine_videos(), None),
-            cmd("Video from _images…", s.video_from_images_enabled.local(), |m| m.video_from_images(), None),
-            cmd("Narrated video from images…", s.narrate_images_enabled.local(), |m| m.narrate_images(), None),
-            cmd("Edit _frame as image", s.frame_to_image_enabled.local(), |m| m.frame_to_image(), None),
+            cmd_key("menu.video.export_selection", s.export_video_enabled.local(), |m| m.export_video(), None),
+            cmd_key("menu.video.cut_selection", s.cut_selection_enabled.local(), |m| m.cut_selection(), None),
+            cmd_key("menu.video.save_edited", s.save_enabled.local(), |m| m.save(), None),
+            cmd_key("menu.video.silent_copy", s.silent_copy_enabled.local(), |m| m.silent_copy(), None),
+            cmd_key("menu.video.export_gif", s.export_gif_enabled.local(), |m| m.export_gif(), None),
+            cmd_key("menu.video.combine_videos", s.combine_videos_enabled.local(), |m| m.combine_videos(), None),
+            cmd_key("menu.video.video_from_images", s.video_from_images_enabled.local(), |m| m.video_from_images(), None),
+            cmd_key("menu.video.narrated_video", s.narrate_images_enabled.local(), |m| m.narrate_images(), None),
+            cmd_key("menu.video.frame_to_image", s.frame_to_image_enabled.local(), |m| m.frame_to_image(), None),
         ],
     )
 }
@@ -345,14 +380,14 @@ fn help_menu(ctx: &Ctx) -> MenuEntry {
     let shortcuts = ctx.scope.clone();
     #[cfg(not(target_os = "macos"))]
     let about = ctx.scope.clone();
-    submenu(
-        "_Help",
+    submenu_key(
+        "menu.help",
         vec![
-            item("_Keyboard shortcuts", act(move || with_owner(&shortcuts, dialogs::keyboard_shortcuts)), Some("F1")),
+            item_key("menu.help.shortcuts", act(move || with_owner(&shortcuts, dialogs::keyboard_shortcuts)), Some("F1")),
             #[cfg(not(target_os = "macos"))]
             sep(),
             #[cfg(not(target_os = "macos"))]
-            item("_About Jiffshot", act(move || with_owner(&about, dialogs::about)), None),
+            item_key("menu.help.about", act(move || with_owner(&about, dialogs::about)), None),
         ],
     )
 }
@@ -408,26 +443,48 @@ fn ask_trim(scope: &AppScope, sink: MainViewModelSink) {
 /// captures, and videos made from images.
 pub fn create_flyout(ctx: &Ctx) -> El<MenuFlyout> {
     let s = ctx.sink;
-    let templates = reactive_items(MenuItem::el().header("Image from template"), MenuItem::items, move || s.templates.get(), |names: &Vec<String>| {
-        names.iter().map(|name| item(name, action(format!("template:{name}")), None).into()).collect()
-    });
-    let themes = reactive_items(MenuItem::el().header("Template theme"), MenuItem::items, move || s.template_themes.get(), move |names: &Vec<String>| {
-        names
-            .iter()
-            .map(|name| {
-                let (shown, picked) = (name.clone(), name.clone());
-                MenuItem::el()
-                    .header(name.clone())
-                    .toggle_type(MenuItemToggleType::Radio)
-                    .checked(move || s.template_theme.get() == shown)
-                    .command(act(move || s.template_theme.set_if_changed(picked.clone())))
+    let templates = reactive_items(
+        MenuItem::el().header(crate::i18n::text("menu.create.image_from_template")),
+        MenuItem::items,
+        move || s.templates.get(),
+        |names: &Vec<String>| {
+            names
+                .iter()
+                .map(|name| {
+                    let canonical = name.clone();
+                    let label_key = name.clone();
+                    MenuEntry::action_dynamic(
+                        move || jiffshot_i18n::template_name(crate::i18n::current(), &label_key),
+                        action(format!("template:{canonical}")),
+                        None,
+                    )
                     .into()
-            })
-            .collect()
-    });
+                })
+                .collect()
+        },
+    );
+    let themes = reactive_items(
+        MenuItem::el().header(crate::i18n::text("menu.create.template_theme")),
+        MenuItem::items,
+        move || s.template_themes.get(),
+        move |names: &Vec<String>| {
+            names
+                .iter()
+                .map(|name| {
+                    let (shown, picked, label_key) = (name.clone(), name.clone(), name.clone());
+                    MenuItem::el()
+                        .header(move || jiffshot_i18n::template_theme_name(crate::i18n::current(), &label_key))
+                        .toggle_type(MenuItemToggleType::Radio)
+                        .checked(move || s.template_theme.get() == shown)
+                        .command(act(move || s.template_theme.set_if_changed(picked.clone())))
+                        .into()
+                })
+                .collect()
+        },
+    );
     let footer = TextBox::el()
         .width(220.0)
-        .placeholder_text("Footer text (optional)")
+        .placeholder_text(crate::i18n::text("menu.create.footer_placeholder"))
         .text(move || s.template_footer.get())
         .with_op(move |scope, text_box| {
             let reader = text_box.clone();
@@ -441,16 +498,20 @@ pub fn create_flyout(ctx: &Ctx) -> El<MenuFlyout> {
     MenuFlyout::el()
         .item(templates)
         .item(themes)
-        .item(AnyEl::from(toggle("Captions under images", s.template_captions.local())))
-        .item(AnyEl::from(toggle("Number images", s.template_numbers.local())))
-        .item(MenuItem::el().header("Footer").item(MenuItem::el().header(footer).stays_open_on_click(true)))
+        .item(AnyEl::from(toggle_key("menu.create.captions", s.template_captions.local())))
+        .item(AnyEl::from(toggle_key("menu.create.numbers", s.template_numbers.local())))
+        .item(
+            MenuItem::el()
+                .header(crate::i18n::text("menu.create.footer"))
+                .item(MenuItem::el().header(footer).stays_open_on_click(true)),
+        )
         .item(Separator::el())
-        .item(AnyEl::from(cmd("Combine images…", s.combine_images_enabled.local(), |m| m.combine_images(), None)))
-        .item(AnyEl::from(cmd("Combine the picked captures", s.combine_selected_enabled.local(), |m| m.combine_selected(), None)))
+        .item(AnyEl::from(cmd_key("menu.create.combine_images", s.combine_images_enabled.local(), |m| m.combine_images(), None)))
+        .item(AnyEl::from(cmd_key("library.combine", s.combine_selected_enabled.local(), |m| m.combine_selected(), None)))
         .item(Separator::el())
-        .item(AnyEl::from(cmd("Video from images…", s.video_from_images_enabled.local(), |m| m.video_from_images(), None)))
-        .item(AnyEl::from(cmd("Narrated video from images…", s.narrate_images_enabled.local(), |m| m.narrate_images(), None)))
-        .item(AnyEl::from(cmd("Combine videos…", s.combine_videos_enabled.local(), |m| m.combine_videos(), None)))
+        .item(AnyEl::from(cmd_key("menu.create.video_from_images", s.video_from_images_enabled.local(), |m| m.video_from_images(), None)))
+        .item(AnyEl::from(cmd_key("menu.create.narrated_video", s.narrate_images_enabled.local(), |m| m.narrate_images(), None)))
+        .item(AnyEl::from(cmd_key("menu.create.combine_videos", s.combine_videos_enabled.local(), |m| m.combine_videos(), None)))
 }
 
 /// Share ▾: the share destinations, Export and Print.
@@ -459,8 +520,8 @@ pub fn share_flyout(ctx: &Ctx) -> El<MenuFlyout> {
     reactive_items(MenuFlyout::el(), MenuFlyout::items, move || s.shares.get(), move |shares: &Vec<String>| {
         let mut items = share_items(shares);
         items.push(sep());
-        items.push(cmd("Export…", s.export_enabled.local(), |m| m.export(), None));
-        items.push(cmd("Print…", s.print_enabled.local(), |m| m.print(), None));
+        items.push(cmd_key("menu.share.export", s.export_enabled.local(), |m| m.export(), None));
+        items.push(cmd_key("menu.share.print", s.print_enabled.local(), |m| m.print(), None));
         items.into_iter().map(AnyEl::from).collect()
     })
 }

@@ -931,7 +931,20 @@ pub(crate) fn run() -> rustolonia::Result<()> {
     };
     editor.analyzer = Some(Box::new(ocr::Recognizer));
     *canvas::EDITOR.lock() = Some(editor);
+    let initial_language_pref =
+        jiffshot_i18n::LanguagePreference::parse(jiffshot_capture::config::language().as_deref());
     let app = App::load_from_env()?;
+    let initial_sys_culture = app
+        .system_culture()
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(jiffshot_i18n::detect_system_culture);
+    let initial_lang = initial_language_pref.resolve(initial_sys_culture.as_deref());
+    jiffshot_i18n::set_language(initial_lang);
+    let initial_culture = initial_language_pref.effective_culture_tag(initial_sys_culture.as_deref());
+    if let Err(error) = app.set_culture(&initial_culture) {
+        eprintln!("i18n: could not stage initial culture {initial_culture}: {error}");
+    }
     #[cfg(target_os = "macos")]
     let app = app.with_application_name(jiffshot_capture::paths::NAME)?;
     #[cfg(target_os = "macos")]
@@ -947,6 +960,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
     #[cfg(windows)]
     let test_engine_in_app = test_engine.clone();
     let result = app.run(move |scope| {
+        crate::i18n::init(scope, initial_language_pref);
         #[cfg(target_os = "macos")]
         if let Err(error) = jiffshot_capture::screen::watch_displays() {
             eprintln!("display configuration: {error}");

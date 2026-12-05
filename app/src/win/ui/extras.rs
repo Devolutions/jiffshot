@@ -21,9 +21,13 @@ const COLLAPSE_AFTER: Duration = Duration::from_millis(400);
 /// release its window and GPU swapchain.
 const WIDGET_IDLE_CLOSE_AFTER: Duration = Duration::from_secs(15);
 
-/// The widget's buttons: the mode sent as "widget:MODE", glyph, tooltip.
-const MODES: [(&str, &str, &str); 4] =
-    [("image", "\u{E722}", "Image"), ("video", "\u{E714}", "Video"), ("scrolling", "\u{E74B}", "Scrolling"), ("text", "\u{E8D2}", "Grab text")];
+/// The widget's buttons: the mode sent as "widget:MODE", glyph, tooltip key.
+const MODES: [(&str, &str, &str); 4] = [
+    ("image", "\u{E722}", "widget.image"),
+    ("video", "\u{E714}", "widget.video"),
+    ("scrolling", "\u{E74B}", "widget.scrolling"),
+    ("text", "\u{E8D2}", "widget.grab_text"),
+];
 
 const STRIP: Color = rgb(dark_blue::windows_or(0x0068C3, 0x3D8BFF));
 
@@ -409,14 +413,14 @@ fn build_widget(scope: &AppScope) -> Result<Widget> {
             control
         };
         let items = menu.items()?;
-        for (label, command) in [
-            ("Hide Capture Widget", "hide"),
-            ("Open Capture Window", "capture-window"),
-            ("Open Editor", "editor"),
-            ("Preferences...", "preferences"),
+        for (label_key, command) in [
+            ("widget.hide", "hide"),
+            ("widget.open_capture", "capture-window"),
+            ("widget.open_editor", "editor"),
+            ("widget.preferences", "preferences"),
         ] {
             let item = MenuItem::el()
-                .header(label)
+                .header(crate::i18n::text(label_key))
                 .command(Command::new(move |_| {
                     widget_command(command);
                     Ok(())
@@ -464,7 +468,8 @@ fn build_widget(scope: &AppScope) -> Result<Widget> {
                 let button = Button::el()
                     .background(parts::TRANSPARENT)
                     .padding((10.0, 6.0))
-                    .tool_tip_tip(tip)
+                    .tool_tip_tip(crate::i18n::text(tip))
+                    .automation_properties_name(crate::i18n::text(tip))
                     .content(icon);
                 #[cfg(target_os = "macos")]
                 let button = if mode == "image" { button.node_ref(test_button) } else { button };
@@ -483,7 +488,7 @@ fn build_widget(scope: &AppScope) -> Result<Widget> {
                     .padding((10.0, 6.0))
                     .tool_tip_tip("More options, including Hide Capture Widget")
                     .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(6.0)
-                        .child(TextBlock::el().text("More"))
+                        .child(TextBlock::el().text(crate::i18n::text("common.more")))
                         .child(Path::el().width(8.0).height(4.0).data("M 0,0 L 4,4 L 8,0")
                             .stroke(move || Some(Brush::solid(if dark.get() { rgb(dark_blue::TEXT) } else { rgb(0x202020) })))
                             .stroke_thickness(1.0).vertical_alignment(VerticalAlignment::Center))),

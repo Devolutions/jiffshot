@@ -314,7 +314,7 @@ impl Host {
                 }
             }
             // Keys go to the window that has the focus, at the pointer.
-            SurfaceInput::Key { down, key, modifiers } => {
+            SurfaceInput::Key { down, key, modifiers, .. } => {
                 let vk = if *down { api::virtual_key(*key) } else { 0 };
                 let [cx, cy] = session.scene.state.cursor;
                 (

@@ -3,8 +3,8 @@
 //! and the Effects panel.
 
 use super::main_common::{
-    act, action, brand_accent, brand_foreground, brand_selection, brand_text, chip, note,
-    retain_in_scope, run, section, solid, with_lazy_context_menu, Ctx, Tone, TRANSPARENT,
+    act, action, brand_accent, brand_foreground, brand_selection, brand_text,
+    retain_in_scope, run, solid, with_lazy_context_menu, Ctx, Tone, TRANSPARENT,
 };
 use super::super::icons::vector as vicons;
 use crate::ui::UiOnly;
@@ -20,7 +20,9 @@ use std::rc::Rc;
 pub struct ToolDef {
     pub name: &'static str,
     pub path: &'static str,
+    #[allow(dead_code)]
     pub caption: &'static str,
+    #[allow(dead_code)]
     pub description: &'static str,
 }
 
@@ -66,11 +68,16 @@ fn shortcut_for_tool(order: &str, index: usize) -> Option<String> {
     (pos < 9).then(|| crate::ui::shortcut(&format!("Ctrl+{}", pos + 1)))
 }
 
-fn format_tool_tooltip(order: &str, index: usize) -> String {
+fn format_tool_tooltip(lang: jiffshot_i18n::Language, order: &str, index: usize) -> String {
     let def = &TOOLS[index];
+    let caption = jiffshot_i18n::tool_caption(lang, def.name);
+    let desc = jiffshot_i18n::tool_description(lang, def.name);
     match shortcut_for_tool(order, index) {
-        Some(key) => format!("{} ({key}) — {}", def.caption, def.description),
-        None => format!("{} — {}", def.caption, def.description),
+        Some(key) => {
+            let key = jiffshot_i18n::localize_shortcut(lang, &key);
+            format!("{caption} ({key}) — {desc}")
+        }
+        None => format!("{caption} — {desc}"),
     }
 }
 
@@ -179,7 +186,13 @@ pub fn tool_bar(ctx: &Ctx) -> El<Panel> {
 }
 
 /// A palette button's crisp 18×18 vector icon above its caption (hidden without labels).
-fn tool_content(sink: MainViewModelSink, theme: super::main_common::Theme, path_data: &'static str, caption: &str, active: impl Fn() -> bool + Clone + 'static) -> El<StackPanel> {
+fn tool_content(
+    sink: MainViewModelSink,
+    theme: super::main_common::Theme,
+    path_data: &'static str,
+    caption: impl Fn() -> String + 'static,
+    active: impl Fn() -> bool + Clone + 'static,
+) -> El<StackPanel> {
     let glyph_active = active.clone();
     let icon = Border::el()
         .height(if cfg!(target_os = "linux") { 28.0 } else { 21.0 })
@@ -204,7 +217,7 @@ fn tool_content(sink: MainViewModelSink, theme: super::main_common::Theme, path_
         .child(icon)
         .child(
             TextBlock::el()
-                .text(caption.to_owned())
+                .text(caption)
                 .font_size(10.0)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .text_trimming("CharacterEllipsis")
@@ -245,7 +258,7 @@ fn palette_button(sink: MainViewModelSink) -> El<Button> {
 /// "Icon and text" or "Icon only", checked when it is the current choice.
 fn labels_item(sink: MainViewModelSink, labels: bool) -> AnyEl {
     MenuItem::el()
-        .header(if labels { "Icon and text" } else { "Icon only" })
+        .header(crate::i18n::text(if labels { "topbar.icon_and_text" } else { "topbar.icon_only" }))
         .toggle_type(MenuItemToggleType::Radio)
         .checked(move || sink.tool_labels.get() == labels)
         .command(act(move || sink.tool_labels.set_if_changed(labels)))
@@ -259,7 +272,10 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
     let border_active = active;
     let button = palette_button(sink)
         .name(format!("Tool{}", name.replace(' ', "")))
-        .tool_tip_tip(move || sink.tool_order.with(|order| format_tool_tooltip(order, index)))
+        .tool_tip_tip(move || {
+            let lang = crate::i18n::current();
+            sink.tool_order.with(|order| format_tool_tooltip(lang, order, index))
+        })
         .background(move || {
             if active() {
                 solid(if theme.dark.get() {
@@ -286,18 +302,19 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
                 solid(TRANSPARENT)
             }
         })
-        .content(tool_content(sink, theme, def.path, def.caption, active))
+        .content(tool_content(sink, theme, def.path, move || jiffshot_i18n::tool_caption(crate::i18n::current(), name), active))
+        .automation_properties_name(move || jiffshot_i18n::tool_caption(crate::i18n::current(), name))
         .command(action(format!("tool:{name}")));
     with_lazy_context_menu(button, move || {
         vec![
-            MenuItem::el().header("Move left").command(action(format!("toolbar:up:{name}"))).into(),
-            MenuItem::el().header("Move right").command(action(format!("toolbar:down:{name}"))).into(),
-            MenuItem::el().header("Move to More").command(action(format!("toolbar:hide:{name}"))).into(),
+            MenuItem::el().header(crate::i18n::text("topbar.move_left")).command(action(format!("toolbar:up:{name}"))).into(),
+            MenuItem::el().header(crate::i18n::text("topbar.move_right")).command(action(format!("toolbar:down:{name}"))).into(),
+            MenuItem::el().header(crate::i18n::text("topbar.move_to_more")).command(action(format!("toolbar:hide:{name}"))).into(),
             Separator::el().into(),
             labels_item(sink, true),
             labels_item(sink, false),
             Separator::el().into(),
-            MenuItem::el().header("Show all tools").command(action("toolbar:reset")).into(),
+            MenuItem::el().header(crate::i18n::text("topbar.show_all_tools")).command(action("toolbar:reset")).into(),
         ]
     })
     .into()
@@ -306,10 +323,11 @@ fn tool_button(sink: MainViewModelSink, theme: super::main_common::Theme, index:
 fn more_button(scope: AppScope, sink: MainViewModelSink, theme: super::main_common::Theme, slot: Signal<Slot>, extra: Signal<Option<usize>>) -> AnyEl {
     palette_button(sink)
         .name("ToolMore")
-        .tool_tip_tip("More tools — Choose hidden or overflow annotation tools")
+        .automation_properties_name(crate::i18n::text("common.more"))
+        .tool_tip_tip(crate::i18n::text("topbar.more.tip"))
         .background(solid(TRANSPARENT))
         .border_brush(solid(TRANSPARENT))
-        .content(tool_content(sink, theme, vicons::MORE, "More", || false))
+        .content(tool_content(sink, theme, vicons::MORE, crate::i18n::text("common.more"), || false))
         .with_op(move |_, button| {
             struct OpenFlyout {
                 reactive: ReactiveScope,
@@ -406,10 +424,11 @@ fn more_menu(sink: MainViewModelSink, theme: super::main_common::Theme, more: &[
                     .horizontal_alignment(HorizontalAlignment::Center)
                     .vertical_alignment(VerticalAlignment::Center),
             );
+            let lang = crate::i18n::untracked();
             let item = MenuItem::el()
-                .header(def.caption)
+                .header(jiffshot_i18n::tool_caption(lang, name))
                 .icon(icon)
-                .tool_tip_tip(def.description)
+                .tool_tip_tip(jiffshot_i18n::tool_description(lang, name))
                 .toggle_type(MenuItemToggleType::Radio)
                 .checked(sink.tool.get_untracked() == name)
                 .command(act(move || {
@@ -428,8 +447,8 @@ fn more_menu(sink: MainViewModelSink, theme: super::main_common::Theme, more: &[
     }
     items.push(labels_item(sink, true));
     items.push(labels_item(sink, false));
-    items.push(MenuItem::el().header("Show all tools in the usual order").command(action("toolbar:reset")).into());
-    items.push(MenuItem::el().header("Right-click a tool to move it or put it in More").enabled(false).into());
+    items.push(MenuItem::el().header(crate::i18n::text("topbar.show_all_tools_order")).command(action("toolbar:reset")).into());
+    items.push(MenuItem::el().header(crate::i18n::text("topbar.more_hint")).enabled(false).into());
     MenuFlyout::el().items_iter(items)
 }
 
@@ -467,11 +486,25 @@ pub fn effects_panel(ctx: &Ctx) -> El<Border> {
         move || sink.effects.with(|names| grouped_effects(names)),
         |(group, _): &(String, Vec<String>)| group.clone(),
         move |group: Signal<(String, Vec<String>)>| {
+            let group_key = group.get_untracked().0;
             StackPanel::el()
-                .child(section(theme, &group.get_untracked().0.to_uppercase()))
+                .child(
+                    TextBlock::el()
+                        .text(move || jiffshot_i18n::effect_group_name(crate::i18n::current(), &group_key).to_uppercase())
+                        .font_size(11.0)
+                        .font_weight(FontWeight::DemiBold)
+                        .foreground(theme.brush(Tone::Muted))
+                        .margin((0.0, 14.0, 0.0, 6.0)),
+                )
                 .child(WrapPanel::el().children_for(move || group.get().1, String::clone, |effect: Signal<String>| {
                     let name = effect.get_untracked();
-                    chip(&name).command(action(format!("effect:{name}")))
+                    let label_key = name.clone();
+                    Button::el()
+                        .content(move || jiffshot_i18n::effect_name(crate::i18n::current(), &label_key))
+                        .padding((8.0, 3.0))
+                        .margin((0.0, 0.0, 4.0, 4.0))
+                        .font_size(11.5)
+                        .command(action(format!("effect:{name}")))
                 }))
         },
     );
@@ -502,14 +535,15 @@ pub fn effects_panel(ctx: &Ctx) -> El<Border> {
                                             .stroke_thickness(1.5),
                                     )
                                     .name("CloseEffectsPanel")
+                                    .automation_properties_name(crate::i18n::text("panel.close_effects"))
                                     .dock_panel_dock(Dock::Right)
-                                    .tool_tip_tip("Hide the Effects panel")
+                                    .tool_tip_tip(crate::i18n::text("panel.close_effects"))
                                     .command(act(move || sink.show_effects.set(false))),
                                 )
-                                .child(TextBlock::el().text("Effects").font_size(15.0).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center)),
+                                .child(TextBlock::el().text(crate::i18n::text("panel.effects_title")).font_size(15.0).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center)),
                         ),
                 )
-                .child(note(theme, "Applies to the whole image. Undo takes one back off.").dock_panel_dock(Dock::Top).margin((14.0, 8.0, 14.0, 0.0)))
+                .child(super::main_common::note_key(theme, "panel.effects_note").dock_panel_dock(Dock::Top).margin((14.0, 8.0, 14.0, 0.0)))
                 .child(ScrollViewer::el().vertical_scroll_bar_visibility(ScrollBarVisibility::Auto).content(groups)),
         )
 }
@@ -532,9 +566,9 @@ mod tests {
 
     #[test]
     fn tooltips_include_shortcuts_for_first_nine_tools() {
-        let first = format_tool_tooltip("", 0);
+        let first = format_tool_tooltip(jiffshot_i18n::Language::En, "", 0);
         assert!(first.contains("Select (") && first.contains("1") && first.contains("Select a rectangular region"));
-        let tenth = format_tool_tooltip("", 9);
+        let tenth = format_tool_tooltip(jiffshot_i18n::Language::En, "", 9);
         assert!(tenth.starts_with("Highlight — "));
     }
 

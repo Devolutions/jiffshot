@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_WINDOWPOSCHANGED, WS_SYSMENU,
 };
 
-pub const MENU_WIDTH: f64 = 250.0;
+pub const MENU_WIDTH: f64 = 290.0;
 pub const BUTTON_WIDTH: f64 = 46.0;
 pub const HEIGHT: f64 = 40.0;
 const SUBCLASS_ID: usize = 1;

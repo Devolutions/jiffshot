@@ -7,10 +7,10 @@ use crate::settings::Settings;
 use serde_json::Value;
 
 const AUDIO: [(&str, &str); 4] = [
-    ("system", "What the computer plays"),
-    ("microphone", "The microphone"),
-    ("both", "Both, mixed"),
-    ("none", "No sound"),
+    ("system", "prefs.audio.system"),
+    ("microphone", "prefs.audio.microphone"),
+    ("both", "prefs.audio.both"),
+    ("none", "prefs.audio.none"),
 ];
 /// The longest capture delay, as the Capture window's Time delay panel allows.
 const MAX_DELAY: i64 = 600;
@@ -22,37 +22,61 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
         .iter()
         .position(|(v, _)| *v == s.record_audio)
         .unwrap_or(0);
+    let audio_labels: Vec<&str> = AUDIO.iter().map(|(_, key)| jiffshot_i18n::t(key)).collect();
     vec![
         check_row(
             if cfg!(target_os = "macos") {
-                "Run Jiffshot at login"
+                jiffshot_i18n::t("prefs.row.startup_mac")
             } else {
-                "Run Jiffshot when Windows starts"
+                jiffshot_i18n::t("prefs.row.startup_win")
             },
             runs_at_startup,
-        ),
-        check_row(
-            "Show the Capture Widget at the top of the screen",
-            s.show_widget,
-        ),
-        check_row("Copy captures to the clipboard", s.copy_to_clipboard),
-        check_row("Open captures in the editor", s.open_in_editor),
-        check_row(
-            "Keep the pointer as a movable object in the editor",
-            s.cursor_as_object,
-        ),
-        number("Time delay (s)", s.delay_seconds as i64, 0, MAX_DELAY),
-        number("Recording countdown (s)", s.countdown as i64, 0, 10),
-        choice("Recording frame rate", &["15", "24", "30", "60"], fps),
-        choice("Recording sound", &AUDIO.map(|(_, label)| label), audio),
-        check_row("Draw the pointer into recordings", s.record_cursor),
-        check_row("Offer Screen Draw while recording", s.screen_draw),
+        )
+        .with_id("startup"),
+        check_row(jiffshot_i18n::t("prefs.row.show_widget"), s.show_widget).with_id("show_widget"),
+        check_row(jiffshot_i18n::t("prefs.row.copy_clipboard"), s.copy_to_clipboard)
+            .with_id("copy_clipboard"),
+        check_row(jiffshot_i18n::t("prefs.row.open_editor"), s.open_in_editor)
+            .with_id("open_editor"),
+        check_row(jiffshot_i18n::t("prefs.row.cursor_object"), s.cursor_as_object)
+            .with_id("cursor_object"),
         number(
-            "Screen Draw marks fade after (s, 0 keeps them)",
+            jiffshot_i18n::t("prefs.row.time_delay"),
+            s.delay_seconds as i64,
+            0,
+            MAX_DELAY,
+        )
+        .with_id("time_delay"),
+        number(
+            jiffshot_i18n::t("prefs.row.countdown"),
+            s.countdown as i64,
+            0,
+            10,
+        )
+        .with_id("countdown"),
+        choice(
+            jiffshot_i18n::t("prefs.row.record_fps"),
+            &["15", "24", "30", "60"],
+            fps,
+        )
+        .with_id("record_fps"),
+        choice(
+            jiffshot_i18n::t("prefs.row.record_audio"),
+            &audio_labels,
+            audio,
+        )
+        .with_id("record_audio"),
+        check_row(jiffshot_i18n::t("prefs.row.record_cursor"), s.record_cursor)
+            .with_id("record_cursor"),
+        check_row(jiffshot_i18n::t("prefs.row.screen_draw"), s.screen_draw)
+            .with_id("screen_draw"),
+        number(
+            jiffshot_i18n::t("prefs.row.draw_fade"),
             s.draw_fade_seconds as i64,
             0,
             60,
-        ),
+        )
+        .with_id("draw_fade"),
     ]
 }
 
@@ -75,34 +99,57 @@ pub fn apply_capture(s: &mut Settings, values: &[Value], runs_at_startup: bool) 
 
 /// The Hotkeys tab: configurable global shortcuts and a hotkey per preset.
 pub fn hotkeys(s: &Settings, capture_key: &str) -> Vec<Row> {
-    let key = crate::panel::key_name(capture_key);
+    let lang = jiffshot_i18n::language();
+    let key = jiffshot_i18n::localize_shortcut(lang, &crate::panel::key_name(capture_key));
     let default = |key: Option<&str>, default: &str| match key {
-        Some(key) => format!("Default: {}", crate::keys::display(key)),
-        None => format!("None: another hotkey uses {}", crate::keys::display(default)),
+        Some(key) => {
+            let shown = jiffshot_i18n::localize_shortcut(lang, &crate::keys::display(key));
+            jiffshot_i18n::tf("prefs.hotkey.default", &[("key", &shown)])
+        }
+        None => {
+            let shown = jiffshot_i18n::localize_shortcut(lang, &crate::keys::display(default));
+            jiffshot_i18n::tf("prefs.hotkey.taken", &[("key", &shown)])
+        }
     };
+    let cap_def = jiffshot_i18n::localize_shortcut(lang, &crate::keys::display(crate::keys::CAPTURE.2));
+    let scr_def = jiffshot_i18n::localize_shortcut(lang, &crate::keys::display(crate::keys::SCREEN.2));
+    let rep_def = jiffshot_i18n::localize_shortcut(lang, &crate::keys::display(crate::keys::REPEAT.2));
+    let rec_keys = jiffshot_i18n::localize_shortcut(lang, &crate::recorder::keys_text(", "));
+    let example = jiffshot_i18n::localize_shortcut(lang, crate::keys::EXAMPLE);
     let mut rows = vec![
-        note(format!("{key}: current capture key; another key may be used while the configured key is unavailable.")),
-        hotkey("Capture", s.capture_hotkey.clone().unwrap_or_default(), default(Some(s.capture_key()), crate::keys::CAPTURE.2)),
-        hotkey("Full screen", s.screen_hotkey.clone().unwrap_or_default(), default(s.screen_key(), crate::keys::SCREEN.2)),
-        hotkey("Repeat last region", s.repeat_hotkey.clone().unwrap_or_default(), default(s.repeat_key(), crate::keys::REPEAT.2)),
-        note(format!(
-            "Click a box and press the keys. Leave these blank for the defaults: {}, {}, {}; a default goes unused when another hotkey takes its keys.",
-            crate::keys::display(crate::keys::CAPTURE.2),
-            crate::keys::display(crate::keys::SCREEN.2),
-            crate::keys::display(crate::keys::REPEAT.2),
+        note(jiffshot_i18n::tf("prefs.hotkey.current_note", &[("key", &key)])),
+        hotkey(
+            jiffshot_i18n::t("prefs.hotkey.capture"),
+            s.capture_hotkey.clone().unwrap_or_default(),
+            default(Some(s.capture_key()), crate::keys::CAPTURE.2),
+        )
+        .with_id("hotkey_capture"),
+        hotkey(
+            jiffshot_i18n::t("prefs.hotkey.fullscreen"),
+            s.screen_hotkey.clone().unwrap_or_default(),
+            default(s.screen_key(), crate::keys::SCREEN.2),
+        )
+        .with_id("hotkey_fullscreen"),
+        hotkey(
+            jiffshot_i18n::t("prefs.hotkey.repeat"),
+            s.repeat_hotkey.clone().unwrap_or_default(),
+            default(s.repeat_key(), crate::keys::REPEAT.2),
+        )
+        .with_id("hotkey_repeat"),
+        note(jiffshot_i18n::tf(
+            "prefs.hotkey.help",
+            &[("capture", &cap_def), ("screen", &scr_def), ("repeat", &rep_def)],
         )),
-        note(format!("While recording: {}", crate::recorder::keys_text(", "))),
-        note(format!("Presets: a hotkey for each, for example {}; empty for none.", crate::keys::EXAMPLE)),
+        note(jiffshot_i18n::tf("prefs.hotkey.while_recording", &[("keys", &rec_keys)])),
+        note(jiffshot_i18n::tf("prefs.hotkey.presets_note", &[("example", &example)])),
     ];
     rows.extend(
         s.presets
             .iter()
-            .map(|p| hotkey(&p.name, p.hotkey.clone().unwrap_or_default(), "None")),
+            .map(|p| hotkey(&p.name, p.hotkey.clone().unwrap_or_default(), jiffshot_i18n::t("common.none"))),
     );
     if s.presets.is_empty() {
-        rows.push(note(
-            "No presets yet; the Capture window's Presets menu makes them.",
-        ));
+        rows.push(note(jiffshot_i18n::t("prefs.hotkey.no_presets")));
     }
     rows
 }

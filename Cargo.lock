@@ -1324,6 +1324,7 @@ dependencies = [
  "jiffshot-capture",
  "jiffshot-control",
  "jiffshot-doc",
+ "jiffshot-i18n",
  "jiffshot-video",
  "jiffshot-workflow",
  "ksni",
@@ -1416,6 +1417,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiffshot-i18n"
+version = "0.10.0"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "jiffshot-video"
 version = "0.10.0"
 dependencies = [
@@ -1446,6 +1455,7 @@ dependencies = [
  "jiffshot-capture",
  "jiffshot-control",
  "jiffshot-doc",
+ "jiffshot-i18n",
  "jiffshot-video",
  "libc",
  "objc2",
@@ -2380,8 +2390,8 @@ dependencies = [
 
 [[package]]
 name = "rustolonia"
-version = "12.2.0"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"
+version = "12.2.2"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
 dependencies = [
  "rustolonia-macros",
  "rustolonia-sys",
@@ -2389,13 +2399,13 @@ dependencies = [
 
 [[package]]
 name = "rustolonia-macros"
-version = "12.2.0"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"
+version = "12.2.2"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
 
 [[package]]
 name = "rustolonia-sys"
-version = "12.2.0"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"
+version = "12.2.2"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
 dependencies = [
  "dirs",
  "flate2",

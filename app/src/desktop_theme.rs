@@ -55,6 +55,7 @@ pub fn next_theme(current: &str) -> &'static str {
 }
 
 /// Label for the View menu theme-cycling item.
+#[allow(dead_code)]
 #[must_use]
 pub const fn menu_cycle_label() -> &'static str {
     if cfg!(target_os = "linux") {

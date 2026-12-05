@@ -5,7 +5,8 @@
 //! through `jiffshot_workflow::prefs`, the editor's through its own actions.
 
 use crate::app::App;
-use jiffshot_workflow::panel::{check_row, choice, note, on, string, Row};
+use jiffshot_i18n::{LanguagePreference, language as active_language};
+use jiffshot_workflow::panel::{check_row, choice, folder, note, on, string, Row};
 use jiffshot_workflow::{capture, prefs};
 #[cfg(target_os = "macos")]
 use serde::Deserialize;
@@ -17,14 +18,14 @@ use std::path::PathBuf;
 pub const THEMES: [&str; 3] = ["Dark", "Light", "System"];
 #[cfg(windows)]
 pub(crate) const TASKBAR_OPTION: &str = "Show Capture and Editor separately in the taskbar";
-/// Export formats: label, extension ("" for the one used last).
+/// Export formats: label key, extension ("" for the one used last).
 const FORMATS: [(&str, &str); 7] =
-    [("The one used last", ""), ("PNG", "png"), ("JPEG", "jpg"), ("PDF", "pdf"), ("BMP", "bmp"), ("GIF", "gif"), ("WebP", "webp")];
+    [("prefs.format.last_used", ""), ("PNG", "png"), ("JPEG", "jpg"), ("PDF", "pdf"), ("BMP", "bmp"), ("GIF", "gif"), ("WebP", "webp")];
 
 #[derive(Serialize)]
 struct Tab {
     id: &'static str,
-    title: &'static str,
+    title: String,
     rows: Vec<Row>,
 }
 
@@ -54,6 +55,7 @@ impl ShareSnapshot {
 
 /// The dialog's JSON, opening on `tab`.
 pub fn dialog(app: &App, tab: &str) -> String {
+    let lang = active_language();
     let capture_settings = jiffshot_workflow::settings_snapshot();
     let s = &app.settings;
     let current_theme = s
@@ -61,12 +63,27 @@ pub fn dialog(app: &App, tab: &str) -> String {
         .as_deref()
         .unwrap_or(crate::settings::DEFAULT_THEME);
     let theme = THEMES.iter().position(|t| *t == current_theme).unwrap_or(2);
+    let theme_labels: Vec<String> = THEMES
+        .iter()
+        .map(|name| jiffshot_i18n::theme_name(lang, name))
+        .collect();
+    let theme_refs: Vec<&str> = theme_labels.iter().map(String::as_str).collect();
     let format = FORMATS.iter().position(|(_, ext)| *ext == s.export_format.as_deref().unwrap_or("")).unwrap_or(0);
+    let format_labels: Vec<&str> = FORMATS
+        .iter()
+        .map(|(label, ext)| if ext.is_empty() { jiffshot_i18n::t_for(lang, label) } else { *label })
+        .collect();
+    let language_pref = LanguagePreference::parse(s.language.as_deref());
+    let language_labels: Vec<String> = LanguagePreference::ALL
+        .iter()
+        .map(|&pref| jiffshot_i18n::language_preference_label(lang, pref))
+        .collect();
+    let language_refs: Vec<&str> = language_labels.iter().map(String::as_str).collect();
     let mut share = Vec::new();
     if s.programs.is_empty() {
-        share.push(note("No programs yet; Share \u{25B8} Add program\u{2026} in the editor adds one."));
+        share.push(note(jiffshot_i18n::t_for(lang, "prefs.note.share_empty")));
     } else {
-        share.push(note("Programs captures can be sent to (clear one to remove it):"));
+        share.push(note(jiffshot_i18n::t_for(lang, "prefs.note.share_list")));
         share.extend(s.programs.iter().map(|(name, _)| check_row(name, true)));
     }
     let startup = capture::startup_status();
@@ -74,6 +91,16 @@ pub fn dialog(app: &App, tab: &str) -> String {
     if let Some(detail) = &startup.detail {
         capture_rows.push(note(detail.clone()));
     }
+    let editor_rows = vec![
+        choice(jiffshot_i18n::t_for(lang, "prefs.row.theme"), &theme_refs, theme).with_id("theme"),
+        check_row(jiffshot_i18n::t_for(lang, "prefs.row.tool_labels"), s.layout.labels).with_id("tool_labels"),
+        check_row(jiffshot_i18n::t_for(lang, "prefs.row.side_bar"), s.layout.side_bar).with_id("side_bar"),
+        check_row(jiffshot_i18n::t_for(lang, "prefs.row.recent_tray"), s.layout.tray).with_id("recent_tray"),
+        choice(jiffshot_i18n::t_for(lang, "prefs.row.export_as"), &format_labels, format).with_id("export_as"),
+        #[cfg(windows)]
+        check_row(jiffshot_i18n::t_for(lang, "prefs.row.taskbar"), s.separate_taskbar_windows).with_id("taskbar"),
+        choice(jiffshot_i18n::t_for(lang, "prefs.language.label"), &language_refs, language_pref.index()).with_id("language"),
+    ];
     let dialog = Dialog {
         tab: tab.to_owned(),
         #[cfg(any(windows, target_os = "macos"))]
@@ -81,30 +108,18 @@ pub fn dialog(app: &App, tab: &str) -> String {
         #[cfg(target_os = "macos")]
         share_initial: ShareSnapshot::from_app(app),
         tabs: vec![
-            Tab { id: "capture", title: "Capture", rows: capture_rows },
-            Tab {
-                id: "editor",
-                title: "Editor",
-                rows: vec![
-                    choice("Color theme (every Jiffshot window)", &THEMES, theme),
-                    check_row("Show tool names in the toolbar", s.layout.labels),
-                    check_row("Show the side bar (Quick Styles and properties)", s.layout.side_bar),
-                    check_row("Show the Recent Captures tray", s.layout.tray),
-                    choice("Export as", &FORMATS.map(|(label, _)| label), format),
-                    #[cfg(windows)]
-                    check_row(TASKBAR_OPTION, s.separate_taskbar_windows),
-                ],
-            },
+            Tab { id: "capture", title: jiffshot_i18n::t_for(lang, "prefs.tab.capture").to_owned(), rows: capture_rows },
+            Tab { id: "editor", title: jiffshot_i18n::t_for(lang, "prefs.tab.editor").to_owned(), rows: editor_rows },
             Tab {
                 id: "library",
-                title: "Library",
+                title: jiffshot_i18n::t_for(lang, "prefs.tab.library").to_owned(),
                 rows: vec![
-                    Row::Folder { label: "Library folder".into(), value: app.library.root.display().to_string() },
-                    note("New captures are saved here, and the editor and the tray's Recent captures list them."),
+                    folder(jiffshot_i18n::t_for(lang, "prefs.row.library_folder"), app.library.root.display().to_string()).with_id("library_folder"),
+                    note(jiffshot_i18n::t_for(lang, "prefs.note.library")),
                 ],
             },
-            Tab { id: "share", title: "Share", rows: share },
-            Tab { id: "hotkeys", title: "Hotkeys", rows: prefs::hotkeys(&capture_settings, &crate::capture_window::capture_key()) },
+            Tab { id: "share", title: jiffshot_i18n::t_for(lang, "prefs.tab.share").to_owned(), rows: share },
+            Tab { id: "hotkeys", title: jiffshot_i18n::t_for(lang, "prefs.tab.hotkeys").to_owned(), rows: prefs::hotkeys(&capture_settings, &crate::capture_window::capture_key()) },
         ],
     };
     serde_json::to_string(&dialog).unwrap_or_default()
@@ -178,6 +193,14 @@ fn apply_editor(app: &mut App, editor: &[Value], library: &[Value]) -> bool {
         updated.layout.tray = on(editor, 3);
         let format = FORMATS[(editor.get(4).and_then(Value::as_u64).unwrap_or(0) as usize).min(FORMATS.len() - 1)].1;
         updated.export_format = (!format.is_empty()).then(|| format.to_owned());
+        if let Some(lang_idx) = editor.get(5).and_then(Value::as_u64) {
+            let pref = LanguagePreference::from_index(lang_idx as usize);
+            let current = LanguagePreference::parse(updated.language.as_deref());
+            if pref != current {
+                updated.language = Some(pref.as_config_str().to_owned());
+                changes.insert("language".into(), Value::String(pref.as_config_str().to_owned()));
+            }
+        }
         if updated.layout.labels != app.settings.layout.labels
             || updated.layout.side_bar != app.settings.layout.side_bar
             || updated.layout.tray != app.settings.layout.tray
@@ -205,7 +228,13 @@ fn apply_editor(app: &mut App, editor: &[Value], library: &[Value]) -> bool {
         app.set_status(format!("Could not save Editor preferences: {error}"));
         return false;
     }
+    let language_changed = updated.language != app.settings.language;
     app.settings = updated;
+    if language_changed {
+        if let Some(code) = app.settings.language.clone() {
+            app.apply_language_live(&code);
+        }
+    }
     if let Some(root) = new_library {
         app.library = jiffshot_capture::library::Library::new(root);
         app.refresh_library();
@@ -255,6 +284,13 @@ fn apply_editor(app: &mut App, editor: &[Value], library: &[Value]) {
                     app.toast("Could not change taskbar grouping", error, true);
                 }
                 _ => {}
+            }
+        }
+        if let Some(lang_idx) = editor.get(6).and_then(Value::as_u64) {
+            let pref = LanguagePreference::from_index(lang_idx as usize);
+            let current = LanguagePreference::parse(app.settings.language.as_deref());
+            if pref != current {
+                app.run(&format!("language:{}", pref.as_config_str()));
             }
         }
     }

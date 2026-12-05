@@ -1,0 +1,13 @@
+[package]
+name = "jiffshot-i18n"
+description = "Internationalization and localized string catalogs for Jiffshot"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Globalization"] }

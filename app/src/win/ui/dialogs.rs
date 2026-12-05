@@ -56,7 +56,14 @@ fn frame(scope: &AppScope, title: &str, dark: Signal<bool>, body: &impl AsContro
         buttons.children()?.add(accept)?;
     }
     let closes = window.clone();
-    let cancel = make_button(if ok.is_some() { "Cancel" } else { "Close" }, ButtonRole::Secondary)?;
+    let cancel = make_button(
+        if ok.is_some() {
+            jiffshot_i18n::t("common.cancel")
+        } else {
+            jiffshot_i18n::t("common.close")
+        },
+        ButtonRole::Secondary,
+    )?;
     if ok.is_none() {
         cancel.set_default(true)?;
     }
@@ -202,7 +209,7 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
         let percent = number(100, 1, 1000)?;
         let keep = {
             let control = CheckBox::new()?;
-            control.set_content_text("Keep proportions")?;
+            control.set_content_text(jiffshot_i18n::t("dialog.resize.keep_proportions"))?;
             control.set_checked(Some(true))?;
             control
         };
@@ -263,7 +270,15 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
         let dark = Signal::new(parts::dark_theme(scope));
         let form = StackPanel::new()?;
         form.set_spacing(12.0)?;
-        form.children()?.add(rows(scope, dark, &[("Width (px)", &width), ("Height (px)", &height), ("Scale (%)", &percent)])?)?;
+        form.children()?.add(rows(
+            scope,
+            dark,
+            &[
+                (jiffshot_i18n::t("dialog.resize.width"), &width),
+                (jiffshot_i18n::t("dialog.resize.height"), &height),
+                (jiffshot_i18n::t("dialog.resize.scale"), &percent),
+            ],
+        )?)?;
         form.children()?.add(
             Border::el()
                 .height(1.0)
@@ -275,9 +290,10 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
         let body = StackPanel::new()?;
         body.set_min_width(360.0)?;
         let children = body.children()?;
+        let (ws, hs) = (w.to_string(), h.to_string());
         children.add(
             TextBlock::el()
-                .text(format!("Current size: {w} × {h} pixels"))
+                .text(jiffshot_i18n::tf("dialog.resize.current_size", &[("w", &ws), ("h", &hs)]))
                 .font_size(12.5)
                 .font_weight(FontWeight::DemiBold)
                 .margin((2.0, 0.0, 0.0, 10.0))
@@ -285,8 +301,15 @@ pub fn resize_image(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl
                 .build(scope)?,
         )?;
         children.add(card(scope, dark, &form, (16.0, 14.0))?)?;
-        children.add(note(scope, dark, "Objects on the image are scaled proportionally with it.")?)?;
-        let dialog = frame(scope, "Resize image", dark, &body, Some("Resize"), &subs)?;
+        children.add(note(scope, dark, jiffshot_i18n::t("dialog.resize.note"))?)?;
+        let dialog = frame(
+            scope,
+            jiffshot_i18n::t("app.resize_title"),
+            dark,
+            &body,
+            Some(jiffshot_i18n::t("dialog.resize.confirm")),
+            &subs,
+        )?;
         Ok((dialog, width, height, w, h))
     });
     let (dialog, width, height, w, h) = match built {
@@ -321,17 +344,33 @@ pub fn trim(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl FnOnce(
         let children = body.children()?;
         children.add(
             TextBlock::el()
-                .text("Pixels to remove from each side")
+                .text(jiffshot_i18n::t("dialog.trim.heading"))
                 .font_size(12.5)
                 .font_weight(FontWeight::DemiBold)
                 .margin((2.0, 0.0, 0.0, 10.0))
                 .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
-        let grid = rows(scope, dark, &[("Left", &left), ("Top", &top), ("Right", &right), ("Bottom", &bottom)])?;
+        let grid = rows(
+            scope,
+            dark,
+            &[
+                (jiffshot_i18n::t("dialog.trim.left"), &left),
+                (jiffshot_i18n::t("dialog.trim.top"), &top),
+                (jiffshot_i18n::t("dialog.trim.right"), &right),
+                (jiffshot_i18n::t("dialog.trim.bottom"), &bottom),
+            ],
+        )?;
         children.add(card(scope, dark, &grid, (16.0, 14.0))?)?;
-        children.add(note(scope, dark, "Image ▸ Auto trim removes uniform solid-color borders automatically.")?)?;
-        let dialog = frame(scope, "Trim", dark, &body, Some("Trim"), &subs)?;
+        children.add(note(scope, dark, jiffshot_i18n::t("dialog.trim.note"))?)?;
+        let dialog = frame(
+            scope,
+            jiffshot_i18n::t("app.trim_title"),
+            dark,
+            &body,
+            Some(jiffshot_i18n::t("dialog.trim.confirm")),
+            &subs,
+        )?;
         Ok((dialog, left, top, right, bottom))
     });
     let (dialog, left, top, right, bottom) = match built {
@@ -351,47 +390,41 @@ pub fn trim(scope: &AppScope, owner: &Window, w: u32, h: u32, done: impl FnOnce(
 
 /// Help ▸ Keyboard shortcuts' list.
 const SHORTCUTS: [(&str, &str); 28] = [
-    ("Ctrl+Shift+N", "New capture"),
-    ("Ctrl+N", "New image"),
-    ("Ctrl+O", "Open"),
-    ("Ctrl+S", "Save"),
-    ("Ctrl+Shift+S", "Save as"),
-    ("Ctrl+E", "Export"),
-    ("Ctrl+P", "Print"),
-    ("Ctrl+W", "Close"),
-    ("Ctrl+Shift+V", "New from clipboard"),
-    ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-    (
-        "Ctrl+C / Ctrl+X / Ctrl+V",
-        "Copy / cut / paste (picked library copy on Windows/macOS)",
-    ),
+    ("Ctrl+Shift+N", "shortcuts.new_capture"),
+    ("Ctrl+N", "shortcuts.new_image"),
+    ("Ctrl+O", "shortcuts.open"),
+    ("Ctrl+S", "shortcuts.save"),
+    ("Ctrl+Shift+S", "shortcuts.save_as"),
+    ("Ctrl+E", "shortcuts.export"),
+    ("Ctrl+P", "shortcuts.print"),
+    ("Ctrl+W", "shortcuts.close"),
+    ("Ctrl+Shift+V", "shortcuts.new_from_clipboard"),
+    ("Ctrl+Z / Ctrl+Y", "shortcuts.undo_redo"),
+    ("Ctrl+C / Ctrl+X / Ctrl+V", "shortcuts.copy_cut_paste"),
     (
         if cfg!(target_os = "macos") {
             "Backspace / Cmd+Backspace / Delete"
         } else {
             "Delete"
         },
-        "Delete selection or picked captures in Library view",
+        "shortcuts.delete",
     ),
-    ("Ctrl+Shift+C", "Copy image"),
-    (
-        "Ctrl+A / Ctrl+D",
-        "Select all / deselect (Ctrl+A picks visible captures outside search)",
-    ),
-    ("Ctrl+Shift+I", "Invert selection"),
-    ("Ctrl+Shift+G / U", "Group / ungroup"),
-    ("Ctrl+Shift+F / B", "Bring forward / send backward"),
-    ("Ctrl+T / Ctrl+Shift+T", "Flatten selected / all"),
-    ("Ctrl+1 … Ctrl+9", "The first nine tools"),
-    ("Ctrl++ / Ctrl+−", "Zoom in / out"),
-    ("Ctrl+0", "Actual size"),
-    ("Ctrl+Alt+0", "Fit"),
-    ("Ctrl+G", "Pixel grid"),
-    ("Ctrl+L", "Library view"),
-    ("Ctrl+,", "Editor preferences"),
-    ("Shift+drag a corner", "Stretch a picture freely / keep a shape's proportions"),
-    ("Esc", "Deselect / clear picked captures in Library view"),
-    ("F1", "These shortcuts"),
+    ("Ctrl+Shift+C", "shortcuts.copy_image"),
+    ("Ctrl+A / Ctrl+D", "shortcuts.select_deselect"),
+    ("Ctrl+Shift+I", "shortcuts.invert_selection"),
+    ("Ctrl+Shift+G / U", "shortcuts.group_ungroup"),
+    ("Ctrl+Shift+F / B", "shortcuts.forward_backward"),
+    ("Ctrl+T / Ctrl+Shift+T", "shortcuts.flatten"),
+    ("Ctrl+1 … Ctrl+9", "shortcuts.first_nine_tools"),
+    ("Ctrl++ / Ctrl+−", "shortcuts.zoom_in_out"),
+    ("Ctrl+0", "shortcuts.actual_size"),
+    ("Ctrl+Alt+0", "shortcuts.fit"),
+    ("Ctrl+G", "shortcuts.pixel_grid"),
+    ("Ctrl+L", "shortcuts.library_view"),
+    ("Ctrl+,", "shortcuts.editor_prefs"),
+    ("Shift+drag a corner", "shortcuts.shift_drag"),
+    ("Esc", "shortcuts.esc"),
+    ("F1", "shortcuts.f1"),
 ];
 
 /// Shows the keyboard shortcuts over `owner`.
@@ -423,13 +456,13 @@ pub fn keyboard_shortcuts(scope: &AppScope, owner: &Window) -> Result<()> {
                 .border_brush(move || solid(surface_for(dark.get()).border))
                 .child(
                     TextBlock::el()
-                        .text(super::shortcut(keys))
+                        .text(crate::i18n::shortcut_display(keys))
                         .font_size(11.5)
                         .font_family("Consolas, Cascadia Mono, monospace")
                         .foreground(move || solid(surface_for(dark.get()).secondary_text)),
                 );
             let desc = TextBlock::el()
-                .text((*what).to_owned())
+                .text(jiffshot_i18n::t(what))
                 .font_size(12.5)
                 .vertical_alignment(VerticalAlignment::Center)
                 .foreground(move || solid(surface_for(dark.get()).text));
@@ -446,7 +479,7 @@ pub fn keyboard_shortcuts(scope: &AppScope, owner: &Window) -> Result<()> {
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(AnyEl::from_control(framed))
             .build(scope)?;
-        frame(scope, "Keyboard shortcuts", dark, &scroller, None, &subs)
+        frame(scope, jiffshot_i18n::t("app.shortcuts_title"), dark, &scroller, None, &subs)
     });
     let dialog = match built {
         Ok(dialog) => dialog,
@@ -485,7 +518,7 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
         let dark = Signal::new(parts::dark_theme(scope));
         let window = {
             let control = Window::new()?;
-            control.set_title("Quit Jiffshot")?;
+            control.set_title(jiffshot_i18n::t("app.quit_title"))?;
             control.set_size_to_content(SIZE_TO_CONTENT)?;
             control.set_min_width(400.0)?;
             control.set_can_resize(false)?;
@@ -503,14 +536,14 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
         };
         body.children()?.add(
             TextBlock::el()
-                .text(format!("Do you want to save the changes made to “{name}”?"))
+                .text(jiffshot_i18n::tf("dialog.unsaved.prompt", &[("name", name)]))
                 .font_size(14.0)
                 .font_weight(FontWeight::DemiBold)
                 .text_wrapping(TextWrapping::Wrap)
                 .foreground(move || solid(surface_for(dark.get()).text))
                 .build(scope)?,
         )?;
-        body.children()?.add(note(scope, dark, "Your changes will be lost if you don't save them.")?)?;
+        body.children()?.add(note(scope, dark, jiffshot_i18n::t("dialog.unsaved.note"))?)?;
         let button = |label: &str, role: ButtonRole, result: Option<&'static str>| -> Result<Button> {
             let control = Button::new()?;
             control.set_content_text(label)?;
@@ -526,11 +559,11 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
             })?);
             Ok(control)
         };
-        let discard = button("Don't Save", ButtonRole::Secondary, Some(UNSAVED_DISCARD))?;
+        let discard = button(jiffshot_i18n::t("common.dont_save"), ButtonRole::Secondary, Some(UNSAVED_DISCARD))?;
         discard.set_dock_panel_dock(Dock::Left)?;
-        let cancel = button("Cancel", ButtonRole::Secondary, None)?;
+        let cancel = button(jiffshot_i18n::t("common.cancel"), ButtonRole::Secondary, None)?;
         cancel.set_cancel(true)?;
-        let save = button("Save…", ButtonRole::Primary, Some(UNSAVED_SAVE))?;
+        let save = button(jiffshot_i18n::t("common.save"), ButtonRole::Primary, Some(UNSAVED_SAVE))?;
         save.set_default(true)?;
         let right = {
             let control = StackPanel::new()?;
@@ -604,7 +637,7 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
         let children = inner.children()?;
         children.add(
             TextBlock::el()
-                .text("Jiffshot Editor")
+                .text(jiffshot_i18n::t("app.editor_title"))
                 .font_size(18.0)
                 .font_weight(FontWeight::DemiBold)
                 .foreground(move || solid(surface_for(dark.get()).text))
@@ -612,14 +645,17 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
         )?;
         children.add(
             TextBlock::el()
-                .text(format!("Version {} · By Devolutions", env!("CARGO_PKG_VERSION")))
+                .text(format!(
+                    "{} · Devolutions",
+                    jiffshot_i18n::tf("dialog.about.version", &[("version", env!("CARGO_PKG_VERSION"))])
+                ))
                 .font_size(12.5)
                 .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
         children.add(
             TextBlock::el()
-                .text("Screen capture, video recording, and image annotation.")
+                .text(jiffshot_i18n::t("dialog.about.summary"))
                 .font_size(12.5)
                 .margin((0.0, 4.0, 0.0, 8.0))
                 .foreground(move || solid(surface_for(dark.get()).muted_text))
@@ -659,7 +695,7 @@ pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
         }
         children.add(links)?;
         let framed = card(scope, dark, &inner, (18.0, 16.0))?;
-        frame(scope, "About Jiffshot", dark, &framed, None, &subs)
+        frame(scope, jiffshot_i18n::t("app.about_title"), dark, &framed, None, &subs)
     });
     let dialog = match built {
         Ok(dialog) => dialog,

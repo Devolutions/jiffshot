@@ -128,6 +128,8 @@ where
 pub enum Row {
     Number {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         label: String,
         #[serde(default)]
         value: i64,
@@ -138,11 +140,15 @@ pub enum Row {
     },
     Check {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         label: String,
         #[serde(default)]
         value: bool,
     },
     Choice {
+        #[serde(default)]
+        id: Option<String>,
         #[serde(default)]
         label: String,
         #[serde(default)]
@@ -152,17 +158,23 @@ pub enum Row {
     },
     Text {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         label: String,
         #[serde(default)]
         value: String,
     },
     Folder {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         label: String,
         #[serde(default)]
         value: String,
     },
     Hotkey {
+        #[serde(default)]
+        id: Option<String>,
         #[serde(default)]
         label: String,
         #[serde(default)]
@@ -172,10 +184,27 @@ pub enum Row {
     },
     Note {
         #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
         text: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+impl Row {
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Row::Number { id, .. }
+            | Row::Check { id, .. }
+            | Row::Choice { id, .. }
+            | Row::Text { id, .. }
+            | Row::Folder { id, .. }
+            | Row::Hotkey { id, .. }
+            | Row::Note { id, .. } => id.as_deref(),
+            Row::Unknown => None,
+        }
+    }
 }
 
 fn i64_max() -> i64 {
@@ -235,7 +264,7 @@ pub fn row(scope: &AppScope, form: Form, row: &Row, owner: NodeRef<Window>, inpu
         return prefs_row(scope, dark, row, None, owner, inputs, subs);
     }
     let control = match row {
-        Row::Number { label, value, min, max } => {
+        Row::Number { label, value, min, max, .. } => {
             let control = NumericUpDown::el()
                 .value(rustolonia::Decimal::from(*value))
                 .minimum(rustolonia::Decimal::from(*min))
@@ -248,12 +277,12 @@ pub fn row(scope: &AppScope, form: Form, row: &Row, owner: NodeRef<Window>, inpu
             inputs.push(Input::Number(control.clone()));
             labeled(scope, form, label, control.upcast())?
         }
-        Row::Check { label, value } => {
+        Row::Check { label, value, .. } => {
             let control = CheckBox::el().content(label.clone()).checked(Some(*value)).build(scope)?;
             inputs.push(Input::Check(control.clone()));
             control.upcast()
         }
-        Row::Choice { label, choices, value } => {
+        Row::Choice { label, choices, value, .. } => {
             let items: Vec<El<ComboBoxItem>> = choices.iter().map(|choice| ComboBoxItem::el().content(choice.clone())).collect();
             let control = ComboBox::el()
                 .items_iter(items)
@@ -264,28 +293,28 @@ pub fn row(scope: &AppScope, form: Form, row: &Row, owner: NodeRef<Window>, inpu
             inputs.push(Input::Choice(control.clone()));
             labeled(scope, form, label, control.upcast())?
         }
-        Row::Text { label, value } => {
+        Row::Text { label, value, .. } => {
             let control = TextBox::el().text(value.clone()).min_width(130.0).grid_column(1).build(scope)?;
             inputs.push(Input::Text(control.clone()));
             labeled(scope, form, label, control.upcast())?
         }
-        Row::Folder { label, value } => {
+        Row::Folder { label, value, .. } => {
             let path = TextBox::el().text(value.clone()).read_only(true).build(scope)?;
             let title = label.clone();
             let target = path.clone();
             let picker = scope.clone();
-            let choose = on_click(Button::el().content("Choose\u{2026}").margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right), subs, move |_| {
+            let choose = on_click(Button::el().content(jiffshot_i18n::t("common.choose")).margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right), subs, move |_| {
                 pick_folder(&picker, owner, &title, &target);
             });
             let line = DockPanel::el().grid_column(1).child(choose).child(AnyEl::from_control(path.clone())).build(scope)?;
             inputs.push(Input::Text(path));
             labeled(scope, form, label, line.upcast())?
         }
-        Row::Hotkey { label, value, placeholder } => {
+        Row::Hotkey { label, value, placeholder, .. } => {
             let line = hotkey_field(scope, None, value, placeholder, inputs, subs)?;
             labeled(scope, form, label, line.upcast())?
         }
-        Row::Note { text } => TextBlock::el().text(text.clone()).text_wrapping(TextWrapping::Wrap).max_width(380.0).font_size(12.5).build(scope)?.upcast(),
+        Row::Note { text, .. } => TextBlock::el().text(text.clone()).text_wrapping(TextWrapping::Wrap).max_width(380.0).font_size(12.5).build(scope)?.upcast(),
         Row::Unknown => TextBlock::el().build(scope)?.upcast(),
     };
     Ok(control)
@@ -306,7 +335,7 @@ pub fn prefs_row(
     use crate::ui::theme_kit::{solid, surface_for, with_role, ButtonRole};
 
     let control = match row {
-        Row::Number { label, value, min, max } => {
+        Row::Number { label, value, min, max, .. } => {
             let control = NumericUpDown::el()
                 .value(rustolonia::Decimal::from(*value))
                 .minimum(rustolonia::Decimal::from(*min))
@@ -320,7 +349,7 @@ pub fn prefs_row(
             inputs.push(Input::Number(control.clone()));
             prefs_labeled(scope, dark, label, subtitle, control.upcast())?
         }
-        Row::Check { label, value } => {
+        Row::Check { label, value, .. } => {
             let control = ToggleSwitch::el()
                 .checked(Some(*value))
                 .on_content("")
@@ -334,7 +363,7 @@ pub fn prefs_row(
             inputs.push(Input::Switch(control.clone()));
             prefs_labeled(scope, dark, label, subtitle, control.upcast())?
         }
-        Row::Choice { label, choices, value } => {
+        Row::Choice { label, choices, value, .. } => {
             let items: Vec<El<ComboBoxItem>> = choices.iter().map(|choice| ComboBoxItem::el().content(choice.clone())).collect();
             let control = ComboBox::el()
                 .items_iter(items)
@@ -346,7 +375,7 @@ pub fn prefs_row(
             inputs.push(Input::Choice(control.clone()));
             prefs_labeled(scope, dark, label, subtitle, control.upcast())?
         }
-        Row::Text { label, value } => {
+        Row::Text { label, value, .. } => {
             let control = TextBox::el()
                 .text(value.clone())
                 .min_width(210.0)
@@ -357,7 +386,7 @@ pub fn prefs_row(
             inputs.push(Input::Text(control.clone()));
             prefs_labeled(scope, dark, label, subtitle, control.upcast())?
         }
-        Row::Folder { label, value } => {
+        Row::Folder { label, value, .. } => {
             let path = TextBox::el()
                 .text(value.clone())
                 .read_only(true)
@@ -371,7 +400,7 @@ pub fn prefs_row(
             let picker = scope.clone();
             let choose = on_click(
                 with_role(
-                    Button::el().content("Choose\u{2026}").margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right).vertical_alignment(VerticalAlignment::Center),
+                    Button::el().content(jiffshot_i18n::t("common.choose")).margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right).vertical_alignment(VerticalAlignment::Center),
                     dark,
                     ButtonRole::Compact,
                 ),
@@ -387,11 +416,11 @@ pub fn prefs_row(
             inputs.push(Input::Text(path));
             prefs_labeled(scope, dark, label, subtitle, line.upcast())?
         }
-        Row::Hotkey { label, value, placeholder } => {
+        Row::Hotkey { label, value, placeholder, .. } => {
             let line = hotkey_field(scope, Some(dark), value, placeholder, inputs, subs)?;
             prefs_labeled(scope, dark, label, subtitle, line.upcast())?
         }
-        Row::Note { text } => {
+        Row::Note { text, .. } => {
             inputs.push(Input::Nothing);
             Border::el()
                 .padding((16.0, 10.0))
@@ -462,14 +491,14 @@ fn hotkey_field(scope: &AppScope, prefs_dark: Option<Signal<bool>>, value: &str,
     use crate::ui::theme_kit::{with_role, ButtonRole};
 
     let stored = Arc::new(Mutex::new(value.to_owned()));
-    let placeholder = if placeholder.is_empty() { "None".to_owned() } else { placeholder.to_owned() };
+    let placeholder = if placeholder.is_empty() { jiffshot_i18n::t("common.none").to_owned() } else { placeholder.to_owned() };
     let shown = TextBlock::el().text(hotkey_caption(value, &placeholder, false)).build(scope)?;
     let field_el = Button::el()
         .content(AnyEl::from_control(shown.clone()))
         .min_width(if prefs_dark.is_some() { 180.0 } else { 0.0 })
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Left)
-        .tool_tip_tip("Click, then press the keys; Backspace clears");
+        .tool_tip_tip(jiffshot_i18n::t("prefs.hotkey.field_tip"));
     let field_el = match prefs_dark {
         Some(dark) => with_role(field_el, dark, ButtonRole::Compact),
         None => field_el,
@@ -533,7 +562,7 @@ fn hotkey_field(scope: &AppScope, prefs_dark: Option<Signal<bool>>, value: &str,
             pause_hotkeys(false);
         })?);
     }
-    let clear_el = Button::el().content("Clear").margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right);
+    let clear_el = Button::el().content(jiffshot_i18n::t("common.clear")).margin((8.0, 0.0, 0.0, 0.0)).dock_panel_dock(Dock::Right);
     let clear_el = match prefs_dark {
         Some(dark) => with_role(clear_el, dark, ButtonRole::Compact),
         None => clear_el,
@@ -552,10 +581,11 @@ fn hotkey_field(scope: &AppScope, prefs_dark: Option<Signal<bool>>, value: &str,
 /// What a hotkey box shows: the hotkey, what an empty one does, or a
 /// prompt while it records.
 fn hotkey_caption(value: &str, placeholder: &str, recording: bool) -> String {
+    let lang = jiffshot_i18n::language();
     match (value.is_empty(), recording) {
-        (false, _) if cfg!(windows) => value.replace("PrtScn", "Print Screen"),
-        (false, _) => value.to_owned(),
-        (true, true) => "Press the keys\u{2026}".to_owned(),
+        (false, _) if cfg!(windows) => jiffshot_i18n::localize_shortcut(lang, &value.replace("PrtScn", "Print Screen")),
+        (false, _) => jiffshot_i18n::localize_shortcut(lang, value),
+        (true, true) => jiffshot_i18n::t_for(lang, "prefs.hotkey.press_keys").to_owned(),
         (true, false) => placeholder.to_owned(),
     }
 }

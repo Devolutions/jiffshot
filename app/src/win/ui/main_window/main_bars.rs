@@ -1,7 +1,7 @@
 //! The bars along the bottom: the status bar with undo, redo and the zoom
 //! controls, the narration bar, and the video controls.
 
-use super::main_common::{bar, choice_box, command, one_way_toggle, rule, solid, time_text, Ctx, Tone, RED, WHITE};
+use super::main_common::{bar, choice_box_mapped, command, one_way_toggle, rule, solid, time_text, Ctx, Tone, RED, WHITE};
 use super::super::icons::vector as vicons;
 use crate::vm::MainViewModelSink;
 use rustolonia::{Border, Button, CheckBox, Dock, DockPanel, El, FontWeight, Orientation, Path, Signal, Slider, StackPanel, TextAlignment, TextBlock, ToggleButton, VerticalAlignment};
@@ -38,7 +38,7 @@ pub fn status_bar(ctx: &Ctx, zoom: ZoomView) -> El<Border> {
         .minimum(ZOOM_MIN)
         .maximum(ZOOM_MAX)
         .vertical_alignment(VerticalAlignment::Center)
-        .tool_tip_tip("Zoom")
+        .tool_tip_tip(crate::i18n::text("status.zoom"))
         .value(zoom.percent.two_way())
         .on_value_changed(move |args| {
             // Only the user's moves: the canvas's own zoom comes back here too.
@@ -53,23 +53,23 @@ pub fn status_bar(ctx: &Ctx, zoom: ZoomView) -> El<Border> {
         .spacing(2.0)
         .vertical_alignment(VerticalAlignment::Center)
         .visible(move || !s.library_expanded.get())
-        .child(bar(s.document_info.local()).tool_tip_tip("Image size; click to fit it in the window").command(command(s.zoom_fit_enabled.local(), |m| m.zoom_fit())))
+        .child(bar(s.document_info.local()).tool_tip_tip(crate::i18n::text("status.doc_info_tip")).command(command(s.zoom_fit_enabled.local(), |m| m.zoom_fit())))
         .child(rule(theme, (6.0, 4.0)))
-        .child(bar("−").tool_tip_tip(crate::ui::shortcut("Zoom out (Ctrl+−)")).command(command(s.zoom_out_enabled.local(), |m| m.zoom_out())))
+        .child(bar("−").tool_tip_tip(crate::i18n::tip_with_shortcut("status.zoom_out_tip", "Ctrl+−")).command(command(s.zoom_out_enabled.local(), |m| m.zoom_out())))
         .child(zoom_slider)
-        .child(bar("+").tool_tip_tip(crate::ui::shortcut("Zoom in (Ctrl++)")).command(command(s.zoom_in_enabled.local(), |m| m.zoom_in())))
+        .child(bar("+").tool_tip_tip(crate::i18n::tip_with_shortcut("status.zoom_in_tip", "Ctrl++")).command(command(s.zoom_in_enabled.local(), |m| m.zoom_in())))
         .child(TextBlock::el().text(zoom.text).vertical_alignment(VerticalAlignment::Center).width(44.0).text_alignment(TextAlignment::Center).font_size(12.0))
-        .child(bar("Fit").tool_tip_tip(crate::ui::shortcut("Fit to window (Ctrl+Alt+0)")).command(command(s.zoom_fit_enabled.local(), |m| m.zoom_fit())))
-        .child(bar("Actual size").tool_tip_tip(crate::ui::shortcut("100% (Ctrl+0)")).command(command(s.zoom_actual_enabled.local(), |m| m.zoom_actual())))
+        .child(Button::el().content(crate::i18n::text("status.fit")).padding((8.0, 2.0)).min_height(0.0).font_size(12.0).background(solid(super::main_common::TRANSPARENT)).tool_tip_tip(crate::i18n::tip_with_shortcut("status.fit_tip", "Ctrl+Alt+0")).command(command(s.zoom_fit_enabled.local(), |m| m.zoom_fit())))
+        .child(Button::el().content(crate::i18n::text("status.actual_size")).padding((8.0, 2.0)).min_height(0.0).font_size(12.0).background(solid(super::main_common::TRANSPARENT)).tool_tip_tip(crate::i18n::tip_with_shortcut("status.actual_size_tip", "Ctrl+0")).command(command(s.zoom_actual_enabled.local(), |m| m.zoom_actual())))
         .child(rule(theme, (6.0, 4.0)))
         .child(
             ToggleButton::el()
                 .checked(s.show_tray.two_way())
-                .content(TextBlock::el().text(move || if s.show_tray.get() { "Hide Recent ▾" } else { "Show Recent ▴" }))
+                .content(move || crate::i18n::t(if s.show_tray.get() { "status.hide_recent" } else { "status.show_recent" }))
                 .padding((8.0, 2.0))
                 .min_height(0.0)
                 .font_size(12.0)
-                .tool_tip_tip("Show or hide the Recent Captures tray"),
+                .tool_tip_tip(crate::i18n::text("status.recent_tip")),
         );
     let history_icon = |path_data: &'static str| {
         Path::el()
@@ -85,8 +85,8 @@ pub fn status_bar(ctx: &Ctx, zoom: ZoomView) -> El<Border> {
         .orientation(Orientation::Horizontal)
         .spacing(2.0)
         .vertical_alignment(VerticalAlignment::Center)
-        .child(bar(history_icon(vicons::UNDO)).name("UndoButton").tool_tip_tip(crate::ui::shortcut("Undo (Ctrl+Z)")).command(command(s.undo_enabled.local(), |m| m.undo())))
-        .child(bar(history_icon(vicons::REDO)).name("RedoButton").tool_tip_tip(crate::ui::shortcut("Redo (Ctrl+Y)")).command(command(s.redo_enabled.local(), |m| m.redo())));
+        .child(bar(history_icon(vicons::UNDO)).name("UndoButton").automation_properties_name(crate::i18n::text("menu.edit.undo")).tool_tip_tip(crate::i18n::tip_with_shortcut("status.undo_tip", "Ctrl+Z")).command(command(s.undo_enabled.local(), |m| m.undo())))
+        .child(bar(history_icon(vicons::REDO)).name("RedoButton").automation_properties_name(crate::i18n::text("menu.edit.redo")).tool_tip_tip(crate::i18n::tip_with_shortcut("status.redo_tip", "Ctrl+Y")).command(command(s.redo_enabled.local(), |m| m.redo())));
     Border::el()
         .dock_panel_dock(Dock::Bottom)
         .background(theme.brush(Tone::Panel))
@@ -107,9 +107,9 @@ pub fn narration_bar(sink: MainViewModelSink) -> El<Border> {
         StackPanel::el()
             .orientation(Orientation::Horizontal)
             .spacing(10.0)
-            .child(TextBlock::el().text("● Narration").foreground(solid(WHITE)).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center))
-            .child(Button::el().content("Next picture ▶").command(command(sink.narrate_next_enabled.local(), |m| m.narrate_next())))
-            .child(Button::el().content("Finish").command(command(sink.narrate_finish_enabled.local(), |m| m.narrate_finish()))),
+            .child(TextBlock::el().text(crate::i18n::text("status.narration")).foreground(solid(WHITE)).font_weight(FontWeight::DemiBold).vertical_alignment(VerticalAlignment::Center))
+            .child(Button::el().content(crate::i18n::text("status.next_picture")).command(command(sink.narrate_next_enabled.local(), |m| m.narrate_next())))
+            .child(Button::el().content(crate::i18n::text("common.finish")).command(command(sink.narrate_finish_enabled.local(), |m| m.narrate_finish()))),
     )
 }
 
@@ -122,38 +122,43 @@ pub fn video_bar(ctx: &Ctx) -> El<Border> {
         .orientation(Orientation::Horizontal)
         .spacing(8.0)
         .margin((0.0, 6.0, 0.0, 0.0))
-        .child(TextBlock::el().text("GIF").vertical_alignment(VerticalAlignment::Center).foreground(theme.brush(Tone::Muted)))
-        .child(Button::el().content("Export GIF…").command(command(s.export_gif_enabled.local(), |m| m.export_gif())))
+        .child(TextBlock::el().text(crate::i18n::text("video.gif")).vertical_alignment(VerticalAlignment::Center).foreground(theme.brush(Tone::Muted)))
+        .child(Button::el().content(crate::i18n::text("video.export_gif")).command(command(s.export_gif_enabled.local(), |m| m.export_gif())))
         .child(
-            choice_box(theme, || ["Screen recording", "High motion", "Small file", "Custom"].map(String::from).to_vec(), s.gif_preset.local())
-                .vertical_alignment(VerticalAlignment::Center)
-                .min_width(150.0)
-                .tool_tip_tip("GIF frame rate and size"),
+            choice_box_mapped(
+                theme,
+                || ["Screen recording", "High motion", "Small file", "Custom"].map(String::from).to_vec(),
+                s.gif_preset.local(),
+                jiffshot_i18n::gif_preset_name,
+            )
+            .vertical_alignment(VerticalAlignment::Center)
+            .min_width(150.0)
+            .tool_tip_tip(crate::i18n::text("video.gif_preset_tip")),
         )
-        .child(CheckBox::el().content("Loop").checked(s.gif_loop.two_way()).vertical_alignment(VerticalAlignment::Center))
-        .child(CheckBox::el().content("Fade out").checked(s.gif_fade.two_way()).vertical_alignment(VerticalAlignment::Center))
-        .child(CheckBox::el().content("Dither").checked(s.gif_dither.two_way()).vertical_alignment(VerticalAlignment::Center))
-        .child(TextBlock::el().text("Playback").vertical_alignment(VerticalAlignment::Center).margin((12.0, 0.0, 0.0, 0.0)).foreground(theme.brush(Tone::Muted)))
-        .child(one_way_toggle(muted, || super::main_common::call(|m| m.toggle_mute())).content("🔇").tool_tip_tip("Mute playback"))
-        .child(Slider::el().width(90.0).minimum(0.0).maximum(1.0).value(s.video_volume.two_way()).vertical_alignment(VerticalAlignment::Center).tool_tip_tip("Playback volume"));
+        .child(CheckBox::el().content(crate::i18n::text("video.loop")).checked(s.gif_loop.two_way()).vertical_alignment(VerticalAlignment::Center))
+        .child(CheckBox::el().content(crate::i18n::text("video.fade_out")).checked(s.gif_fade.two_way()).vertical_alignment(VerticalAlignment::Center))
+        .child(CheckBox::el().content(crate::i18n::text("video.dither")).checked(s.gif_dither.two_way()).vertical_alignment(VerticalAlignment::Center))
+        .child(TextBlock::el().text(crate::i18n::text("video.playback")).vertical_alignment(VerticalAlignment::Center).margin((12.0, 0.0, 0.0, 0.0)).foreground(theme.brush(Tone::Muted)))
+        .child(one_way_toggle(muted, || super::main_common::call(|m| m.toggle_mute())).content("🔇").tool_tip_tip(crate::i18n::text("video.mute_tip")))
+        .child(Slider::el().width(90.0).minimum(0.0).maximum(1.0).value(s.video_volume.two_way()).vertical_alignment(VerticalAlignment::Center).tool_tip_tip(crate::i18n::text("video.volume_tip")));
     let playback = StackPanel::el()
         .dock_panel_dock(Dock::Left)
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
-        .child(Button::el().content("◀|").tool_tip_tip("Previous frame").command(command(s.prev_frame_enabled.local(), |m| m.prev_frame())))
+        .child(Button::el().content("◀|").tool_tip_tip(crate::i18n::text("video.prev_frame_tip")).command(command(s.prev_frame_enabled.local(), |m| m.prev_frame())))
         .child(Button::el().width(40.0).content(TextBlock::el().text(move || if s.playing.get() { "⏸" } else { "▶" })).command(command(s.play_pause_enabled.local(), |m| m.play_pause())))
-        .child(Button::el().content("|▶").tool_tip_tip("Next frame").command(command(s.next_frame_enabled.local(), |m| m.next_frame())))
+        .child(Button::el().content("|▶").tool_tip_tip(crate::i18n::text("video.next_frame_tip")).command(command(s.next_frame_enabled.local(), |m| m.next_frame())))
         .child(TextBlock::el().vertical_alignment(VerticalAlignment::Center).text(move || format!("{} / {}", time_text(s.video_position.get()), time_text(s.video_duration.get()))));
     let editing = StackPanel::el()
         .dock_panel_dock(Dock::Right)
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
-        .child(Button::el().content("Mark start").tool_tip_tip("Set the selection start at the playhead").command(command(s.set_trim_start_enabled.local(), |m| m.set_trim_start())))
-        .child(Button::el().content("Mark end").tool_tip_tip("Set the selection end at the playhead").command(command(s.set_trim_end_enabled.local(), |m| m.set_trim_end())))
-        .child(Button::el().content("Cut selection").tool_tip_tip("Remove the selected section immediately (Delete). The original is unchanged.").command(command(s.cut_selection_enabled.local(), |m| m.cut_selection())))
-        .child(Button::el().content("↶").tool_tip_tip(crate::ui::shortcut("Undo cut (Ctrl+Z)")).command(command(s.undo_enabled.local(), |m| m.undo())))
-        .child(Button::el().content("↷").tool_tip_tip(crate::ui::shortcut("Redo cut (Ctrl+Y)")).command(command(s.redo_enabled.local(), |m| m.redo())))
-        .child(Button::el().content(TextBlock::el().text(move || if s.video_saving.get() { "Saving…" } else { "Save video" })).enabled(move || !s.video_saving.get()).tool_tip_tip("Save an edited library copy, keeping the original (Ctrl+S)").command(command(s.save_enabled.local(), |m| m.save())));
+        .child(Button::el().content(crate::i18n::text("video.mark_start")).tool_tip_tip(crate::i18n::text("video.mark_start_tip")).command(command(s.set_trim_start_enabled.local(), |m| m.set_trim_start())))
+        .child(Button::el().content(crate::i18n::text("video.mark_end")).tool_tip_tip(crate::i18n::text("video.mark_end_tip")).command(command(s.set_trim_end_enabled.local(), |m| m.set_trim_end())))
+        .child(Button::el().content(crate::i18n::text("video.cut_selection")).tool_tip_tip(crate::i18n::tip_with_shortcut("video.cut_selection_tip", "Delete")).command(command(s.cut_selection_enabled.local(), |m| m.cut_selection())))
+        .child(Button::el().content("↶").tool_tip_tip(crate::i18n::tip_with_shortcut("video.undo_cut_tip", "Ctrl+Z")).command(command(s.undo_enabled.local(), |m| m.undo())))
+        .child(Button::el().content("↷").tool_tip_tip(crate::i18n::tip_with_shortcut("video.redo_cut_tip", "Ctrl+Y")).command(command(s.redo_enabled.local(), |m| m.redo())))
+        .child(Button::el().content(move || crate::i18n::t(if s.video_saving.get() { "video.saving" } else { "video.save_video" })).enabled(move || !s.video_saving.get()).tool_tip_tip(crate::i18n::tip_with_shortcut("video.save_video_tip", "Ctrl+S")).command(command(s.save_enabled.local(), |m| m.save())));
     let timeline = StackPanel::el()
         .child(super::video_timeline::timeline(s, theme))
         .child(TextBlock::el().text(s.video_info).font_size(11.0).foreground(theme.brush(Tone::Muted)));
