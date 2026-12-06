@@ -920,5 +920,7 @@
   "update.not_idle": "Fejezze be az aktuális rögzítést, majd frissítsen újra.",
   "update.done_title": "A Jiffshot frissült",
   "update.done": "Most a(z) {version} verziót használja.",
-  "update.restart_manually": "A(z) {version} verzió telepítve van. Lépjen ki, majd indítsa újra a Jiffshotot a használatához."
+  "update.restart_manually": "A(z) {version} verzió telepítve van. Lépjen ki, majd indítsa újra a Jiffshotot a használatához.",
+  "update.waiting": "A frissítés az aktuális rögzítés befejezése után települ.",
+  "update.rolled_back": "A(z) {version} verzió nem indult el, ezért az előző verzió lett visszaállítva."
 }

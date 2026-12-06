@@ -920,5 +920,7 @@
   "update.not_idle": "Dokončete probíhající snímání nebo nahrávání a poté aktualizujte znovu.",
   "update.done_title": "Jiffshot aktualizován",
   "update.done": "Nyní používáte verzi {version}.",
-  "update.restart_manually": "Verze {version} je nainstalována. Ukončete a znovu spusťte Jiffshot, abyste ji mohli používat."
+  "update.restart_manually": "Verze {version} je nainstalována. Ukončete a znovu spusťte Jiffshot, abyste ji mohli používat.",
+  "update.waiting": "Aktualizace se nainstaluje po dokončení probíhajícího snímání nebo nahrávání.",
+  "update.rolled_back": "Verze {version} se nespustila, proto byla obnovena předchozí verze."
 }

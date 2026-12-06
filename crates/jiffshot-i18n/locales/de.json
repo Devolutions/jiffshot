@@ -920,5 +920,7 @@
   "update.not_idle": "Beenden Sie die aktuelle Aufnahme und versuchen Sie das Update dann erneut.",
   "update.done_title": "Jiffshot aktualisiert",
   "update.done": "Sie verwenden jetzt Version {version}.",
-  "update.restart_manually": "Version {version} ist installiert. Beenden Sie Jiffshot und starten Sie es neu, um sie zu verwenden."
+  "update.restart_manually": "Version {version} ist installiert. Beenden Sie Jiffshot und starten Sie es neu, um sie zu verwenden.",
+  "update.waiting": "Das Update wird installiert, sobald die aktuelle Aufnahme beendet ist.",
+  "update.rolled_back": "Version {version} ließ sich nicht starten, daher wurde die vorherige Version wiederhergestellt."
 }

@@ -920,5 +920,7 @@
   "update.not_idle": "请完成当前的捕获或录制，然后再次更新。",
   "update.done_title": "Jiffshot 已更新",
   "update.done": "你现在使用的是 {version} 版。",
-  "update.restart_manually": "已安装 {version} 版。退出并重新启动 Jiffshot 即可使用。"
+  "update.restart_manually": "已安装 {version} 版。退出并重新启动 Jiffshot 即可使用。",
+  "update.waiting": "当前的捕获或录制结束后将安装更新。",
+  "update.rolled_back": "版本 {version} 未能启动，已恢复为之前的版本。"
 }

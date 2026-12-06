@@ -920,5 +920,7 @@
   "update.not_idle": "Slutför den aktuella inspelningen och uppdatera sedan igen.",
   "update.done_title": "Jiffshot uppdaterat",
   "update.done": "Du kör nu version {version}.",
-  "update.restart_manually": "Version {version} är installerad. Avsluta och starta Jiffshot igen för att använda den."
+  "update.restart_manually": "Version {version} är installerad. Avsluta och starta Jiffshot igen för att använda den.",
+  "update.waiting": "Uppdateringen installeras när den aktuella inspelningen är klar.",
+  "update.rolled_back": "Version {version} startade inte, så den tidigare versionen återställdes."
 }

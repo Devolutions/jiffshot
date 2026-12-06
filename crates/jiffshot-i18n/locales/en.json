@@ -920,5 +920,7 @@
   "update.not_idle": "Finish the current capture or recording, then update again.",
   "update.done_title": "Jiffshot updated",
   "update.done": "You are now running version {version}.",
-  "update.restart_manually": "Version {version} is installed. Quit and start Jiffshot again to use it."
+  "update.restart_manually": "Version {version} is installed. Quit and start Jiffshot again to use it.",
+  "update.waiting": "The update will install when the current capture or recording ends.",
+  "update.rolled_back": "Version {version} did not start, so the previous version was restored."
 }

@@ -920,5 +920,7 @@
   "update.not_idle": "Zakończ bieżące przechwytywanie lub nagrywanie, a następnie zaktualizuj ponownie.",
   "update.done_title": "Jiffshot zaktualizowany",
   "update.done": "Używasz teraz wersji {version}.",
-  "update.restart_manually": "Wersja {version} jest zainstalowana. Zamknij i ponownie uruchom Jiffshot, aby jej używać."
+  "update.restart_manually": "Wersja {version} jest zainstalowana. Zamknij i ponownie uruchom Jiffshot, aby jej używać.",
+  "update.waiting": "Aktualizacja zostanie zainstalowana po zakończeniu bieżącego przechwytywania lub nagrywania.",
+  "update.rolled_back": "Wersja {version} nie uruchomiła się, więc przywrócono poprzednią wersję."
 }

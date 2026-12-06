@@ -920,5 +920,7 @@
   "update.not_idle": "現在のキャプチャまたは録画を終了してから、もう一度更新してください。",
   "update.done_title": "Jiffshot を更新しました",
   "update.done": "バージョン {version} を実行しています。",
-  "update.restart_manually": "バージョン {version} がインストールされました。Jiffshot を終了して再起動すると使用できます。"
+  "update.restart_manually": "バージョン {version} がインストールされました。Jiffshot を終了して再起動すると使用できます。",
+  "update.waiting": "現在のキャプチャまたは録画が終わると、更新がインストールされます。",
+  "update.rolled_back": "バージョン {version} を起動できなかったため、以前のバージョンに戻しました。"
 }

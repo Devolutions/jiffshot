@@ -920,5 +920,7 @@
   "update.not_idle": "Voltooi de huidige opname en werk daarna opnieuw bij.",
   "update.done_title": "Jiffshot bijgewerkt",
   "update.done": "U gebruikt nu versie {version}.",
-  "update.restart_manually": "Versie {version} is geïnstalleerd. Sluit Jiffshot en start het opnieuw om deze te gebruiken."
+  "update.restart_manually": "Versie {version} is geïnstalleerd. Sluit Jiffshot en start het opnieuw om deze te gebruiken.",
+  "update.waiting": "De update wordt geïnstalleerd zodra de huidige opname klaar is.",
+  "update.rolled_back": "Versie {version} startte niet, dus de vorige versie is teruggezet."
 }

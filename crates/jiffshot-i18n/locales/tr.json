@@ -920,5 +920,7 @@
   "update.not_idle": "Geçerli yakalamayı veya kaydı bitirin, ardından yeniden güncelleyin.",
   "update.done_title": "Jiffshot güncellendi",
   "update.done": "Artık {version} sürümünü kullanıyorsunuz.",
-  "update.restart_manually": "{version} sürümü yüklendi. Kullanmak için Jiffshot'tan çıkıp yeniden başlatın."
+  "update.restart_manually": "{version} sürümü yüklendi. Kullanmak için Jiffshot'tan çıkıp yeniden başlatın.",
+  "update.waiting": "Güncelleme, geçerli yakalama veya kayıt bittiğinde yüklenecek.",
+  "update.rolled_back": "{version} sürümü başlatılamadı, bu nedenle önceki sürüm geri yüklendi."
 }

@@ -920,5 +920,7 @@
   "update.not_idle": "Fullfør gjeldende opptak, og oppdater deretter på nytt.",
   "update.done_title": "Jiffshot oppdatert",
   "update.done": "Du kjører nå versjon {version}.",
-  "update.restart_manually": "Versjon {version} er installert. Avslutt og start Jiffshot på nytt for å bruke den."
+  "update.restart_manually": "Versjon {version} er installert. Avslutt og start Jiffshot på nytt for å bruke den.",
+  "update.waiting": "Oppdateringen installeres når gjeldende opptak er ferdig.",
+  "update.rolled_back": "Versjon {version} startet ikke, så den forrige versjonen ble gjenopprettet."
 }

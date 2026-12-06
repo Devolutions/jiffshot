@@ -32,8 +32,12 @@ const LATEST_RELEASE: &str = "https://api.github.com/repos/Devolutions/jiffshot/
 /// The folder, beside the executable, that holds downloads and the files an
 /// update replaced.
 const STAGING: &str = ".jiffshot-update";
-/// Left in [`STAGING`] for the new version to announce the update.
+/// Left in [`STAGING`] for the next start to announce the update: the
+/// version, or [`ROLLED_BACK`] and the version when it failed to start.
 const UPDATED_MARKER: &str = "updated.txt";
+const ROLLED_BACK: &str = "rolled-back";
+/// In an update's folder: the names it installed, for undoing it.
+const INSTALLED_LIST: &str = "installed.txt";
 /// The old executable's hidden command that restarts into the new one.
 const FINISH_FLAG: &str = "--finish-portable-update";
 
@@ -42,6 +46,13 @@ const TICK: Duration = Duration::from_secs(60 * 60);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_JSON: u64 = 1024 * 1024;
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
+/// How long the restart helper waits for the updated process to exit.
+const WAIT_FOR_EXIT: Duration = Duration::from_secs(5 * 60);
+/// A new version that fails within this long of starting is rolled back.
+const STARTUP_GRACE: Duration = Duration::from_secs(20);
+/// While a capture or recording is under way, installing waits and retries.
+const BUSY_RETRY: Duration = Duration::from_secs(30);
+const BUSY_ATTEMPTS: u32 = 20;
 
 /// A check or an install is under way.
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -212,11 +223,22 @@ fn stage_into(release: &Release, work: &Path) -> Result<Staged, String> {
 
     let names = install::extract(&archive, &new)?;
     let _ = std::fs::remove_file(&archive);
+    let rejected = |error: String| format!("The update was rejected: {error}.");
     for name in &names {
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".exe") || lower.ends_with(".dll") {
-            trust::verify_publisher(&new.join(name)).map_err(|error| format!("The update was rejected: {error}."))?;
+            trust::verify_publisher(&new.join(name)).map_err(rejected)?;
         }
+    }
+    // A signed older build relabelled as a newer release must not pass.
+    let file = trust::file_version(&new.join(install::MAIN_EXE)).map_err(rejected)?;
+    if !release.version.matches(file) {
+        let [major, minor, build] = file;
+        return Err(rejected(format!(
+            "its {} is version {major}.{minor}.{build}, not {}",
+            install::MAIN_EXE,
+            release.version
+        )));
     }
     Ok(Staged { version: release.version, work: work.to_path_buf(), new, old: work.join("old"), names })
 }
@@ -232,45 +254,139 @@ fn remove_old_updates(root: &Path) {
     }
 }
 
-/// Handles the old executable's restart command (`FINISH_FLAG <pid> <exe>
+/// Where the restart helper runs from: `<dir>\.jiffshot-update\<update>\old\
+/// jiffshot.exe`, the executable an update replaced.
+#[derive(Debug, PartialEq, Eq)]
+struct Backup {
+    /// The portable folder.
+    dir: PathBuf,
+    /// The update's folder.
+    work: PathBuf,
+    /// The replaced files.
+    old: PathBuf,
+}
+
+impl Backup {
+    /// The backup `exe` sits in, or `None` when it is anywhere else.
+    fn of(exe: &Path) -> Option<Backup> {
+        let old = exe.parent()?;
+        let work = old.parent()?;
+        let staging = work.parent()?;
+        let dir = staging.parent()?;
+        let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+        (named(exe, install::MAIN_EXE) && named(old, "old") && named(staging, STAGING)).then(|| Backup {
+            dir: dir.to_path_buf(),
+            work: work.to_path_buf(),
+            old: old.to_path_buf(),
+        })
+    }
+}
+
+/// Handles the old executable's restart command (`FINISH_FLAG <pid>
 /// <background|open>`): waits for the updated process to exit, then starts
-/// the new executable. `None` for any other command line.
+/// the portable folder's jiffshot.exe, and puts the old files back if it
+/// fails right away. Only runs from an update's backup folder, and starts
+/// nothing but that folder's own executable. `None` for any other command
+/// line.
 pub(crate) fn finish_update_command(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) != Some(FINISH_FLAG) {
         return None;
     }
-    let [_, pid, exe, mode] = args else { return Some(2) };
+    let [_, pid, mode] = args else { return Some(2) };
     let Ok(pid) = pid.parse::<u32>() else { return Some(2) };
-    wait_for_exit(pid, Duration::from_secs(60));
-    let exe = PathBuf::from(exe);
-    let mut command = std::process::Command::new(&exe);
-    if mode == "background" {
+    let Some(backup) = std::env::current_exe().ok().as_deref().and_then(Backup::of) else {
+        jiffshot_workflow::log("Ignored a restart request from outside an update's backup folder.");
+        return Some(2);
+    };
+    if !wait_for_exit(pid, WAIT_FOR_EXIT) {
+        // Starting now would race the old process; the next start runs the
+        // new version anyway.
+        jiffshot_workflow::log("Jiffshot did not exit after updating; start it again to finish.");
+        return Some(1);
+    }
+    let background = mode == "background";
+    let exe = backup.dir.join(install::MAIN_EXE);
+    let child = match start_jiffshot(&exe, background) {
+        Ok(child) => child,
+        Err(error) => {
+            jiffshot_workflow::log(&format!("Could not start the updated Jiffshot: {error}"));
+            return roll_back(&backup, background, &error.to_string());
+        }
+    };
+    match early_exit(child, STARTUP_GRACE) {
+        Some(code) if code != 0 => roll_back(&backup, background, &format!("it exited with code 0x{code:08X}")),
+        _ => Some(0),
+    }
+}
+
+fn start_jiffshot(exe: &Path, background: bool) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(exe);
+    if background {
         command.arg("--background");
     }
     if let Some(dir) = exe.parent() {
         command.current_dir(dir);
     }
-    match command.spawn() {
-        Ok(_) => Some(0),
+    command.spawn()
+}
+
+/// The exit code of `child` if it exits within `grace`.
+fn early_exit(mut child: std::process::Child, grace: Duration) -> Option<u32> {
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.code().unwrap_or(-1) as u32),
+            Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Puts the replaced files back after the new version failed to start, and
+/// starts the restored version, which announces the rollback.
+fn roll_back(backup: &Backup, background: bool, why: &str) -> Option<i32> {
+    let marker = backup.dir.join(STAGING).join(UPDATED_MARKER);
+    let version = std::fs::read_to_string(&marker).unwrap_or_default().trim().to_owned();
+    let names: Vec<String> = std::fs::read_to_string(backup.work.join(INSTALLED_LIST))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    jiffshot_workflow::log(&format!("Jiffshot {version} failed to start ({why}); restoring the previous version."));
+    if names.is_empty() {
+        jiffshot_workflow::log("The update's file list is missing; the previous version stays in the backup folder.");
+        return Some(1);
+    }
+    if let Err(error) = install::restore(&backup.dir, &backup.old, &backup.work.join("failed"), &names) {
+        jiffshot_workflow::log(&format!("Could not fully restore the previous version: {error}"));
+        return Some(1);
+    }
+    let _ = std::fs::write(&marker, format!("{ROLLED_BACK} {version}"));
+    match start_jiffshot(&backup.dir.join(install::MAIN_EXE), background) {
+        Ok(_) => Some(1),
         Err(error) => {
-            jiffshot_workflow::log(&format!("Could not start the updated Jiffshot: {error}"));
+            jiffshot_workflow::log(&format!("Could not start the restored Jiffshot: {error}"));
             Some(1)
         }
     }
 }
 
-fn wait_for_exit(pid: u32, timeout: Duration) {
-    use windows_sys::Win32::Foundation::CloseHandle;
+/// Waits up to `timeout` for process `pid` to exit; true once it has (or
+/// when it is already gone).
+fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 
     // SAFETY: the handle is checked and closed; waiting has no other effect.
     unsafe {
         let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if process.is_null() {
-            return;
+            return true;
         }
-        WaitForSingleObject(process, timeout.as_millis() as u32);
+        let waited = WaitForSingleObject(process, timeout.as_millis() as u32);
         CloseHandle(process);
+        waited == WAIT_OBJECT_0
     }
 }
 
@@ -294,7 +410,7 @@ pub(crate) fn start(scope: AppScope) {
     let waiter = scope.clone();
     let spawned = scope.spawn(async move {
         let mut delay = FIRST_CHECK;
-        let mut last_check: Option<Instant> = None;
+        let mut first = true;
         loop {
             match waiter.delay(delay) {
                 Ok(wait) => {
@@ -308,20 +424,20 @@ pub(crate) fn start(scope: AppScope) {
                 }
             }
             delay = TICK;
-            if last_check.is_none() {
+            if std::mem::take(&mut first) {
                 if let Some(dir) = folder() {
                     let root = dir.join(STAGING);
                     std::thread::spawn(move || remove_old_updates(&root));
                 }
             }
-            let automatic = crate::app::with(|app| app.settings.updates.automatic).unwrap_or(false);
-            if !automatic || last_check.is_some_and(|at| at.elapsed() < CHECK_EVERY) {
+            let due = crate::app::with(|app| {
+                let updates = &app.settings.updates;
+                updates.automatic && check_due(updates.last_check, unix_now())
+            });
+            if due != Some(true) || BUSY.swap(true, Ordering::AcqRel) {
                 continue;
             }
-            if BUSY.swap(true, Ordering::AcqRel) {
-                continue;
-            }
-            last_check = Some(Instant::now());
+            record_check();
             let poster = waiter.clone();
             let thread = std::thread::Builder::new().name("jiffshot-update-check".into()).spawn(move || {
                 let result = newer_release();
@@ -345,6 +461,29 @@ pub(crate) fn start(scope: AppScope) {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Whether an automatic check is due, given when the last one started. A
+/// clock set back past the last check counts as due.
+fn check_due(last: Option<u64>, now: u64) -> bool {
+    last.is_none_or(|at| now < at || now - at >= CHECK_EVERY.as_secs())
+}
+
+/// Saves that a check starts now, so restarts wait a day before the next.
+fn record_check() {
+    crate::app::with(|app| {
+        app.settings.updates.last_check = Some(unix_now());
+        if let Err(error) = app.settings.try_save() {
+            jiffshot_workflow::log(&format!("Could not save the update check time: {error}"));
+        }
+    });
+}
+
 fn announce(version: Version) {
     let mut announced = ANNOUNCED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if announced.is_some_and(|seen| seen >= version) {
@@ -363,7 +502,15 @@ fn announce_finished_update(root: &Path) {
     let marker = root.join(UPDATED_MARKER);
     let Ok(text) = std::fs::read_to_string(&marker) else { return };
     let _ = std::fs::remove_file(&marker);
-    if Version::parse(text.trim()) == Some(Version::current()) {
+    if let Some(failed) = text.trim().strip_prefix(ROLLED_BACK) {
+        let failed = failed.trim();
+        jiffshot_workflow::log(&format!("Jiffshot {failed} failed to start; {} was restored.", Version::current()));
+        toast(
+            jiffshot_i18n::t("update.install_failed"),
+            &jiffshot_i18n::tf("update.rolled_back", &[("version", failed)]),
+            true,
+        );
+    } else if Version::parse(text.trim()) == Some(Version::current()) {
         let version = Version::current().to_string();
         jiffshot_workflow::log(&format!("Jiffshot was updated to {version}."));
         toast(
@@ -384,6 +531,7 @@ pub(crate) fn check_now(scope: &AppScope) {
         toast(jiffshot_i18n::t("update.title"), jiffshot_i18n::t("update.busy"), false);
         return;
     }
+    record_check();
     let poster = scope.clone();
     let offer_scope = scope.clone();
     let thread = std::thread::Builder::new().name("jiffshot-update-check".into()).spawn(move || {
@@ -449,7 +597,7 @@ fn install(scope: &AppScope, release: Release) {
         let staged = stage(&release);
         let ui = poster.clone();
         post(&poster, move || match staged {
-            Ok(staged) => hand_off(&ui, staged),
+            Ok(staged) => hand_off(&ui, staged, 0),
             Err(error) => fail(error, false),
         });
     });
@@ -468,12 +616,14 @@ fn fail(error: String, handed_off: bool) {
 }
 
 /// Waits for the capture side to be idle (and holds new captures off), then
-/// applies `staged` on the UI thread.
-fn hand_off(scope: &AppScope, staged: Staged) {
+/// applies `staged` on the UI thread. `attempt` counts the earlier tries
+/// that found a capture under way.
+fn hand_off(scope: &AppScope, staged: Staged, attempt: u32) {
     let staged = std::sync::Arc::new(Mutex::new(Some(staged)));
     let take = |slot: &Mutex<Option<Staged>>| slot.lock().ok().and_then(|mut s| s.take());
     let (ready, busy) = (staged.clone(), staged.clone());
     let (ready_scope, busy_scope) = (scope.clone(), scope.clone());
+    let retry_scope = scope.clone();
     let requested = jiffshot_workflow::request_update_handoff_or(
         move || {
             let returned = ready_scope.post(move || {
@@ -490,9 +640,8 @@ fn hand_off(scope: &AppScope, staged: Staged) {
         move || {
             post(&busy_scope, move || {
                 if let Some(staged) = take(&busy) {
-                    let _ = std::fs::remove_dir_all(&staged.work);
+                    retry_hand_off(&retry_scope, staged, attempt);
                 }
-                fail(jiffshot_i18n::t("update.not_idle").to_owned(), false);
             })
         },
     );
@@ -500,6 +649,43 @@ fn hand_off(scope: &AppScope, staged: Staged) {
         // No capture engine to hold off: apply right away.
         if let Some(staged) = take(&staged) {
             apply_now(staged, false);
+        }
+    }
+}
+
+/// A capture or recording is under way: tries the hand-off again shortly,
+/// and gives up after [`BUSY_ATTEMPTS`] tries.
+fn retry_hand_off(scope: &AppScope, staged: Staged, attempt: u32) {
+    let give_up = |staged: Staged, error: String| {
+        let _ = std::fs::remove_dir_all(&staged.work);
+        fail(error, false);
+    };
+    if attempt + 1 >= BUSY_ATTEMPTS {
+        return give_up(staged, jiffshot_i18n::t("update.not_idle").to_owned());
+    }
+    if attempt == 0 {
+        toast(jiffshot_i18n::t("update.title"), jiffshot_i18n::t("update.waiting"), false);
+    }
+    let wait = match scope.delay(BUSY_RETRY) {
+        Ok(wait) => wait,
+        Err(error) => return give_up(staged, error.to_string()),
+    };
+    let again = scope.clone();
+    let slot = std::sync::Arc::new(Mutex::new(Some(staged)));
+    let pending = slot.clone();
+    let spawned = scope.spawn(async move {
+        let Some(staged) = pending.lock().ok().and_then(|mut s| s.take()) else { return };
+        if wait.await.is_ok() {
+            hand_off(&again, staged, attempt + 1);
+        } else {
+            // The app is closing: drop the download quietly.
+            let _ = std::fs::remove_dir_all(&staged.work);
+            BUSY.store(false, Ordering::Release);
+        }
+    });
+    if let Err(error) = spawned {
+        if let Some(staged) = slot.lock().ok().and_then(|mut s| s.take()) {
+            give_up(staged, error.to_string());
         }
     }
 }
@@ -522,6 +708,12 @@ fn apply_now(staged: Staged, handed_off: bool) {
         None => return fail("the app is not available".into(), handed_off),
     }
     let background = crate::app::with(|app| app.is_editor_hidden()).unwrap_or(true);
+    // The restart helper undoes the update from this list if the new
+    // version fails to start.
+    if let Err(error) = std::fs::write(staged.work.join(INSTALLED_LIST), staged.names.join("\n")) {
+        let _ = std::fs::remove_dir_all(&staged.work);
+        return fail(format!("Could not save the update's file list: {error}"), handed_off);
+    }
     if let Err(error) = install::replace(dir, &staged.new, &staged.old, &staged.names) {
         let _ = std::fs::remove_dir_all(&staged.work);
         return fail(error, handed_off);
@@ -535,7 +727,6 @@ fn apply_now(staged: Staged, handed_off: bool) {
     let restart = std::process::Command::new(staged.old.join(install::MAIN_EXE))
         .arg(FINISH_FLAG)
         .arg(std::process::id().to_string())
-        .arg(dir.join(install::MAIN_EXE))
         .arg(if background { "background" } else { "open" })
         .current_dir(dir)
         .spawn();
@@ -551,4 +742,44 @@ fn apply_now(staged: Staged, handed_off: bool) {
         return;
     }
     crate::app::with(|app| app.exit());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_restart_helper_only_runs_from_an_update_backup() {
+        let exe = Path::new(r"D:\Tools\Jiffshot\.jiffshot-update\0.12.0-1700000000000\old\jiffshot.exe");
+        assert_eq!(
+            Backup::of(exe),
+            Some(Backup {
+                dir: PathBuf::from(r"D:\Tools\Jiffshot"),
+                work: PathBuf::from(r"D:\Tools\Jiffshot\.jiffshot-update\0.12.0-1700000000000"),
+                old: PathBuf::from(r"D:\Tools\Jiffshot\.jiffshot-update\0.12.0-1700000000000\old"),
+            })
+        );
+        assert!(Backup::of(Path::new(r"D:\Tools\Jiffshot\.JIFFSHOT-UPDATE\u\OLD\Jiffshot.exe")).is_some());
+        for elsewhere in [
+            r"D:\Tools\Jiffshot\jiffshot.exe",
+            r"D:\Tools\Jiffshot\.jiffshot-update\u\new\jiffshot.exe",
+            r"D:\Tools\Jiffshot\.jiffshot-update\u\old\other.exe",
+            r"D:\Tools\Jiffshot\elsewhere\u\old\jiffshot.exe",
+            r"old\jiffshot.exe",
+        ] {
+            assert_eq!(Backup::of(Path::new(elsewhere)), None, "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn automatic_checks_wait_a_day_across_restarts() {
+        let day = CHECK_EVERY.as_secs();
+        let now = 1_800_000_000;
+        assert!(check_due(None, now));
+        assert!(!check_due(Some(now - 60), now));
+        assert!(!check_due(Some(now - day + 1), now));
+        assert!(check_due(Some(now - day), now));
+        // A clock set back past the last check does not block checks.
+        assert!(check_due(Some(now + 3600), now));
+    }
 }

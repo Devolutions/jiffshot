@@ -108,6 +108,34 @@ pub(crate) fn replace(dir: &Path, staged: &Path, backup: &Path, names: &[String]
     Ok(())
 }
 
+/// Puts back the files a finished [`replace`] moved to `backup`, moving the
+/// installed `names` to `failed`. Goes through every name even when one
+/// fails, and reports what could not be restored.
+pub(crate) fn restore(dir: &Path, backup: &Path, failed: &Path, names: &[String]) -> Result<(), String> {
+    fs::create_dir_all(failed).map_err(|error| format!("Could not prepare {}: {error}", failed.display()))?;
+    let mut problems = Vec::new();
+    for name in names.iter().filter(|name| valid_entry_name(name)) {
+        let target = dir.join(name);
+        if target.is_file() {
+            if let Err(error) = fs::rename(&target, failed.join(name)) {
+                problems.push(format!("could not remove the new {name}: {error}"));
+                continue;
+            }
+        }
+        let old = backup.join(name);
+        if old.is_file() {
+            if let Err(error) = fs::rename(&old, &target) {
+                problems.push(format!("could not restore {name}: {error}"));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
 /// Undoes the moves in `done` (newest first) and returns `error`, extended
 /// with anything that could not be restored.
 fn rollback(dir: &Path, staged: &Path, backup: &Path, done: &[(&str, bool)], mut error: String) -> String {
@@ -253,6 +281,27 @@ mod tests {
         assert_eq!(read(&dir.join("jiffshot.exe")), "old exe");
         assert_eq!(read(&dir.join("jiffshot-cli.exe")), "old cli");
         assert_eq!(read(&staged.join("jiffshot.exe")), "new exe");
+    }
+
+    #[test]
+    fn restore_undoes_a_finished_replace() {
+        let temp = TempDir::new("restore");
+        let (dir, staged, backup, failed) =
+            (temp.0.join("app"), temp.0.join("new"), temp.0.join("old"), temp.0.join("failed"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(dir.join("jiffshot.exe"), "old exe").unwrap();
+        fs::write(staged.join("jiffshot.exe"), "new exe").unwrap();
+        fs::write(staged.join("added.dll"), "added").unwrap();
+        let names = vec!["jiffshot.exe".to_owned(), "added.dll".to_owned(), "..\\escape".to_owned()];
+        replace(&dir, &staged, &backup, &names[..2]).unwrap();
+
+        restore(&dir, &backup, &failed, &names).unwrap();
+
+        assert_eq!(read(&dir.join("jiffshot.exe")), "old exe");
+        assert!(!dir.join("added.dll").exists());
+        assert_eq!(read(&failed.join("jiffshot.exe")), "new exe");
+        assert_eq!(read(&failed.join("added.dll")), "added");
     }
 
     #[test]

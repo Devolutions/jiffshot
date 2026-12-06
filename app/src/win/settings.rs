@@ -59,11 +59,15 @@ pub struct Settings {
 pub struct UpdatePrefs {
     /// Look for a newer release on GitHub once a day.
     pub automatic: bool,
+    /// When the last check started, in seconds since the Unix epoch, so
+    /// restarts do not check again before a day has passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<u64>,
 }
 
 impl Default for UpdatePrefs {
     fn default() -> UpdatePrefs {
-        UpdatePrefs { automatic: true }
+        UpdatePrefs { automatic: true, last_check: None }
     }
 }
 

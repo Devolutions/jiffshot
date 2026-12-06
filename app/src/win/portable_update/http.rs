@@ -125,7 +125,11 @@ pub(crate) fn get(url: &str, accept: &str, max: u64, mut sink: impl FnMut(&[u8])
             return Err(last_error("Reading the response status"));
         }
         if status != 200 {
-            let hint = if status == 403 || status == 429 { " (GitHub's rate limit; try again later)" } else { "" };
+            let hint = match status {
+                403 | 429 => " (GitHub's rate limit; try again later)",
+                407 => " (the proxy asks for a sign-in, which the updater does not support)",
+                _ => "",
+            };
             return Err(format!("{host} answered HTTP {status}{hint}"));
         }
         let mut buffer = vec![0u8; 64 * 1024];

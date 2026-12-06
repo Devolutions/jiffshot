@@ -43,6 +43,11 @@ impl Version {
     pub(crate) fn current() -> Version {
         Version::parse(env!("CARGO_PKG_VERSION")).expect("the package version is X.Y.Z")
     }
+
+    /// Whether a file version's first three fields are this version.
+    pub(crate) fn matches(&self, file: [u16; 3]) -> bool {
+        [self.major, self.minor, self.patch] == file.map(u32::from)
+    }
 }
 
 impl fmt::Display for Version {
@@ -185,6 +190,9 @@ mod tests {
             assert_eq!(Version::parse(bad), None, "{bad:?}");
         }
         assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
+        assert!(v("0.10.0").matches([0, 10, 0]));
+        assert!(!v("0.10.0").matches([0, 9, 0]));
+        assert!(!v("99.0.0").matches([0, 10, 0]));
     }
 
     #[test]
