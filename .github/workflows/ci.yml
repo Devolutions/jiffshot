@@ -391,7 +391,10 @@ jobs:
         run: cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host
 
       - name: Test Linux editor selection
+        env:
+          JIFFSHOT_GUI_TRACE: ${{ runner.temp }}/gui-trace/selection
         run: |
+          mkdir -p "$JIFFSHOT_GUI_TRACE"
           dbus-run-session -- pwsh -NoProfile -File app/tests/linux_selection_e2e.ps1 \
             -Binary target/release/jiffshot -RuntimeDir target/release
 
@@ -406,8 +409,10 @@ jobs:
         shell: bash
         env:
           RUSTOLONIA_HOST_DIR: ${{ env.RUSTOLONIA_STATIC_HOST_DIR }}
+          JIFFSHOT_GUI_TRACE: ${{ runner.temp }}/gui-trace/static-host
         run: |
           set -euo pipefail
+          mkdir -p "$JIFFSHOT_GUI_TRACE"
           cargo build --release --locked -p jiffshot --features static-host --target-dir target/static-host
           root="$RUNNER_TEMP/jiffshot-static-host"
           mkdir -p "$root"
@@ -433,6 +438,14 @@ jobs:
           fi
           dbus-run-session -- pwsh -NoLogo -NoProfile -File app/tests/linux_selection_e2e.ps1 \
             -Binary "$root/jiffshot" -RuntimeDir "$root" -WithoutOcr
+
+      - name: Upload Linux GUI test screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jiffshot-linux-${{ matrix.arch }}-gui-trace
+          path: ${{ runner.temp }}/gui-trace
+          if-no-files-found: ignore
 
       - name: Package Ubuntu tar.gz and DEB
         run: pwsh -NoProfile -File package/linux/build.ps1 -Arch "${{ matrix.arch }}" -Format tar.gz,deb -StaticHost
