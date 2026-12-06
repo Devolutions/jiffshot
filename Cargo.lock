@@ -4100,7 +4100,7 @@ dependencies = [
 [[package]]
 name = "rustolonia"
 version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#fab756c9f07c0a7c2d04dbfc25224bdb09560d45"
+source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#c5cca044d6a1537e41e3dc835abb7065a735df12"
 dependencies = [
  "rustolonia-host",
  "rustolonia-macros",
@@ -4110,7 +4110,7 @@ dependencies = [
 [[package]]
 name = "rustolonia-core"
 version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#fab756c9f07c0a7c2d04dbfc25224bdb09560d45"
+source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#c5cca044d6a1537e41e3dc835abb7065a735df12"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4132,7 +4132,7 @@ dependencies = [
 [[package]]
 name = "rustolonia-host"
 version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#fab756c9f07c0a7c2d04dbfc25224bdb09560d45"
+source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#c5cca044d6a1537e41e3dc835abb7065a735df12"
 dependencies = [
  "rfd",
  "rustolonia-core",
@@ -4144,12 +4144,12 @@ dependencies = [
 [[package]]
 name = "rustolonia-macros"
 version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#fab756c9f07c0a7c2d04dbfc25224bdb09560d45"
+source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#c5cca044d6a1537e41e3dc835abb7065a735df12"
 
 [[package]]
 name = "rustolonia-sys"
 version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#fab756c9f07c0a7c2d04dbfc25224bdb09560d45"
+source = "git+https://github.com/Devolutions/rustolonia?branch=claude%2Favalonia-rust-port-8ddc37#c5cca044d6a1537e41e3dc835abb7065a735df12"
 dependencies = [
  "dirs",
  "flate2",
