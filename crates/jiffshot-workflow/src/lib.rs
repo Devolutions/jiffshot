@@ -233,9 +233,22 @@ pub fn cancel_update_handoff() {
 
 #[cfg(windows)]
 pub fn request_update_handoff(callback: impl FnOnce() + Send + 'static) -> bool {
+    request_update_handoff_or(callback, || {})
+}
+
+/// Like [`request_update_handoff`], but runs `busy` (on the capture thread)
+/// when the capture side is not idle enough to hand off. False when the
+/// capture side is not running.
+#[cfg(windows)]
+pub fn request_update_handoff_or(
+    callback: impl FnOnce() + Send + 'static,
+    busy: impl FnOnce() + Send + 'static,
+) -> bool {
     post_capture_thread(move || {
         if tray::begin_update_handoff() {
             callback();
+        } else {
+            busy();
         }
     })
 }

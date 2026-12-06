@@ -153,6 +153,7 @@ fn row_subtitle(tab_id: &str, row: &parts::Row) -> Option<&'static str> {
         Some("hotkey_capture") => Some("prefs.sub.hotkey_capture"),
         Some("hotkey_fullscreen") => Some("prefs.sub.hotkey_fullscreen"),
         Some("hotkey_repeat") => Some("prefs.sub.hotkey_repeat"),
+        Some("auto_update") => Some("prefs.sub.auto_update"),
         _ => None,
     } {
         return Some(jiffshot_i18n::t(key));
@@ -247,6 +248,7 @@ fn group_tab_rows(tab_id: &str, rows: &[parts::Row]) -> Vec<CardGroup> {
             CardGroup { heading: jiffshot_i18n::t("prefs.group.capture_presets"), indices: (6..len).collect() },
         ],
         "hotkeys" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.global_shortcuts"), indices: (0..len).collect() }],
+        "updates" => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.updates"), indices: (0..len).collect() }],
         _ => vec![CardGroup { heading: jiffshot_i18n::t("prefs.group.settings"), indices: (0..len).collect() }],
     }
 }

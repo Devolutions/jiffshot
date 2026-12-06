@@ -49,6 +49,22 @@ pub struct Settings {
     pub toolbar: Vec<String>,
     /// Files opened lately, newest first.
     pub recent: Vec<PathBuf>,
+    /// The portable build's update checks (Windows).
+    pub updates: UpdatePrefs,
+}
+
+/// The portable build's self-update choices, kept between sessions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatePrefs {
+    /// Look for a newer release on GitHub once a day.
+    pub automatic: bool,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> UpdatePrefs {
+        UpdatePrefs { automatic: true }
+    }
 }
 
 /// Default shared color theme when no preference has been saved yet:

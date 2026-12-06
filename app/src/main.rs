@@ -83,6 +83,8 @@ mod ui;
 
 #[cfg(windows)]
 pub(crate) use win::drag_out;
+#[cfg(windows)]
+pub(crate) use win::portable_update;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use win::{
     app, capture_window, library, ocr, prefs, settings, share, tray, video, vm, vm_support,

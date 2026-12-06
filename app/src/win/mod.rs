@@ -8,6 +8,8 @@ pub(crate) mod library;
 mod main;
 #[cfg(windows)]
 pub(crate) mod msix_update;
+#[cfg(windows)]
+pub(crate) mod portable_update;
 pub(crate) mod ocr;
 pub(crate) mod prefs;
 pub(crate) mod settings;

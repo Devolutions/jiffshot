@@ -622,6 +622,76 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
     Ok(window)
 }
 
+/// Offers the portable build's update to `latest` over `owner`; `done` runs
+/// on the UI thread with whether the user chose to update now.
+#[cfg(windows)]
+pub fn update_available(
+    scope: &AppScope,
+    owner: &Window,
+    current: &str,
+    latest: &str,
+    notes_url: &str,
+    done: impl FnOnce(bool) + 'static,
+) -> Result<()> {
+    let reactive = ReactiveScope::new();
+    let subs = Subscriptions::default();
+    let built = reactive.run(|| {
+        let dark = Signal::new(parts::dark_theme(scope));
+        let body = StackPanel::new()?;
+        body.set_spacing(6.0)?;
+        body.set_max_width(420.0)?;
+        let children = body.children()?;
+        children.add(
+            TextBlock::el()
+                .text(jiffshot_i18n::tf("update.available", &[("version", latest)]))
+                .font_size(14.0)
+                .font_weight(FontWeight::DemiBold)
+                .text_wrapping(TextWrapping::Wrap)
+                .foreground(move || solid(surface_for(dark.get()).text))
+                .build(scope)?,
+        )?;
+        children.add(
+            TextBlock::el()
+                .text(jiffshot_i18n::tf("update.current", &[("version", current)]))
+                .font_size(12.5)
+                .foreground(move || solid(surface_for(dark.get()).secondary_text))
+                .build(scope)?,
+        )?;
+        children.add(note(scope, dark, jiffshot_i18n::t("update.available_detail"))?)?;
+        let url = notes_url.to_owned();
+        let content = StackPanel::el()
+            .orientation(Orientation::Horizontal)
+            .spacing(6.0)
+            .child(TextBlock::el().text(jiffshot_i18n::t("update.release_notes").to_owned()).vertical_alignment(VerticalAlignment::Center))
+            .child(
+                Path::el()
+                    .width(13.0)
+                    .height(13.0)
+                    .data(vicons::EXTERNAL_LINK)
+                    .stroke(move || Some(solid(surface_for(dark.get()).accent_text)))
+                    .stroke_thickness(1.4)
+                    .vertical_alignment(VerticalAlignment::Center),
+            );
+        let link = with_role(Button::el().content(content).tool_tip_tip(url.clone()).margin((0.0, 6.0, 0.0, 0.0)), dark, ButtonRole::Link).build(scope)?;
+        subs.keep(link.subscribe_click(move |_| {
+            if let Err(error) = crate::winutil::open_url(&url) {
+                eprintln!("Could not open {url}: {error}");
+            }
+        })?);
+        children.add(link)?;
+        frame(scope, jiffshot_i18n::t("update.title"), dark, &body, Some(jiffshot_i18n::t("update.install")), &subs)
+    });
+    let dialog = match built {
+        Ok(dialog) => dialog,
+        Err(error) => {
+            subs.clear();
+            reactive.dispose();
+            return Err(error);
+        }
+    };
+    ask(scope, owner, &dialog, subs, reactive, done)
+}
+
 /// Shows the About dialog over `owner`.
 pub fn about(scope: &AppScope, owner: &Window) -> Result<()> {
     let reactive = ReactiveScope::new();

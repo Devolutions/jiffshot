@@ -39,6 +39,7 @@ const PREFERENCES: u32 = 28;
 const EXIT: u32 = 29;
 const RECENT_SUBMENU: u32 = 30;
 const MORE_MODES_SUBMENU: u32 = 31;
+const CHECK_UPDATES: u32 = 32;
 const RECENT: u32 = 100;
 
 fn schedule_header(paused: bool) -> &'static str {
@@ -105,7 +106,7 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
             .map(|(i, uri)| TrayMenuItem::command(RECENT + i as u32, recent_header(uri)))
             .collect()
     };
-    vec![
+    let mut items = vec![
         TrayMenuItem::command(CAPTURE, jiffshot_i18n::t("tray.capture")),
         TrayMenuItem::command(CAPTURE_DELAYED, jiffshot_i18n::t("tray.capture_delayed")),
         TrayMenuItem::command(CAPTURE_SCREEN, jiffshot_i18n::t("tray.capture_screen")),
@@ -151,9 +152,14 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
         check(RUN_AT_STARTUP),
         TrayMenuItem::command(OPEN_LIBRARY_FOLDER, jiffshot_i18n::t("tray.open_library")),
         TrayMenuItem::command(PREFERENCES, jiffshot_i18n::t("tray.preferences")),
-        TrayMenuItem::Separator,
-        TrayMenuItem::command(EXIT, jiffshot_i18n::t("tray.exit")),
-    ]
+    ];
+    #[cfg(windows)]
+    if crate::portable_update::is_portable() {
+        items.push(TrayMenuItem::command(CHECK_UPDATES, jiffshot_i18n::t("tray.check_updates")));
+    }
+    items.push(TrayMenuItem::Separator);
+    items.push(TrayMenuItem::command(EXIT, jiffshot_i18n::t("tray.exit")));
+    items
 }
 
 fn clicked(binding: &TrayBinding, event: TrayEvent) {
@@ -207,6 +213,7 @@ fn clicked(binding: &TrayBinding, event: TrayEvent) {
         RECORD_VIDEO => m.record_video(),
         OPEN_LIBRARY_FOLDER => m.open_library_folder(),
         PREFERENCES => m.preferences(),
+        CHECK_UPDATES => m.check_for_updates(),
         EXIT => m.exit(),
         _ => Ok(()),
     });

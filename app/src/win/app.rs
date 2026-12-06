@@ -272,7 +272,7 @@ pub fn schedule_sync() {
 }
 
 /// The UI thread's scope, once the app runs.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn scope() -> Option<AppScope> {
     SCOPE.lock().unwrap().clone()
 }
@@ -3025,6 +3025,23 @@ impl App {
     pub(crate) fn prepare_for_auto_update(&mut self) -> std::result::Result<(), String> {
         if !self.is_idle_for_auto_update()? {
             return Err("the app is no longer idle".into());
+        }
+        self.autosave_checked()
+    }
+
+    /// Readies the editor for the portable updater to replace Jiffshot's
+    /// files and restart: no narration or video export may be running, and
+    /// the document's edits are saved.
+    #[cfg(windows)]
+    pub(crate) fn prepare_for_portable_update(&mut self) -> std::result::Result<(), String> {
+        if self.exiting {
+            return Err("Jiffshot is closing.".into());
+        }
+        if self.narration.is_some() || self.narration_request.is_some() {
+            return Err("Finish or cancel narration, then update again.".into());
+        }
+        if self.opening.is_some() || crate::video::pending_work() {
+            return Err("Wait for the file being opened or the video export to finish, then update again.".into());
         }
         self.autosave_checked()
     }
