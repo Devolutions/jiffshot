@@ -193,6 +193,13 @@ impl TrayViewModel for TrayModel {
         crate::app::post(|app| app.open_prefs("capture"));
         Ok(())
     }
+    #[cfg(windows)]
+    fn check_for_updates(&mut self) -> Result<()> {
+        if let Some(scope) = crate::app::scope() {
+            crate::portable_update::check_now(&scope);
+        }
+        Ok(())
+    }
     fn open_recent_capture(&mut self, value: String) -> Result<()> {
         crate::app::post(move |app| {
             app.show_editor();

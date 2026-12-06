@@ -380,16 +380,22 @@ fn help_menu(ctx: &Ctx) -> MenuEntry {
     let shortcuts = ctx.scope.clone();
     #[cfg(not(target_os = "macos"))]
     let about = ctx.scope.clone();
-    submenu_key(
-        "menu.help",
-        vec![
-            item_key("menu.help.shortcuts", act(move || with_owner(&shortcuts, dialogs::keyboard_shortcuts)), Some("F1")),
-            #[cfg(not(target_os = "macos"))]
-            sep(),
-            #[cfg(not(target_os = "macos"))]
-            item_key("menu.help.about", act(move || with_owner(&about, dialogs::about)), None),
-        ],
-    )
+    #[allow(unused_mut)]
+    let mut items = vec![
+        item_key("menu.help.shortcuts", act(move || with_owner(&shortcuts, dialogs::keyboard_shortcuts)), Some("F1")),
+        #[cfg(not(target_os = "macos"))]
+        sep(),
+    ];
+    // The portable build updates itself; installed copies update through
+    // their installer.
+    #[cfg(windows)]
+    if crate::portable_update::is_portable() {
+        let updates = ctx.scope.clone();
+        items.push(item_key("menu.help.check_updates", act(move || crate::portable_update::check_now(&updates)), None));
+    }
+    #[cfg(not(target_os = "macos"))]
+    items.push(item_key("menu.help.about", act(move || with_owner(&about, dialogs::about)), None));
+    submenu_key("menu.help", items)
 }
 
 /// Shows a dialog over the editor window.

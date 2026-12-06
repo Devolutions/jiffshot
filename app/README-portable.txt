@@ -29,6 +29,15 @@ Where things go
   and settings folders, if you like). After moving it, launch the new
   copy and re-enable startup if desired.
 
+Updates
+- Jiffshot checks GitHub for a new release once a day and tells you when
+  one is out (Preferences > Updates turns this off). "Check for updates"
+  in the tray menu or the editor's Help menu checks now. Updating
+  downloads the release, verifies its checksum and Devolutions signature,
+  replaces the files in this folder and restarts Jiffshot. The folder
+  must be writable; old files are kept in .jiffshot-update until the
+  next start.
+
 Notes
 - Windows may warn that the app is from an unknown publisher: the build
   is not code-signed. Choose More info > Run anyway.

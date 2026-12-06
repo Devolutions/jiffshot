@@ -1378,6 +1378,10 @@ pub trait TrayViewModel: Send + 'static {
     fn open_library_folder(&mut self) -> Result<()>;
     fn exit(&mut self) -> Result<()>;
     fn preferences(&mut self) -> Result<()>;
+    /// "Check for updates…" (the portable Windows build only).
+    fn check_for_updates(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn open_recent_capture(&mut self, value: String) -> Result<()>;
 }
 

@@ -24,8 +24,11 @@ jiffshot-i18n = { path = "../crates/jiffshot-i18n" }
 [target.'cfg(windows)'.dependencies]
 jiffshot-capture = { path = "../crates/jiffshot-capture" }
 jiffshot-workflow = { path = "../crates/jiffshot-workflow" }
+# The portable build's self-update: release checksums and archive.
+sha2 = "0.10"
+zip.workspace = true
 windows = { workspace = true, features = ["ApplicationModel", "Foundation", "Management_Deployment", "Win32_Storage_EnhancedStorage", "Win32_UI_Shell_PropertiesSystem"] }
-windows-sys = { workspace = true, features = ["Win32_Media_Audio", "Win32_Security_Credentials", "Win32_System_Recovery", "Win32_UI_Shell_Common"] }
+windows-sys = { workspace = true, features = ["Win32_Media_Audio", "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_Packaging_Appx", "Win32_System_Recovery", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }

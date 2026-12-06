@@ -667,6 +667,11 @@ pub(crate) fn run(launch: crate::linux::launch::Launch) -> rustolonia::Result<()
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn run() -> rustolonia::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A replaced portable executable restarting into its update.
+    #[cfg(windows)]
+    if let Some(code) = crate::portable_update::finish_update_command(&args) {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "macos")]
     if args.as_slice() == ["--internal-check-host-discovery"] {
         use std::io::Write;
@@ -1204,6 +1209,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
             #[cfg(windows)]
             if tray_available && !test_capture_engine {
                 crate::win::msix_update::start(scope.clone());
+                crate::portable_update::start(scope.clone());
             }
         }
         Ok(())
