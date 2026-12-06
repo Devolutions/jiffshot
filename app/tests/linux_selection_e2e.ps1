@@ -243,13 +243,26 @@ try {
             $script:moreButton = Find-E2ELabel $reader $driver 'More'
             $null -ne $script:moreButton
         } 'the compact toolbar More button'
-        $captionX = [Math]::Max(0, $script:moreButton[0] - 240)
-        $captionY = [Math]::Max(0, $script:moreButton[1] - 10)
-        $captionWidth = [Math]::Min(260, 800 - $captionX)
-        Wait-E2EUntil {
-            $captions = $reader.Recognize($driver.Capture($captionX, $captionY, $captionWidth, 25), 7, $false)
-            $captions -match '\bSelect\b' -and $captions -match '\bArrow\b'
-        } 'the Select and Arrow tools in the compact toolbar'
+        $script:captions = ''
+        try {
+            Wait-E2EUntil {
+                # The toolbar can reflow after the window maps, which moves More;
+                # read the captions beside where it is now, not where it first was.
+                $position = Find-E2ELabel $reader $driver 'More'
+                if ($null -eq $position) { return $false }
+                $script:moreButton = $position
+                $captionX = [Math]::Max(0, $position[0] - 240)
+                $captionY = [Math]::Max(0, $position[1] - 10)
+                $captionWidth = [Math]::Min(260, 800 - $captionX)
+                $script:captions = $reader.Recognize($driver.Capture($captionX, $captionY, $captionWidth, 25), 7, $false)
+                $script:captions -match '\bSelect\b' -and $script:captions -match '\bArrow\b'
+            } 'the Select and Arrow tools in the compact toolbar'
+        }
+        catch [System.TimeoutException] {
+            Write-E2ELine "Last More label: $($script:moreButton -join ','); captions beside it: '$($script:captions.Trim())'"
+            Write-E2ETrace $driver 'toolbar-timeout' 'selection'
+            throw
+        }
         $existingPopups = @(Get-VisiblePopups $server.Display)
         $driver.Click($script:moreButton[0], $script:moreButton[1])
         $driver.Sync()
