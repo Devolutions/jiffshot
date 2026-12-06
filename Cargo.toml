@@ -9,10 +9,11 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# The Rustolonia branch with the pure-Rust Avalonia core (`rust-host`). It
-# keeps the v12.2.2 host ABI, so the default build still downloads and loads
-# the v12.2.2 .NET NativeAOT host; `--features rust-host` links the Rust core
-# in instead. Both crates must come from the same revision.
+# The Rustolonia branch with the pure-Rust Avalonia core. The default build
+# downloads and loads the .NET NativeAOT host; `--features rust-core` links the
+# Rust core in instead, and `--features rust-core,dotnet-core` builds both and
+# picks one at start-up from `RUSTOLONIA_CORE`. Both crates must come from the
+# same revision.
 rustolonia = { git = "https://github.com/Devolutions/rustolonia", branch = "claude/avalonia-rust-port-8ddc37", default-features = false }
 rustolonia-sys = { git = "https://github.com/Devolutions/rustolonia", branch = "claude/avalonia-rust-port-8ddc37", default-features = false }
 ab_glyph = "0.2"

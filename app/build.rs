@@ -1,6 +1,6 @@
 //! Embeds the program icon and version resource (see assets/icon_res.rs) and
 //! stages Rustolonia's shared .NET host next to `jiffshot.exe` when it is used
-//! (not with `rust-host`, which links the pure-Rust host in).
+//! (not with the `rust-core` feature alone, which links the pure-Rust host in).
 
 #[cfg(windows)]
 include!("../assets/icon_res.rs");
@@ -11,8 +11,10 @@ fn main() {
     println!("cargo:rerun-if-changed=../assets/icon_res.rs");
     #[cfg(windows)]
     embed_icon("../assets/jiffshot.ico");
-    if std::env::var_os("CARGO_FEATURE_RUST_HOST").is_some() {
-        // The pure-Rust host is linked in: there is no host library to stage.
+    let rust_core = std::env::var_os("CARGO_FEATURE_RUST_CORE").is_some();
+    let dotnet_core = std::env::var_os("CARGO_FEATURE_DOTNET_CORE").is_some();
+    if rust_core && !dotnet_core {
+        // Only the pure-Rust host is linked in: there is no host library to stage.
     } else if std::env::var_os("CARGO_FEATURE_STATIC_HOST").is_some() {
         link_linux_system_fontconfig();
     } else {
@@ -46,9 +48,14 @@ fn copy_host() {
         );
         return;
     };
-    // OUT_DIR is <target>/<profile>/build/jiffshot-<hash>/out.
+    // OUT_DIR is <target>/<profile>/build/jiffshot-<hash>/out, or
+    // <target>/<profile>/build/jiffshot/<hash>/out in newer Cargo layouts.
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let Some(profile) = out.ancestors().nth(3) else {
+    let Some(profile) = out
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(std::path::Path::parent)
+    else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(&host) else {
