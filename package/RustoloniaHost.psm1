@@ -2,47 +2,79 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Get-JiffshotRustoloniaRevision {
+$script:CratesIoSource = 'registry+https://github.com/rust-lang/crates.io-index'
+
+# Returns the release version that Cargo.toml pins exactly for both crates and
+# that Cargo.lock resolves from crates.io.
+function Get-JiffshotRustoloniaVersion {
     param([Parameter(Mandatory)][string]$Manifest)
 
     $text = Get-Content -LiteralPath $Manifest -Raw
     $versions = foreach ($crate in 'rustolonia', 'rustolonia-sys') {
         $line = [regex]::Match($text, "(?m)^$crate\s*=\s*\{[^\r\n]+\}")
         if (-not $line.Success -or
-            $line.Value -notmatch 'git\s*=\s*"https://github.com/Devolutions/rustolonia"' -or
-            $line.Value -notmatch 'tag\s*=\s*"v(?<version>\d+\.\d+\.\d+)"') {
-            throw "$crate must pin a versioned Rustolonia release tag in $Manifest"
+            $line.Value -match '\b(git|path|registry)\s*=' -or
+            $line.Value -notmatch 'version\s*=\s*"=(?<version>\d+\.\d+\.\d+)"') {
+            throw "$crate must pin an exact crates.io release (version = `"=X.Y.Z`") in $Manifest"
         }
         $Matches['version']
     }
     if ($versions[0] -cne $versions[1]) {
-        throw 'rustolonia and rustolonia-sys must use the same release tag'
+        throw 'rustolonia and rustolonia-sys must pin the same release version'
     }
+    $version = $versions[0]
 
     $lock = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $Manifest) 'Cargo.lock') -Raw
-    $revisions = foreach ($crate in 'rustolonia', 'rustolonia-sys') {
+    foreach ($crate in 'rustolonia', 'rustolonia-sys') {
         $package = [regex]::Match($lock, "(?ms)^\[\[package\]\]\r?\nname = `"$crate`"\r?\n(.*?)(?=^\[\[package\]\]|\z)")
         if (-not $package.Success -or
-            $package.Groups[1].Value -notmatch "source = `"git\+https://github\.com/Devolutions/rustolonia\?tag=v$($versions[0])#(?<revision>[a-f0-9]{40})`"") {
-            throw "$crate in Cargo.lock does not resolve the v$($versions[0]) release tag"
+            $package.Groups[1].Value -notmatch "(?m)^version = `"$([regex]::Escape($version))`"\r?$" -or
+            $package.Groups[1].Value -notmatch "(?m)^source = `"$([regex]::Escape($script:CratesIoSource))`"\r?$" -or
+            $package.Groups[1].Value -notmatch '(?m)^checksum = "[a-f0-9]{64}"\r?$') {
+            throw "$crate in Cargo.lock does not resolve the $version crates.io release"
         }
-        $Matches['revision']
     }
-    if ($revisions[0] -cne $revisions[1]) {
-        throw 'rustolonia and rustolonia-sys must resolve to the same source revision'
-    }
-    $revisions[0]
+    $version
 }
 
-function Get-JiffshotRustoloniaVersion {
+# Lists the packages Cargo resolves for the manifest, downloading them if needed.
+function Get-JiffshotCargoPackages {
     param([Parameter(Mandatory)][string]$Manifest)
 
-    $text = Get-Content -LiteralPath $Manifest -Raw
-    $line = [regex]::Match($text, '(?m)^rustolonia\s*=\s*\{[^\r\n]+\}')
-    if (-not $line.Success -or $line.Value -notmatch 'tag\s*=\s*"v(?<version>\d+\.\d+\.\d+)"') {
-        throw "rustolonia must pin a versioned release tag in $Manifest"
+    $metadata = & cargo metadata --format-version 1 --locked --manifest-path $Manifest
+    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $Manifest" }
+    ($metadata -join "`n" | ConvertFrom-Json).packages
+}
+
+# Returns the Rustolonia source commit that the Cargo.lock-resolved crates were
+# published from, as recorded in their .cargo_vcs_info.json.
+function Get-JiffshotRustoloniaRevision {
+    param([Parameter(Mandatory)][string]$Manifest)
+
+    $version = Get-JiffshotRustoloniaVersion -Manifest $Manifest
+    $packages = Get-JiffshotCargoPackages -Manifest $Manifest
+    $revisions = foreach ($crate in 'rustolonia', 'rustolonia-sys') {
+        $package = @($packages | Where-Object {
+            $_.name -ceq $crate -and $_.version -ceq $version -and $_.source -ceq $script:CratesIoSource
+        })
+        if ($package.Count -ne 1) {
+            throw "Cargo does not resolve $crate $version from crates.io"
+        }
+        $vcsInfo = Join-Path (Split-Path -Parent $package[0].manifest_path) '.cargo_vcs_info.json'
+        if (-not (Test-Path -LiteralPath $vcsInfo -PathType Leaf)) {
+            throw "$crate $version was published without its source revision"
+        }
+        $git = (Get-Content -LiteralPath $vcsInfo -Raw | ConvertFrom-Json).PSObject.Properties['git']
+        $revision = if ($git) { $git.Value.PSObject.Properties['sha1']?.Value }
+        if ($revision -cnotmatch '^[a-f0-9]{40}$') {
+            throw "$crate $version does not record a valid source revision"
+        }
+        $revision
     }
-    $Matches['version']
+    if ($revisions[0] -cne $revisions[1]) {
+        throw 'rustolonia and rustolonia-sys must be published from the same source revision'
+    }
+    $revisions[0]
 }
 
 function Save-JiffshotRustoloniaAsset {

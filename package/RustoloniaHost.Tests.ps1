@@ -10,39 +10,86 @@ Describe 'Pinned Rustolonia release and host' {
         $script:Case = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($script:Case)
         $script:Manifest = Join-Path $script:Case 'Cargo.toml'
+        $script:Lock = Join-Path $script:Case 'Cargo.lock'
+        $script:Registry = 'registry+https://github.com/rust-lang/crates.io-index'
         @(
-            "rustolonia = { git = `"https://github.com/Devolutions/rustolonia`", tag = `"v$script:Version`" }"
-            "rustolonia-sys = { git = `"https://github.com/Devolutions/rustolonia`", tag = `"v$script:Version`" }"
+            "rustolonia = { version = `"=$script:Version`", default-features = false }"
+            "rustolonia-sys = { version = `"=$script:Version`", default-features = false }"
         ) | Set-Content -LiteralPath $script:Manifest
         @(
             '[[package]]'
             'name = "rustolonia"'
             'version = "12.2.0"'
-            'source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"'
+            "source = `"$script:Registry`""
+            "checksum = `"$('a' * 64)`""
             ''
             '[[package]]'
             'name = "rustolonia-sys"'
             'version = "12.2.0"'
-            'source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"'
-        ) | Set-Content -LiteralPath (Join-Path $script:Case 'Cargo.lock')
+            "source = `"$script:Registry`""
+            "checksum = `"$('b' * 64)`""
+        ) | Set-Content -LiteralPath $script:Lock
+
+        # Published crate directories, as `cargo metadata` would report them.
+        $script:Packages = foreach ($crate in 'rustolonia', 'rustolonia-sys') {
+            $directory = Join-Path $script:Case "registry/$crate-$script:Version"
+            [void][IO.Directory]::CreateDirectory($directory)
+            @{ git = @{ sha1 = $script:Revision }; path_in_vcs = "rust/$crate" } | ConvertTo-Json |
+                Set-Content -LiteralPath (Join-Path $directory '.cargo_vcs_info.json')
+            [pscustomobject]@{
+                name = $crate
+                version = $script:Version
+                source = $script:Registry
+                manifest_path = Join-Path $directory 'Cargo.toml'
+            }
+        }
+        Mock Get-JiffshotCargoPackages -ModuleName RustoloniaHost { $script:Packages }
     }
 
-    It 'reads the exact source commit resolved from the shared release tag' {
+    It 'reads the exact source commit the pinned crates.io release was published from' {
         Get-JiffshotRustoloniaRevision -Manifest $script:Manifest | Should -BeExactly $script:Revision
         Get-JiffshotRustoloniaVersion -Manifest $script:Manifest | Should -BeExactly $script:Version
     }
 
-    It 'rejects mismatched crate tags' {
-        (Get-Content -LiteralPath $script:Manifest) -replace '^(rustolonia-sys.*)v12\.2\.0', '${1}v12.2.1' |
+    It 'rejects mismatched crate versions' {
+        (Get-Content -LiteralPath $script:Manifest) -replace '^(rustolonia-sys.*)=12\.2\.0', '${1}=12.2.1' |
             Set-Content -LiteralPath $script:Manifest
-        { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*same release tag*'
+        { Get-JiffshotRustoloniaVersion -Manifest $script:Manifest } | Should -Throw '*same release version*'
     }
 
-    It 'rejects a lockfile resolved from another tag' {
-        $lock = Join-Path $script:Case 'Cargo.lock'
-        (Get-Content -LiteralPath $lock -Raw).Replace('tag=v12.2.0#', 'tag=v12.1.9#') |
-            Set-Content -LiteralPath $lock
-        { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*does not resolve*'
+    It 'rejects a <Case> requirement' -ForEach @(
+        @{ Case = 'caret'; Line = 'rustolonia = { version = "12.2.0", default-features = false }' }
+        @{ Case = 'git'; Line = 'rustolonia = { git = "https://github.com/Devolutions/rustolonia", tag = "v12.2.0" }' }
+        @{ Case = 'path'; Line = 'rustolonia = { version = "=12.2.0", path = "../rustolonia/rust/rustolonia" }' }
+    ) {
+        (Get-Content -LiteralPath $script:Manifest) -replace '^rustolonia = .*$', $Line |
+            Set-Content -LiteralPath $script:Manifest
+        { Get-JiffshotRustoloniaVersion -Manifest $script:Manifest } | Should -Throw '*exact crates.io release*'
+    }
+
+    It 'rejects a lockfile that resolves <Case>' -ForEach @(
+        @{ Case = 'another version'; From = 'version = "12.2.0"'; To = 'version = "12.1.9"' }
+        @{ Case = 'a git source'; From = 'source = "registry+https://github.com/rust-lang/crates.io-index"'
+           To = 'source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cfd6c1a61b9b4602ac58db996953901bbc"' }
+    ) {
+        (Get-Content -LiteralPath $script:Lock -Raw).Replace($From, $To) | Set-Content -LiteralPath $script:Lock
+        { Get-JiffshotRustoloniaVersion -Manifest $script:Manifest } | Should -Throw '*does not resolve*'
+    }
+
+    It 'rejects crates published from different source revisions' {
+        @{ git = @{ sha1 = '941feb8799e1bcfb7d70b92e1395ef2311df0136' } } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $script:Case "registry/rustolonia-sys-$script:Version/.cargo_vcs_info.json")
+        { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*same source revision*'
+    }
+
+    It 'rejects a crate published without its source revision' {
+        Remove-Item -LiteralPath (Join-Path $script:Case "registry/rustolonia-$script:Version/.cargo_vcs_info.json")
+        { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*without its source revision*'
+    }
+
+    It 'rejects a crate that Cargo does not resolve from crates.io' {
+        $script:Packages[0].source = 'git+https://github.com/Devolutions/rustolonia?tag=v12.2.0#ed41f2cf'
+        { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*from crates.io*'
     }
 
     Context 'release asset downloads' {

@@ -473,13 +473,14 @@ workflow engine remains in `jiffshot-workflow`; Linux workflows live under
 
 ### Compiling
 
-Jiffshot requires **Rust 1.88+** and pins the published Rustolonia `v12.2.3`
-release. Cargo downloads the matching shared host automatically for local
+Jiffshot requires **Rust 1.88+** and pins the Rustolonia `12.2.3` release
+published on crates.io. Cargo downloads the matching shared host automatically for local
 development; release builds use the version-matched static host. CI verifies
 the upstream release `SHA256SUMS` and the host archive's version, target,
 linkage and ABI manifest before staging either host.
 
-To build a host from the exact Cargo.lock-resolved release source instead of
+To build a host from the exact source revision that the Cargo.lock-resolved
+crates were published from (recorded in their `.cargo_vcs_info.json`) instead of
 using the official prebuilt archives, use PowerShell 7.4+, .NET 10 and the
 platform's native compiler (Xcode on macOS, Visual Studio C++ tools on Windows,
 Clang on Linux):
@@ -777,9 +778,10 @@ CI (`.github/workflows/ci.yml`) builds and tests Windows x64 and cross-builds Wi
 
 CI uses the release's matching host archives for all six targets. Availability of
 a host archive alone does not establish a successful native Jiffshot ARM64 build
-or smoke test. To update Rustolonia, change both tag values in `Cargo.toml`'s
-`[workspace.dependencies]`, run `cargo update -p rustolonia`, and commit the
-manifest and lockfile together. The git crates include the projection generated
+or smoke test. To update Rustolonia, change both exact `=X.Y.Z` version
+requirements in `Cargo.toml`'s `[workspace.dependencies]`, run
+`cargo update -p rustolonia -p rustolonia-sys -p rustolonia-macros`, and commit
+the manifest and lockfile together. The published crates include the projection generated
 for that release; Jiffshot has no application AXAML or separate bindgen/compiler
 generation step to update.
 
