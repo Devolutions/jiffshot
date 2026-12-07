@@ -2392,8 +2392,9 @@ dependencies = [
 
 [[package]]
 name = "rustolonia"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8d369e749dad45bb10411e433e142316302ba552f4b83ba779db7821562c93c"
 dependencies = [
  "rustolonia-macros",
  "rustolonia-sys",
@@ -2401,13 +2402,15 @@ dependencies = [
 
 [[package]]
 name = "rustolonia-macros"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61a8db093e0629d1dcbc3fe9dbf1560148515f754d47127a8c126df7021c99b6"
 
 [[package]]
 name = "rustolonia-sys"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9eec0d229a4307660aba89b4afc5b872cbe2ec99e2757f04a6055f2383fbc86"
 dependencies = [
  "dirs",
  "flate2",

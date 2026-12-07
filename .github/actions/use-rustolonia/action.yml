@@ -15,7 +15,6 @@ runs:
         $ErrorActionPreference = 'Stop'
         Import-Module ./package/RustoloniaHost.psm1 -Force
         $manifest = (Resolve-Path ./Cargo.toml).Path
-        $null = Get-JiffshotRustoloniaRevision -Manifest $manifest
         $version = Get-JiffshotRustoloniaVersion -Manifest $manifest
         $root = Join-Path $env:RUNNER_TEMP 'jiffshot-rustolonia'
         $archives = Join-Path $env:RUNNER_TEMP 'rustolonia-archives'
