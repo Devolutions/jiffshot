@@ -49,7 +49,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -484,7 +484,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -562,7 +562,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -855,7 +855,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2040,7 +2040,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2352,7 +2352,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2392,8 +2392,8 @@ dependencies = [
 
 [[package]]
 name = "rustolonia"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.3#553294935e29cc367c8619f6a8b0893f5354e568"
 dependencies = [
  "rustolonia-macros",
  "rustolonia-sys",
@@ -2401,13 +2401,13 @@ dependencies = [
 
 [[package]]
 name = "rustolonia-macros"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.3#553294935e29cc367c8619f6a8b0893f5354e568"
 
 [[package]]
 name = "rustolonia-sys"
-version = "12.2.2"
-source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.2#85bc8463dd55e465de98b18f8ffddcfbe4bece80"
+version = "12.2.3"
+source = "git+https://github.com/Devolutions/rustolonia?tag=v12.2.3#553294935e29cc367c8619f6a8b0893f5354e568"
 dependencies = [
  "dirs",
  "flate2",
@@ -2679,7 +2679,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
