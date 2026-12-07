@@ -83,7 +83,8 @@ Describe 'Pinned Rustolonia release and host' {
     }
 
     It 'rejects a crate published without its source revision' {
-        Remove-Item -LiteralPath (Join-Path $script:Case "registry/rustolonia-$script:Version/.cargo_vcs_info.json")
+        # Dotfiles are hidden on macOS and Linux, so removing one needs -Force.
+        Remove-Item -LiteralPath (Join-Path $script:Case "registry/rustolonia-$script:Version/.cargo_vcs_info.json") -Force
         { Get-JiffshotRustoloniaRevision -Manifest $script:Manifest } | Should -Throw '*without its source revision*'
     }
 
