@@ -985,6 +985,9 @@ fn capture_interactive(mode: usize, mut image_attempt: ImageAttempt) {
         return;
     };
 
+    // The overlay's timing starts here, before Jiffshot's own windows are
+    // hidden, so the log shows the whole wait after the hotkey.
+    let requested = Instant::now();
     let _hidden = match jiffshot_capture::visibility::hide() {
         Ok(hidden) => hidden,
         Err(error) => {
@@ -1068,8 +1071,9 @@ fn capture_interactive(mode: usize, mut image_attempt: ImageAttempt) {
             overlay
         };
         log(&format!(
-            "overlay ready in {:.0} ms (grab {:.0}, windows {:.0}, setup {:.0}) for {}x{}",
-            started.elapsed().as_secs_f64() * 1000.0,
+            "overlay ready in {:.0} ms (hide {:.0}, grab {:.0}, windows {:.0}, setup {:.0}) for {}x{}",
+            requested.elapsed().as_secs_f64() * 1000.0,
+            (started - requested).as_secs_f64() * 1000.0,
             grabbed.as_secs_f64() * 1000.0,
             (enumerated - grabbed).as_secs_f64() * 1000.0,
             (started.elapsed() - enumerated).as_secs_f64() * 1000.0,
@@ -1088,7 +1092,7 @@ fn capture_interactive(mode: usize, mut image_attempt: ImageAttempt) {
     };
 
     let mut overlay = overlay;
-    overlay.started = Some(started);
+    overlay.started = Some(requested);
     overlay.mode = match mode {
         MODE_FREEHAND => overlay::Mode::Freehand,
         MODE_MULTI => overlay::Mode::MultiArea,
@@ -1112,6 +1116,7 @@ fn capture_interactive(mode: usize, mut image_attempt: ImageAttempt) {
             return;
         }
     };
+    crate::latency::mark("overlay closed");
     // For checking the overlay live: the selection is logged, nothing is
     // saved or copied.
     if std::env::var_os("JIFFSHOT_CAPTURE_DRY_RUN").is_some() {
@@ -1192,6 +1197,7 @@ fn capture_interactive(mode: usize, mut image_attempt: ImageAttempt) {
         }
     };
     drop(overlay);
+    crate::latency::mark("cropped");
     #[cfg(windows)]
     {
         with_app(|app| {

@@ -271,6 +271,38 @@ pub fn schedule_sync() {
     }
 }
 
+/// How long [`after_paint`] waits: long enough for the UI thread to lay out
+/// and render what it was just given.
+const AFTER_PAINT: std::time::Duration = std::time::Duration::from_millis(32);
+
+/// Runs `f` with the app on the UI thread once what is being shown now has
+/// had time to render, for work that should not delay the next frame. UI
+/// thread only.
+pub fn after_paint(f: impl FnOnce(&mut App) + 'static) {
+    let Some(scope) = SCOPE.lock().unwrap().clone() else {
+        return;
+    };
+    let started = scope.delay(AFTER_PAINT).and_then(|wait| {
+        scope.spawn_local(async move {
+            if wait.await.is_ok() {
+                let _ = act(f);
+            }
+        })
+    });
+    if let Err(error) = started {
+        eprintln!("could not defer work until after painting: {error:?}");
+    }
+}
+
+/// Reads the newest library entries (their metadata) for the library view.
+fn read_library(library: &Library) -> Vec<library::Entry> {
+    library
+        .recent(2000)
+        .into_iter()
+        .map(library::Entry::read)
+        .collect()
+}
+
 /// The UI thread's scope, once the app runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn scope() -> Option<AppScope> {
@@ -923,6 +955,7 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             #[cfg(target_os = "macos")]
             library_copy_generation: 0,
             library_entries: Vec::new(),
+            library_scan: 0,
             shown_filters: Vec::new(),
             canvas_drop: None,
             opening,
@@ -985,6 +1018,9 @@ pub struct App {
     #[cfg(target_os = "macos")]
     library_copy_generation: u64,
     library_entries: Vec<library::Entry>,
+    /// Counts library refreshes, so a background scan that finishes after a
+    /// newer refresh is dropped.
+    library_scan: u64,
     shown_filters: Vec<String>,
     /// When images were last dropped onto the canvas.
     canvas_drop: Option<std::time::Instant>,
@@ -1826,8 +1862,12 @@ impl App {
         recent.retain(|p| p != path);
         recent.insert(0, path.to_path_buf());
         recent.truncate(10);
-        self.settings.save();
-        self.publish_recent();
+        // Writing the settings file and checking each recent file can wait
+        // until the opened document is on screen.
+        after_paint(|app| {
+            app.settings.save();
+            app.publish_recent();
+        });
     }
 
     pub(crate) fn publish_recent(&mut self) {
@@ -3283,10 +3323,17 @@ impl App {
             }
         }
         winutil::bring_to_front();
-        self.refresh_library();
-        self.load_stamps();
         self.last_kind = Some("refresh".into());
         schedule_sync();
+        // The document shows first; the library and the stamps follow.
+        after_paint(|app| {
+            if app.editor_hidden {
+                return;
+            }
+            app.refresh_library_in_background();
+            app.load_stamps();
+            app.last_kind = Some("refresh".into());
+        });
     }
 
     pub fn save_quick_style(&mut self) {
@@ -4541,12 +4588,39 @@ impl App {
             self.clear_library_ui();
             return;
         }
-        self.library_entries = self
-            .library
-            .recent(2000)
-            .into_iter()
-            .map(library::Entry::read)
-            .collect();
+        self.library_scan += 1;
+        let entries = read_library(&self.library);
+        self.show_library_entries(entries);
+    }
+
+    /// Like [`App::refresh_library`], but reads the library (one small file
+    /// per capture, slow when the disk cache is cold) on a worker thread and
+    /// shows it when done, so the UI thread stays free to paint and respond.
+    pub(crate) fn refresh_library_in_background(&mut self) {
+        if self.editor_hidden {
+            return self.refresh_library();
+        }
+        self.library_scan += 1;
+        let scan = self.library_scan;
+        let library = Library::new(self.library.root.clone());
+        let spawned = std::thread::Builder::new()
+            .name("library scan".into())
+            .spawn(move || {
+                let entries = read_library(&library);
+                post(move |app| {
+                    // A newer refresh (or hiding the editor) supersedes this scan.
+                    if app.library_scan == scan && !app.editor_hidden {
+                        app.show_library_entries(entries);
+                    }
+                });
+            });
+        if spawned.is_err() {
+            self.refresh_library();
+        }
+    }
+
+    fn show_library_entries(&mut self, entries: Vec<library::Entry>) {
+        self.library_entries = entries;
         #[cfg(any(windows, target_os = "macos"))]
         crate::tray::set_recent(
             self.library_entries
@@ -5339,8 +5413,14 @@ impl App {
 
     /// A new capture arrived from the capture side (or another launch).
     pub fn incoming(&mut self, path: PathBuf) {
+        #[cfg(windows)]
+        jiffshot_workflow::latency::mark("editor received");
         self.open_path(&path);
+        #[cfg(windows)]
+        jiffshot_workflow::latency::mark("editor opened the file");
         self.show_editor();
+        #[cfg(windows)]
+        jiffshot_workflow::latency::end("the editor showed the capture");
     }
 
     /// Selects a capture saved without opening the editor, when the editor is

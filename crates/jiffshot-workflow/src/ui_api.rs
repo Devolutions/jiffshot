@@ -326,6 +326,7 @@ fn overlay_input_with(
     let state = state_of(&view, done, o.path().count(), o.regions().count());
     drop(guard);
     if done {
+        crate::latency::start();
         // Wake the capture thread, which waits for the outcome.
         crate::on_capture_thread(|| {});
     }

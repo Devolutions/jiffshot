@@ -44,6 +44,7 @@ mod geometry;
 mod hud;
 mod icon;
 pub mod keys;
+pub mod latency;
 mod modes;
 mod overlay;
 pub mod panel;
