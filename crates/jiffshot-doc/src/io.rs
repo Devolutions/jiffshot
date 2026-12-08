@@ -67,12 +67,71 @@ pub fn is_document(path: &Path) -> bool {
 }
 
 pub fn to_rgba_image(pm: &Pixmap) -> image::RgbaImage {
-    let mut out = image::RgbaImage::new(pm.width(), pm.height());
-    for (dst, src) in out.pixels_mut().zip(pm.pixels()) {
-        let c = src.demultiply();
-        *dst = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+    // Opaque pixels are the same premultiplied or not: copy them as they are.
+    let mut data = pm.data().to_vec();
+    for (px, src) in data.chunks_exact_mut(4).zip(pm.pixels()) {
+        if px[3] != 255 {
+            let c = src.demultiply();
+            px.copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
     }
-    out
+    image::RgbaImage::from_raw(pm.width(), pm.height(), data)
+        .expect("a pixmap holds four bytes per pixel")
+}
+
+/// The RGB bytes of a pixmap with no transparency, or `None` if any pixel
+/// is translucent.
+fn opaque_rgb(pm: &Pixmap) -> Option<Vec<u8>> {
+    let data = pm.data();
+    if data.chunks_exact(4).any(|px| px[3] != 255) {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(data.len() / 4 * 3);
+    for px in data.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    Some(rgb)
+}
+
+/// A PNG of `pm`: RGB when it is opaque (a smaller, quicker file), RGBA
+/// otherwise.
+fn encode_png(
+    pm: &Pixmap,
+    out: &mut Cursor<Vec<u8>>,
+    filter: image::codecs::png::FilterType,
+) -> image::ImageResult<()> {
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        out,
+        image::codecs::png::CompressionType::Fast,
+        filter,
+    );
+    match opaque_rgb(pm) {
+        Some(rgb) => image::ImageEncoder::write_image(
+            encoder,
+            &rgb,
+            pm.width(),
+            pm.height(),
+            image::ExtendedColorType::Rgb8,
+        ),
+        None => {
+            let rgba = to_rgba_image(pm);
+            image::ImageEncoder::write_image(
+                encoder,
+                rgba.as_raw(),
+                pm.width(),
+                pm.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+        }
+    }
+}
+
+/// A PNG for inside a document, rewritten on every save: encode and decode
+/// speed matter more than size there.
+fn encode_document_png(pm: &Pixmap) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    encode_png(pm, &mut out, image::codecs::png::FilterType::Up).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
 }
 
 pub fn from_rgba_image(img: &image::RgbaImage) -> Option<Pixmap> {
@@ -212,8 +271,13 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 /// Encodes `pm`. Formats without transparency get it flattened onto white.
 pub fn encode(pm: &Pixmap, format: Format, jpeg_quality: u8) -> Result<Vec<u8>> {
-    let rgba = to_rgba_image(pm);
     let mut out = Cursor::new(Vec::new());
+    if format == Format::Png {
+        encode_png(pm, &mut out, image::codecs::png::FilterType::Adaptive)
+            .map_err(|e| e.to_string())?;
+        return Ok(out.into_inner());
+    }
+    let rgba = to_rgba_image(pm);
     let flat = || {
         let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
         for (d, s) in rgb.pixels_mut().zip(rgba.pixels()) {
@@ -224,20 +288,7 @@ pub fn encode(pm: &Pixmap, format: Format, jpeg_quality: u8) -> Result<Vec<u8>> 
         rgb
     };
     match format {
-        Format::Png => {
-            let enc = image::codecs::png::PngEncoder::new_with_quality(
-                &mut out,
-                image::codecs::png::CompressionType::Fast,
-                image::codecs::png::FilterType::Adaptive,
-            );
-            image::ImageEncoder::write_image(
-                enc,
-                rgba.as_raw(),
-                rgba.width(),
-                rgba.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-        }
+        Format::Png => unreachable!("encoded above"),
         Format::Jpeg => {
             let rgb = flat();
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
@@ -484,7 +535,7 @@ pub fn document_bytes(doc: &Document) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&json).map_err(|e| e.to_string())?;
     let mut total_uncompressed_bytes = json.len() as u64;
-    let background = encode(doc.background(), Format::Png, 0)?;
+    let background = encode_document_png(doc.background())?;
     total_uncompressed_bytes += background.len() as u64;
     if background.len() as u64 > MAX_IMAGE_BYTES
         || total_uncompressed_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES
@@ -495,7 +546,7 @@ pub fn document_bytes(doc: &Document) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&background).map_err(|e| e.to_string())?;
     for (key, pm) in images {
-        let image = encode(&pm, Format::Png, 0)?;
+        let image = encode_document_png(&pm)?;
         total_uncompressed_bytes += image.len() as u64;
         if image.len() as u64 > MAX_IMAGE_BYTES
             || total_uncompressed_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES
@@ -1113,6 +1164,19 @@ mod tests {
         .unwrap();
         let decoded = decode_image(&jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 4));
+    }
+
+    #[test]
+    fn png_is_rgb_only_when_opaque_and_round_trips_translucent_pixels() {
+        let mut pm = crate::raster::solid(3, 2, Rgba::new(10, 200, 30, 255)).unwrap();
+        let opaque = encode(&pm, Format::Png, 0).unwrap();
+        assert_eq!(image::load_from_memory(&opaque).unwrap().color(), image::ColorType::Rgb8);
+        crate::raster::set_pixel(&mut pm, 1, 1, Rgba::new(250, 0, 100, 77));
+        for bytes in [encode(&pm, Format::Png, 0).unwrap(), encode_document_png(&pm).unwrap()] {
+            assert_eq!(image::load_from_memory(&bytes).unwrap().color(), image::ColorType::Rgba8);
+            let decoded = decode_image(&bytes).unwrap();
+            assert_eq!(decoded.data(), pm.data());
+        }
     }
 
     #[test]
