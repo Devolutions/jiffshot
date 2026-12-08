@@ -57,10 +57,16 @@ inlined.
 | Exit | Error codes | Meaning |
 |---|---|---|
 | 0 | | success |
-| 1 | `not_found`, `conflict`, `internal` | the command failed |
+| 1 | `not_found`, `conflict`, `internal`, `ambiguous` | the command failed |
 | 2 | `invalid_request` | bad usage or arguments |
 | 3 | `unavailable`, `unsupported`, `transport` | Jiffshot is not reachable (or too old for the command) |
 | 4 | `timeout` | a wait or the reply timed out |
+| 5 | `app_hung` | the target application is not responding |
+
+Some errors carry `details`: `ambiguous` lists `count` and `candidates` (name, type,
+automation id, path, rectangle); `app_hung` names the `window`; when the reply to an
+input command is lost (`timeout`/`transport`), the CLI adds the request's `op_id`
+and a hint to run `jiffshot-cli outcome OP_ID`.
 
 ## Commands
 
@@ -75,7 +81,8 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `monitors` | Displays with rectangles, work areas and DPI |
 | `windows [TITLE] [--process P] [--class C] [--all]` | Top-level windows: hwnd, title, process, rect |
 | `cursor` | The pointer position |
-| `screenshot [TARGET] [--out F.png] [--cursor] [--delay-ms N]` | Capture to PNG (default: into the library) |
+| `screenshot [TARGET] [--out F.png] [--cursor] [--delay-ms N] [--marks]` | Capture to PNG (default: into the library); `--marks` numbers the window's controls in the image and returns the numbered list |
+| `snapshot [TARGET] [--out FOLDER] [--marks] [--no-ocr] [--no-elements] [--deadline-ms N]` | One observation: `screenshot.png`, optional `marks.png`, and `snapshot.json` with the focused control, windows, controls and OCR lines |
 | `capture scroll [TARGET] [--out F.png] [--horizontal] [--max-frames N] [--timeout-ms N] [--settle-ms N] [--notches N]` | Automatically scroll and stitch a content region, with time/frame/pixel limits |
 | `record start [TARGET] [--out F.mp4] [--fps N] [--audio none\|system\|mic\|both] [--clicks] [--highlight] [--no-cursor] [--max-seconds N] [--key ID]` | Start recording; returns once frames flow |
 | `record status \| pause \| resume` | The recording |
@@ -92,17 +99,32 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `move [X,Y] [POINTER]` | Move the pointer |
 | `drag X1,Y1 X2,Y2` | Drag |
 | `scroll N [POINTER] [--horizontal]` | Mouse wheel notches; positive vertical scrolls down; horizontal positive is right |
-| `type TEXT [TARGET] [--delay-ms N]` | Type Unicode text, including actual newline and tab characters |
+| `type TEXT [TARGET] [--delay-ms N] [--stdin]` | Type Unicode text, including actual newline and tab characters |
 | `key COMBO [TARGET] [--repeat N]` | Key combinations: `ctrl+s`, `alt+f4`, `win+r`, `enter`, `f5`… |
-| `focus [TITLE] [--process P]` | Restore and bring a window to the front |
-| `ocr [TARGET] [--find TEXT]` | Recognized text lines with screen rectangles |
-| `elements [TARGET] [--name N] [--type T] [--max N]` | UI Automation controls of a window |
-| `wait window [TITLE] [--gone] [--timeout-ms N]` | Wait for a window to appear (or go) |
-| `wait text TEXT [TARGET] [--gone] [--timeout-ms N]` | Wait for text on screen (OCR) |
+| `focus [TITLE] [--process P] [CONTROL]` | Restore and bring a window to the front, or focus a control in it (`conflict` when focus does not move; a wrapper that does not take focus passes it to the field inside it; `element` is the control that took focus, `target` the one aimed at) |
+| `invoke CONTROL [--wait-ms N]` | Press a button, menu item or link through UI Automation (Invoke, else SelectionItem, Toggle or the default action); `"pending":true` when it did not return within `--wait-ms` (3000), typically because it opened a modal dialog. A list item is selected, not opened: use `click --double` |
+| `set-value VALUE CONTROL [--stdin] [--keyboard] [--no-verify]` | Set a field through the Value pattern and verify it (`conflict` when it does not read back); falls back to typing only once the field is confirmed focused. Password fields (by the password property, or a class or automation id naming a password) and values shown only as dots are not read back (`"verified":null`); `--no-verify` skips the check for fields that reformat their value. Values are never logged; password values are never returned |
+| `select ITEM CONTROL [--item-exact]` | Pick an item in a combo box or list (expands it, finds the item, including inside groups or by the text of items named after a class (read with OCR when UI Automation shows no text for them), selects it, collapses). A drop-down UI Automation cannot read is stepped through with the keyboard (Down to its last entry, Up to its first, waiting for each step to show), until the combo shows the item (`"method":"keyboard"`); when the item is missing it is put back as it was, and the error says so. A readable drop-down without the item fails at once, untouched. ITEM matches containing text unless `--item-exact`. Aimed at an item, selects that item |
+| `toggle CONTROL [--state on\|off]` | Toggle a check box, or bring it to a state |
+| `expand CONTROL` / `collapse CONTROL` | Tree nodes, combo boxes, menus |
+| `focused` | The control with keyboard focus and its window |
+| `clipboard set TEXT [--stdin] [--private]` / `clipboard get` | Clipboard text; `--private` keeps it out of clipboard history and cloud sync |
+| `outcome OP_ID` | Whether an input command reached Jiffshot and sent input (the last 256 are kept) |
+| `ocr [TARGET] [--find TEXT] [MATCH] [--unique] [--enhance\|--no-enhance] [--within-element NAME]` | Recognized text lines with screen rectangles; a contrast-enhanced pass retries when plain OCR finds nothing (`ocr_pass`: `plain`, `enhanced` or `plain+enhanced`). Words OCR runs together still match. OCR is evidence only: assert controls and tree rows with `wait element` |
+| `elements [TARGET] [--element N] [--automation-id ID] [--type T] [--labeled-by L] [--within C] [--state S] [--interactive] [--include-offscreen] [--max N] [--max-depth N] [--deadline-ms N]` | UI Automation controls of a window with their state (enabled, focused, selected, toggle, expand, value) and patterns; `partial` when the deadline cut the walk short |
+| `wait window [TITLE] [--title-exact] [--new] [--exclude H1,H2] [--gone] [--timeout-ms N]` | Wait for a window to appear (or go); windows report `owner`, `modal` and `enabled` |
+| `wait text TEXT [TARGET] [MATCH] [--gone] [--timeout-ms N]` | Wait for text on screen (OCR) |
+| `wait element NAME [TARGET] [CONTROL] [--state S] [--gone] [--timeout-ms N]` | Wait for a control to exist, reach a state (`enabled`, `focused`, `selected`, `on`, `expanded`, `visible`…) or go (at once, with `"window_closed":true`, when its window closed; each poll searches the whole window, so in a large one add `--within` or `--automation-id`) |
+| `wait focus [NAME] [TARGET] [CONTROL] [--timeout-ms N]` | Wait until that control has keyboard focus |
+| `wait stable [TARGET] [--quiet-ms N] [--timeout-ms N]` | Wait until the target stops changing for `--quiet-ms` (1000) |
+| `ring start [TARGET] [--seconds N] [--fps N] [--scale F]` / `ring status` / `ring stop` | Keep the last N seconds (60) of frames in memory |
+| `ring save --out F.mp4 [--seconds N] [--force]` | Write the buffered frames to an MP4 (for example when a test fails) |
 | `open [PATH]` | Open a capture in the editor, or show the editor |
 | `quit` | Exit Jiffshot |
+| `version` / `--version` / `-V` | Print the CLI version without launching Jiffshot |
 | `sleep MS` | Pause (client side) |
 | `run FILE.json` | Run a scripted sequence |
+| `session` | Long-lived JSON-lines loop: one script step per stdin line (with an optional `id` echoed back), one reply per stdout line carrying its input `line` number |
 | `call COMMAND [JSON]` | Send any command with a raw JSON arguments object |
 | `doc tools \| list` | Discover annotation tools, variants, default styles, effects, templates, themes and formats; list open document sessions |
 | `doc new --width W --height H [--color C]` / `doc open PATH` | Create/load an editable document and return its stable `id` |
@@ -133,8 +155,28 @@ display on Windows and macOS, and portal-managed on Linux): `--screen N`, `--des
 restored and brought to the front first unless `--no-activate`.
 
 **POINTER** picks where to act: `X,Y` in screen pixels, `--text TEXT` (found by OCR in
-the target), or `--element NAME [--type T]` (UI Automation, in the target window), with
+the target), or a CONTROL (UI Automation, in the target window), with
 `--nth N` to choose among matches and `--offset DX,DY` to nudge.
+
+**CONTROL** picks a UI Automation control in the target window: `--element NAME`,
+`--automation-id ID`, `--labeled-by LABEL` (the field a label names, through UIA's
+LabeledBy or, failing that, the nearest field right of or below the label), `--type T`,
+or `--mark N [--marks-id ID]` (a number from the last `screenshot --marks`; the id
+rejects stale marks). A label that names several fields is `ambiguous` unless `--nth`
+picks one. When several matches share an automation id (a wrapper and the field
+inside it), an action takes the ones that support it. Multiple matches are ordered
+in visual reading order (top-to-bottom, left-to-right) so `--nth` is consistent
+across lookup strategies. Narrow with `--within CONTAINER`, `--nth N` or `--unique`, and
+`--include-offscreen` to consider hidden controls. Every UI Automation request has a
+deadline (`--deadline-ms`, 15000): a slow application yields partial results or
+`timeout`, and a hung one `app_hung`, rather than a blocked CLI.
+
+**MATCH** says how NAME and TEXT compare. By default an exact name (any case and
+spacing) wins over names that contain it. `--exact` requires the whole name, `--word`
+whole words (so `View` does not match `Overview`), and `--regex` a case-insensitive
+regular expression. `--unique` fails with `ambiguous` and the candidates instead of
+taking the first match; `JIFFSHOT_UNIQUE=1` makes that the default for commands that
+act on one control.
 
 Options are `--kebab-case` and become the command's `snake_case` arguments; `--args
 '{"glide_ms":0}'` merges extra raw arguments. Global options: `--pretty`,
@@ -525,6 +567,46 @@ CLI's working directory.
   ]
 }
 ```
+
+## Driving applications for automated GUI tests
+
+These commands let an agent drive an application without guessing coordinates:
+
+```powershell
+jiffshot-cli snapshot --title "Remote Desktop Manager" --marks --out C:\t\s1
+jiffshot-cli invoke --title "Remote Desktop Manager" --automation-id AddEntryButton
+jiffshot-cli wait window "New Entry" --title-exact --timeout-ms 10000
+jiffshot-cli select "RDP (Microsoft Remote Desktop)" --title "New Entry" --labeled-by Type
+jiffshot-cli set-value "Server 01" --title "New Entry" --labeled-by Name
+$secret | jiffshot-cli set-value --title "New Entry" --automation-id Password --stdin
+jiffshot-cli invoke --title "New Entry" --element OK --exact
+jiffshot-cli wait window "New Entry" --gone
+```
+
+- Observe with `snapshot`, which writes `snapshot.json` and, with `--marks`,
+  `marks.png`. Numbers in the image are the `mark` values in the JSON. Act on a
+  number with `--mark N --marks-id ID`.
+- `invoke` returns `"pending":true` when the control's handler did not return
+  in time (usually a modal dialog). Follow it with `wait window` instead of
+  retrying the click.
+- `wait window --new` ignores the windows open when the wait starts. A window
+  can open before that, so for a race-free wait, list `windows` before the
+  action and pass their handles to `--exclude`.
+- Secrets: use `--stdin` with `set-value`, `type` and `clipboard set`. The
+  server log records only command names. `set-value` never echoes a password
+  value, and types into a password field only after confirming it has focus.
+- Every input command carries an `op_id` (the CLI adds one). If the reply is
+  lost, `outcome OP_ID` tells whether the input was sent, so a retry never
+  sends twice.
+- Waits (`wait element`, `wait focus`) retry transient UI Automation errors,
+  which apps that rebuild part of their tree (filtered lists) produce now and
+  then, until their timeout.
+- `ring start` keeps recent frames (PNG-compressed, identical frames shared)
+  so a failing test can `ring save` the last minute as evidence.
+
+Limitations: OCR reports no confidence scores (the Windows OCR engine has
+none), and the control pipe is local only. Remote callers, such as Hyper-V lab
+hosts, still run `jiffshot-cli` inside the guest session.
 
 ## Capability review and boundaries
 
