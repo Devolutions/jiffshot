@@ -237,11 +237,18 @@ fn put(owner: isize, items: &[(u32, &[u8])]) -> io::Result<()> {
 /// Replaces the clipboard contents with `frame`. `owner` must be a window of
 /// this process; the clipboard rejects data without an owner.
 pub fn copy(frame: &Frame, owner: isize) -> io::Result<()> {
-    let dib = dib_bytes(frame);
-    let png = frame.encode_png_vec()?;
+    let (dib, png) = payload(frame)?;
     // SAFETY: plain Win32 call with a NUL-terminated name.
     let png_format = unsafe { RegisterClipboardFormatW(wide("PNG").as_ptr()) };
     put(owner, &[(CF_DIB, &dib), (png_format, &png)])
+}
+
+/// The DIB and PNG bytes [`copy`] puts on the clipboard (for timing).
+#[doc(hidden)]
+pub fn payload(frame: &Frame) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let dib = dib_bytes(frame);
+    let png = frame.encode_png_vec()?;
+    Ok((dib, png))
 }
 
 /// Replaces the clipboard contents with text.
