@@ -144,6 +144,10 @@ mod bench {
             clipboard::payload(&frame).unwrap()
         });
 
+        time("prepare the clipboard after a save", rounds, || {
+            clipboard::payload_reusing_png(&frame).unwrap()
+        });
+
         // Saved → editor.
         time("decode the saved capture (editor open)", rounds, || {
             io::load_image(&path).unwrap()

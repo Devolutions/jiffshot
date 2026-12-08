@@ -730,9 +730,20 @@ fn finish_in_library(
         settings,
         owner,
         library,
-        clipboard::copy,
+        copy_capture,
         share_from,
     )
+}
+
+/// Copies a capture, reusing its PNG bytes from the library save if given.
+fn copy_capture(frame: &Frame, png: Option<&[u8]>, owner: isize) -> io::Result<()> {
+    #[cfg(windows)]
+    return clipboard::copy_with_png(frame, png, owner);
+    #[cfg(not(windows))]
+    {
+        let _ = png;
+        clipboard::copy(frame, owner)
+    }
 }
 
 fn finish_in_library_with(
@@ -740,7 +751,7 @@ fn finish_in_library_with(
     settings: &Settings,
     owner: isize,
     library: &Library,
-    copy: impl Fn(&Frame, isize) -> io::Result<()>,
+    copy: impl Fn(&Frame, Option<&[u8]>, isize) -> io::Result<()>,
     share_capture: impl Fn(&str, &Path, &Path, isize) -> Result<Option<String>, String>,
 ) -> Outcome {
     let started = Instant::now();
@@ -771,7 +782,7 @@ fn finish_in_library_with(
         _ => None,
     };
     let (w, h) = (capture.frame.width, capture.frame.height);
-    let saved_capture = match library.save_with_cursor(
+    let (saved_capture, saved_png) = match library.save_with_cursor_keeping_png(
         &capture.frame,
         &capture.meta,
         capture
@@ -853,9 +864,12 @@ fn finish_in_library_with(
         None
     };
     let clipboard_frame = delivery.as_deref();
+    // The saved file holds exactly the delivered image unless a pointer was
+    // drawn onto it.
+    let delivered_png = matches!(delivery, Some(Cow::Borrowed(_))).then_some(saved_png.as_slice());
     if settings.copy_to_clipboard {
         if let Some(frame) = clipboard_frame {
-            match copy(frame, owner) {
+            match copy(frame, delivered_png, owner) {
                 Ok(()) => notes.push("copied to the clipboard".to_owned()),
                 Err(error) => {
                     is_error = true;
@@ -871,7 +885,7 @@ fn finish_in_library_with(
         match delivery.as_ref() {
             Some(Cow::Borrowed(_)) => Some(share_capture(&settings.share, &path, &path, owner)),
             Some(Cow::Owned(image)) if settings.share == "clipboard" => Some(
-                copy(image, owner)
+                copy(image, None, owner)
                     .map(|()| Some("copied to the clipboard".to_owned()))
                     .map_err(|error| error.to_string()),
             ),
@@ -1433,7 +1447,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |image, _| {
+            |image, _, _| {
                 *copied.borrow_mut() = Some(image.clone());
                 Ok(())
             },
@@ -1676,7 +1690,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |image, _| {
+            |image, _, _| {
                 copied.borrow_mut().push(image.clone());
                 Ok(())
             },
@@ -1773,7 +1787,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |image, _| {
+            |image, _, _| {
                 *copied.borrow_mut() = Some(image.clone());
                 Ok(())
             },
@@ -1810,7 +1824,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |_, _| panic!("an unflattened capture must not reach the clipboard"),
+            |_, _, _| panic!("an unflattened capture must not reach the clipboard"),
             |_, _, _, _| panic!("an unflattened capture must not be shared"),
         );
         assert!(outcome.is_error);
@@ -1863,7 +1877,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |image, _| {
+            |image, _, _| {
                 *copied.borrow_mut() = Some(image.clone());
                 Ok(())
             },
@@ -1926,7 +1940,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |image, _| {
+            |image, _, _| {
                 *copied.borrow_mut() = Some(image.clone());
                 Ok(())
             },
@@ -1988,7 +2002,7 @@ mod tests {
             &settings,
             0,
             &library,
-            |_, _| panic!("clipboard copying was not requested"),
+            |_, _, _| panic!("clipboard copying was not requested"),
             |_, source, suggestion, _| {
                 assert_eq!(source, suggestion);
                 *shared.borrow_mut() = Some(source.to_path_buf());
@@ -1997,6 +2011,47 @@ mod tests {
         );
         assert!(!outcome.is_error, "{}", outcome.message);
         assert_eq!(shared.into_inner().unwrap(), library.recent(10)[0]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clipboard_reuses_the_saved_png_of_a_capture_without_a_cursor() {
+        use std::cell::RefCell;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "jiffshot-clipboard-png-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let library = Library::new(root.clone());
+        let mut frame = Frame::new(3, 2);
+        frame.pixels[4] = 200;
+        let capture = from_frame(CaptureKind::Region, frame.bounds(), frame);
+        let settings = Settings {
+            copy_to_clipboard: true,
+            open_in_editor: false,
+            share: "none".into(),
+            ..Settings::default()
+        };
+        let copied = RefCell::new(None);
+        let outcome = finish_in_library_with(
+            capture,
+            &settings,
+            0,
+            &library,
+            |_, png, _| {
+                *copied.borrow_mut() = Some(png.expect("the saved PNG").to_vec());
+                Ok(())
+            },
+            |_, _, _, _| panic!("sharing was not requested"),
+        );
+        assert!(!outcome.is_error, "{}", outcome.message);
+        let saved = std::fs::read(outcome.saved_path.unwrap()).unwrap();
+        assert_eq!(copied.into_inner().unwrap(), saved);
         std::fs::remove_dir_all(root).unwrap();
     }
 

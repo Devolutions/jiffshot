@@ -54,14 +54,27 @@ fn dib_bytes(frame: &Frame) -> Vec<u8> {
     let mut bytes = vec![0u8; header_len + row * frame.height as usize];
     // SAFETY: BITMAPINFOHEADER is plain old data and `bytes` is large enough.
     unsafe { std::ptr::write_unaligned(bytes.as_mut_ptr() as *mut BITMAPINFOHEADER, header) };
-    for y in 0..frame.height as usize {
-        let src = &frame.pixels[y * frame.stride()..(y + 1) * frame.stride()];
-        let dst_row = header_len + (frame.height as usize - 1 - y) * row;
-        let dst = &mut bytes[dst_row..dst_row + frame.width as usize * 3];
-        for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-            d.copy_from_slice(&s[..3]);
+    // Bottom-up: DIB row `i` is frame row `height - 1 - i`. Bands of rows
+    // are converted across cores; a 4K capture is 37 MB to repack.
+    let height = frame.height as usize;
+    let width = frame.width as usize;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let per = height.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (band, rows) in bytes[header_len..].chunks_mut(per * row).enumerate() {
+            scope.spawn(move || {
+                for (i, dst) in rows.chunks_exact_mut(row).enumerate() {
+                    let y = height - 1 - (band * per + i);
+                    let src = &frame.pixels[y * frame.stride()..(y + 1) * frame.stride()];
+                    for (d, s) in dst[..width * 3].chunks_exact_mut(3).zip(src.chunks_exact(4)) {
+                        d[0] = s[0];
+                        d[1] = s[1];
+                        d[2] = s[2];
+                    }
+                }
+            });
         }
-    }
+    });
     bytes
 }
 
@@ -237,18 +250,47 @@ fn put(owner: isize, items: &[(u32, &[u8])]) -> io::Result<()> {
 /// Replaces the clipboard contents with `frame`. `owner` must be a window of
 /// this process; the clipboard rejects data without an owner.
 pub fn copy(frame: &Frame, owner: isize) -> io::Result<()> {
-    let (dib, png) = payload(frame)?;
+    copy_with_png(frame, None, owner)
+}
+
+/// Like [`copy`], with the frame's PNG bytes when they are already encoded
+/// (a capture just saved to the library).
+pub fn copy_with_png(frame: &Frame, png: Option<&[u8]>, owner: isize) -> io::Result<()> {
+    let (dib, encoded) = payload_with_png(frame, png)?;
+    let png = png.unwrap_or(&encoded);
     // SAFETY: plain Win32 call with a NUL-terminated name.
     let png_format = unsafe { RegisterClipboardFormatW(wide("PNG").as_ptr()) };
-    put(owner, &[(CF_DIB, &dib), (png_format, &png)])
+    put(owner, &[(CF_DIB, &dib), (png_format, png)])
 }
 
 /// The DIB and PNG bytes [`copy`] puts on the clipboard (for timing).
 #[doc(hidden)]
 pub fn payload(frame: &Frame) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let dib = dib_bytes(frame);
-    let png = frame.encode_png_vec()?;
-    Ok((dib, png))
+    payload_with_png(frame, None)
+}
+
+/// What [`copy_with_png`] still makes when the PNG is given (for timing).
+#[doc(hidden)]
+pub fn payload_reusing_png(frame: &Frame) -> io::Result<Vec<u8>> {
+    payload_with_png(frame, Some(&[])).map(|(dib, _)| dib)
+}
+
+/// The DIB, and the PNG unless it is given (then the second value is
+/// empty). The two are made side by side: the PNG takes several times
+/// longer than the DIB.
+fn payload_with_png(frame: &Frame, png: Option<&[u8]>) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    frame.validate()?;
+    if png.is_some() {
+        return Ok((dib_bytes(frame), Vec::new()));
+    }
+    std::thread::scope(|scope| {
+        let dib = scope.spawn(|| dib_bytes(frame));
+        let png = frame.encode_png_vec()?;
+        let dib = dib
+            .join()
+            .map_err(|_| io::Error::other("could not convert the image for the clipboard"))?;
+        Ok((dib, png))
+    })
 }
 
 /// Replaces the clipboard contents with text.

@@ -733,6 +733,19 @@ impl Library {
         cursor: Option<(&Frame, CursorPlacement)>,
     ) -> io::Result<SavedCapture> {
         self.save_at_with_cursor(frame, meta, cursor, local_time())
+            .map(|(saved, _)| saved)
+    }
+
+    /// Like [`Library::save_with_cursor`], also returning the PNG bytes of
+    /// the saved image, so the clipboard can reuse them instead of encoding
+    /// the capture a second time.
+    pub fn save_with_cursor_keeping_png(
+        &self,
+        frame: &Frame,
+        meta: &CaptureMeta,
+        cursor: Option<(&Frame, CursorPlacement)>,
+    ) -> io::Result<(SavedCapture, Vec<u8>)> {
+        self.save_at_with_cursor(frame, meta, cursor, local_time())
     }
 
     /// Creates a private staging location for a recording in this library.
@@ -757,7 +770,7 @@ impl Library {
         meta: &CaptureMeta,
         (y, mo, d, h, mi, s): (u16, u16, u16, u16, u16, u16),
     ) -> io::Result<PathBuf> {
-        match self.save_at_with_cursor(frame, meta, None, (y, mo, d, h, mi, s))? {
+        match self.save_at_with_cursor(frame, meta, None, (y, mo, d, h, mi, s))?.0 {
             SavedCapture::Complete(path) => Ok(path),
             SavedCapture::CursorFailed { path, error } => Err(io::Error::new(
                 error.kind(),
@@ -775,9 +788,11 @@ impl Library {
         meta: &CaptureMeta,
         cursor: Option<(&Frame, CursorPlacement)>,
         (y, mo, d, h, mi, s): (u16, u16, u16, u16, u16, u16),
-    ) -> io::Result<SavedCapture> {
+    ) -> io::Result<(SavedCapture, Vec<u8>)> {
         let folder = self.root.join(format!("{y:04}-{mo:02}"));
         std::fs::create_dir_all(&folder)?;
+        // Encoded before any file is created, and kept for the clipboard.
+        let png = frame.encode_png_vec()?;
         let stem = format!("Capture {y:04}-{mo:02}-{d:02} {h:02}{mi:02}{s:02}");
         let mut metadata_with_cursor = meta.clone();
         if cursor.is_some() {
@@ -827,8 +842,8 @@ impl Library {
                     return Err(cleanup_created_files(error, &[&path]));
                 }
             };
-            let mut image = io::BufWriter::with_capacity(1 << 20, image);
-            let outcome = frame.encode_png(&mut image).and_then(|()| image.flush());
+            let mut image = image;
+            let outcome = image.write_all(&png);
             drop(image);
             if let Err(error) = outcome {
                 drop(metadata);
@@ -852,10 +867,11 @@ impl Library {
                 }
                 return Err(cleanup_created_files(error, &created));
             }
-            return Ok(match cursor_error {
+            let saved = match cursor_error {
                 Some(error) => SavedCapture::CursorFailed { path, error },
                 None => SavedCapture::Complete(path),
-            });
+            };
+            return Ok((saved, png));
         }
         unreachable!("capture filename suffixes are exhausted")
     }
@@ -1891,6 +1907,7 @@ mod tests {
                 (2000, 1, 2, 3, 4, 5),
             )
             .unwrap()
+            .0
         else {
             panic!("valid pointer could not be saved");
         };
@@ -1909,6 +1926,7 @@ mod tests {
                 (2000, 1, 2, 3, 4, 5),
             )
             .unwrap()
+            .0
         else {
             panic!("invalid pointer was reported as saved");
         };
