@@ -203,7 +203,7 @@ mod bench {
         // cleared cache), made one at a time and four at a time.
         let missing: Vec<PathBuf> = saved.iter().take(8).cloned().collect();
         time("make 8 thumbnails, one at a time", rounds.min(5), || {
-            missing.iter().map(|p| thumbnail(p)).count()
+            missing.iter().map(|p| thumbnail(p)).collect::<Vec<_>>()
         });
         time("make 8 thumbnails, four at a time", rounds.min(5), || {
             let next = std::sync::atomic::AtomicUsize::new(0);
@@ -232,7 +232,7 @@ mod bench {
                 .unwrap()
                 .flatten()
                 .map(|e| io::load_image(&e.path()).unwrap())
-                .count()
+                .collect::<Vec<_>>()
         });
 
         // Library refresh.
@@ -261,7 +261,7 @@ mod bench {
 
         // Settings reads on every capture and editor action.
         time("read the library folder setting x100", rounds, || {
-            (0..100).map(|_| config::library_root()).count()
+            (0..100).map(|_| config::library_root()).collect::<Vec<_>>()
         });
         let editor = serde_json::json!({ "recent": [], "library_view": { "search": "abc" } });
         time("save the editor settings", rounds, || {
