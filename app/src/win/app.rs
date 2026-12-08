@@ -1790,13 +1790,19 @@ impl App {
                 if is_doc {
                     self.path = Some(path.to_path_buf());
                     with_editor(|e| e.mark_saved());
-                    library::write_thumbnail(&doc, self.source.as_deref().unwrap_or(path));
                     #[cfg(target_os = "macos")]
-                    if self.sink.is_some() {
-                        self.refresh_library();
+                    {
+                        library::write_thumbnail(&doc, self.source.as_deref().unwrap_or(path));
+                        if self.sink.is_some() {
+                            self.refresh_library();
+                        }
                     }
+                    // Rendering the thumbnail and rereading the library
+                    // would hold up whatever the save made way for (the
+                    // next capture, closing the editor): both happen on a
+                    // worker, the library once the thumbnail is written.
                     #[cfg(not(target_os = "macos"))]
-                    self.refresh_library();
+                    self.write_thumbnail_and_refresh(&doc, path);
                 }
                 #[cfg(target_os = "macos")]
                 if !is_doc {
@@ -4600,6 +4606,22 @@ impl App {
         self.library_scan += 1;
         let entries = read_library(&self.library);
         self.show_library_entries(entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn write_thumbnail_and_refresh(&mut self, doc: &Document, path: &Path) {
+        let capture = self.source.clone().unwrap_or_else(|| path.to_path_buf());
+        let owned = doc.clone();
+        let spawned = std::thread::Builder::new()
+            .name("thumbnail".into())
+            .spawn(move || {
+                library::write_thumbnail(&owned, &capture);
+                post(|app| app.refresh_library_in_background());
+            });
+        if spawned.is_err() {
+            library::write_thumbnail(doc, self.source.as_deref().unwrap_or(path));
+            self.refresh_library();
+        }
     }
 
     /// Like [`App::refresh_library`], but reads the library (one small file

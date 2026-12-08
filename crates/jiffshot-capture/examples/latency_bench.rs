@@ -169,6 +169,15 @@ mod bench {
             io::document_bytes(&doc).unwrap()
         });
 
+        time("render the edited capture's thumbnail", rounds, || {
+            let image = doc.flatten();
+            let h = 120.min(image.height());
+            let w = ((image.width() as f32 * h as f32 / image.height() as f32).round() as u32)
+                .clamp(1, 400);
+            let small = raster::resample(&image, w, h).unwrap();
+            io::encode(&small, io::Format::Png, 0).unwrap()
+        });
+
         // Saved → library tile.
         time("make the capture's thumbnail", rounds, || {
             let image = io::load_image(&path).unwrap();
