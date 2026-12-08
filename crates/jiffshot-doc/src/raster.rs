@@ -104,54 +104,242 @@ pub fn blur_area(pixmap: &mut Pixmap, area: IRect, radius: u32) {
     if radius == 0 {
         return;
     }
+    if a == IRect::of_size(pixmap.width(), pixmap.height()) {
+        // The whole image blurs in place, without a copy out and back.
+        let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+        blur_plane::<4>(pixmap.data_mut(), w, h, radius);
+        return;
+    }
     let mut buf = extract(pixmap, a).expect("non-empty area");
     let (w, h) = (buf.width() as usize, buf.height() as usize);
-    let mut tmp = vec![0u8; w * h * 4];
-    for _ in 0..3 {
-        box_pass(buf.data(), &mut tmp, w, h, radius, true);
-        box_pass(&tmp, buf.data_mut(), w, h, radius, false);
-    }
+    blur_plane::<4>(buf.data_mut(), w, h, radius);
     copy_area(&buf, IRect::new(0, 0, a.w, a.h), pixmap, a.x, a.y);
 }
 
-/// One horizontal (or vertical) running-sum box blur from `src` to `dst`.
-fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: u32, horizontal: bool) {
-    let (n, lines) = if horizontal { (w, h) } else { (h, w) };
-    let at = |line: usize, i: usize| {
-        if horizontal {
-            (line * w + i) * 4
-        } else {
-            (i * w + line) * 4
+/// [`blur_area`] on one byte per pixel, such as a shadow's alpha.
+pub fn blur_alpha(mask: &mut [u8], width: usize, height: usize, radius: u32) {
+    blur_plane::<1>(mask, width, height, radius);
+}
+
+/// The three horizontal and vertical box passes of [`blur_area`] over `w`
+/// × `h` pixels of `C` interleaved bytes, on several threads for large
+/// images. Each pass rounds every window's mean as the single-threaded
+/// running sum did, so the result does not depend on the thread count.
+fn blur_plane<const C: usize>(data: &mut [u8], w: usize, h: usize, radius: u32) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    debug_assert_eq!(data.len(), w * h * C);
+    let mut tmp = vec![0u8; data.len()];
+    // u32 holds 255 × the widest window up to this radius.
+    if radius <= 1 << 20 {
+        let means = Means::<u32>::new(radius);
+        for _ in 0..3 {
+            box_rows::<u32, C>(data, &mut tmp, w, radius as usize, &means);
+            box_columns::<u32, C>(&tmp, data, w, h, radius as usize, &means);
         }
-    };
-    let radius = u64::from(radius);
-    let window = 2 * radius + 1;
-    for line in 0..lines {
-        let first = at(line, 0);
-        let last = at(line, n - 1);
-        let mut sum = [0u64; 4];
-        for c in 0..4 {
-            sum[c] = u64::from(src[first + c]) * (radius + 1);
-            sum[c] += u64::from(src[last + c]) * radius.saturating_sub((n - 1) as u64);
-        }
-        for i in 1..=radius.min((n - 1) as u64) as usize {
-            let p = at(line, i);
-            for c in 0..4 {
-                sum[c] += u64::from(src[p + c]);
-            }
-        }
-        for i in 0..n {
-            let p = at(line, i);
-            for c in 0..4 {
-                dst[p + c] = ((sum[c] + window / 2) / window) as u8;
-            }
-            let out = at(line, (i as u64).saturating_sub(radius) as usize);
-            let inn = at(line, (i as u64 + radius + 1).min((n - 1) as u64) as usize);
-            for c in 0..4 {
-                sum[c] = sum[c] + u64::from(src[inn + c]) - u64::from(src[out + c]);
-            }
+    } else {
+        let means = Means::<u64>::new(radius);
+        for _ in 0..3 {
+            box_rows::<u64, C>(data, &mut tmp, w, radius as usize, &means);
+            box_columns::<u64, C>(&tmp, data, w, h, radius as usize, &means);
         }
     }
+}
+
+/// The running sums' integer type.
+trait Sum:
+    Copy
+    + Default
+    + Send
+    + Sync
+    + From<u8>
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Mul<Output = Self>
+    + std::ops::Div<Output = Self>
+{
+    fn of(n: u64) -> Self;
+    fn index(self) -> usize;
+}
+
+impl Sum for u32 {
+    fn of(n: u64) -> Self {
+        n as u32
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl Sum for u64 {
+    fn of(n: u64) -> Self {
+        n
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// A window sum's rounded mean, looked up when the table is small (a
+/// division per channel was most of the blur's time).
+struct Means<T> {
+    window: T,
+    half: T,
+    table: Vec<u8>,
+}
+
+impl<T: Sum> Means<T> {
+    fn new(radius: u32) -> Self {
+        let window = 2 * u64::from(radius) + 1;
+        let half = window / 2;
+        let table = if window <= 4096 {
+            (0..=255 * window)
+                .map(|sum| ((sum + half) / window) as u8)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Means {
+            window: T::of(window),
+            half: T::of(half),
+            table,
+        }
+    }
+
+    #[inline]
+    fn of(&self, sum: T) -> u8 {
+        match self.table.get(sum.index()) {
+            Some(mean) => *mean,
+            None => ((sum + self.half) / self.window).index() as u8,
+        }
+    }
+}
+
+/// How many row bands a pass over `bytes` uses.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn band_count(rows: usize, bytes: usize) -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if bytes < 1 << 18 {
+        return 1;
+    }
+    let threads =
+        *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)));
+    threads.min(rows).max(1)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn band_count(_rows: usize, _bytes: usize) -> usize {
+    1
+}
+
+/// Runs `f(first_row, band)` over bands of `dst`'s rows of `row_len`
+/// items, on several threads when `dst` is large.
+pub(crate) fn for_bands<T: Send>(
+    dst: &mut [T],
+    row_len: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    let rows = dst.len() / row_len.max(1);
+    let bands = band_count(rows, std::mem::size_of_val(dst));
+    if bands <= 1 {
+        f(0, dst);
+        return;
+    }
+    let per_band = rows.div_ceil(bands);
+    std::thread::scope(|scope| {
+        for (i, band) in dst.chunks_mut(per_band * row_len).enumerate() {
+            let f = &f;
+            scope.spawn(move || f(i * per_band, band));
+        }
+    });
+}
+
+/// The edge-clamped window around `at` on a line ending at `last`: how
+/// many copies of the first and of the last value it holds, then the
+/// indices inside the line.
+fn window_at(at: usize, last: usize, radius: usize) -> (u64, u64, std::ops::RangeInclusive<usize>) {
+    let below = radius.saturating_sub(at) as u64;
+    let above = at.saturating_add(radius).saturating_sub(last) as u64;
+    let inside = at.saturating_sub(radius)..=at.saturating_add(radius).min(last);
+    (below, above, inside)
+}
+
+/// One horizontal box pass from `src` to `dst`.
+fn box_rows<T: Sum, const C: usize>(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    radius: usize,
+    means: &Means<T>,
+) {
+    let row_len = w * C;
+    let last = w - 1;
+    for_bands(dst, row_len, |first, band| {
+        for (k, out) in band.chunks_exact_mut(row_len).enumerate() {
+            let row = &src[(first + k) * row_len..][..row_len];
+            let mut sum = [T::default(); C];
+            let (below, above, inside) = window_at(0, last, radius);
+            for c in 0..C {
+                sum[c] = T::of(below) * T::from(row[c]) + T::of(above) * T::from(row[last * C + c]);
+            }
+            for i in inside {
+                for c in 0..C {
+                    sum[c] = sum[c] + T::from(row[i * C + c]);
+                }
+            }
+            for i in 0..w {
+                let leaving = i.saturating_sub(radius) * C;
+                let entering = i.saturating_add(radius).saturating_add(1).min(last) * C;
+                for c in 0..C {
+                    out[i * C + c] = means.of(sum[c]);
+                    sum[c] = sum[c] + T::from(row[entering + c]) - T::from(row[leaving + c]);
+                }
+            }
+        }
+    });
+}
+
+/// One vertical box pass from `src` to `dst`, a row at a time: each band
+/// keeps a running sum per column.
+fn box_columns<T: Sum, const C: usize>(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    radius: usize,
+    means: &Means<T>,
+) {
+    let row_len = w * C;
+    let last = h - 1;
+    let row = |y: usize| &src[y * row_len..][..row_len];
+    for_bands(dst, row_len, |first, band| {
+        let (below, above, inside) = window_at(first, last, radius);
+        let mut sums: Vec<T> = row(0)
+            .iter()
+            .zip(row(last))
+            .map(|(t, b)| T::of(below) * T::from(*t) + T::of(above) * T::from(*b))
+            .collect();
+        for y in inside {
+            for (s, v) in sums.iter_mut().zip(row(y)) {
+                *s = *s + T::from(*v);
+            }
+        }
+        for (k, out) in band.chunks_exact_mut(row_len).enumerate() {
+            let y = first + k;
+            let entering = row(y.saturating_add(radius).saturating_add(1).min(last));
+            let leaving = row(y.saturating_sub(radius));
+            for (((o, s), e), l) in out
+                .iter_mut()
+                .zip(sums.iter_mut())
+                .zip(entering)
+                .zip(leaving)
+            {
+                *o = means.of(*s);
+                *s = *s + T::from(*e) - T::from(*l);
+            }
+        }
+    });
 }
 
 /// Replaces each `block`-sized cell of `area` with its average color.
@@ -329,6 +517,106 @@ mod tests {
         pixelate_area(&mut q, IRect::new(0, 0, 4, 4), 2);
         assert_eq!(pixel(&q, 1, 1).r, 64);
         assert_eq!(pixel(&q, 3, 3).r, 0);
+    }
+
+    /// The single-threaded running-sum blur this module used before.
+    fn reference_blur(pixmap: &mut Pixmap, area: IRect, radius: u32) {
+        fn pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: u32, horizontal: bool) {
+            let (n, lines) = if horizontal { (w, h) } else { (h, w) };
+            let at = |line: usize, i: usize| {
+                if horizontal {
+                    (line * w + i) * 4
+                } else {
+                    (i * w + line) * 4
+                }
+            };
+            let radius = u64::from(radius);
+            let window = 2 * radius + 1;
+            for line in 0..lines {
+                let (first, last) = (at(line, 0), at(line, n - 1));
+                let mut sum = [0u64; 4];
+                for c in 0..4 {
+                    sum[c] = u64::from(src[first + c]) * (radius + 1);
+                    sum[c] += u64::from(src[last + c]) * radius.saturating_sub((n - 1) as u64);
+                }
+                for i in 1..=radius.min((n - 1) as u64) as usize {
+                    for c in 0..4 {
+                        sum[c] += u64::from(src[at(line, i) + c]);
+                    }
+                }
+                for i in 0..n {
+                    let p = at(line, i);
+                    for c in 0..4 {
+                        dst[p + c] = ((sum[c] + window / 2) / window) as u8;
+                    }
+                    let out = at(line, (i as u64).saturating_sub(radius) as usize);
+                    let inn = at(line, (i as u64 + radius + 1).min((n - 1) as u64) as usize);
+                    for c in 0..4 {
+                        sum[c] = sum[c] + u64::from(src[inn + c]) - u64::from(src[out + c]);
+                    }
+                }
+            }
+        }
+        let a = area
+            .intersect(&IRect::of_size(pixmap.width(), pixmap.height()))
+            .unwrap();
+        let mut buf = extract(pixmap, a).unwrap();
+        let (w, h) = (buf.width() as usize, buf.height() as usize);
+        let mut tmp = vec![0u8; w * h * 4];
+        for _ in 0..3 {
+            pass(buf.data(), &mut tmp, w, h, radius, true);
+            pass(&tmp, buf.data_mut(), w, h, radius, false);
+        }
+        copy_area(&buf, IRect::new(0, 0, a.w, a.h), pixmap, a.x, a.y);
+    }
+
+    fn noise(width: u32, height: u32, seed: u32) -> Pixmap {
+        let mut image = Pixmap::new(width, height).unwrap();
+        let mut state = seed.wrapping_mul(2_654_435_761) | 1;
+        for pixel in image.pixels_mut() {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let [r, g, b, a] = state.to_le_bytes();
+            *pixel = Rgba::new(r, g, b, a).premultiplied();
+        }
+        image
+    }
+
+    #[test]
+    fn blur_matches_the_single_threaded_reference() {
+        // The 400 × 300 image is large enough to blur in bands.
+        for (width, height, area, radius) in [
+            (400, 300, IRect::of_size(400, 300), 8),
+            (400, 300, IRect::of_size(400, 300), 1),
+            (400, 300, IRect::new(37, 21, 250, 190), 12),
+            (400, 300, IRect::of_size(400, 300), 2100),
+            (7, 5, IRect::of_size(7, 5), 3),
+            (7, 5, IRect::new(-3, 2, 6, 9), 40),
+            (1, 9, IRect::of_size(1, 9), 2),
+        ] {
+            let mut ours = noise(width, height, radius + width);
+            let mut theirs = ours.clone();
+            blur_area(&mut ours, area, radius);
+            reference_blur(&mut theirs, area, radius);
+            assert!(
+                ours.data() == theirs.data(),
+                "{width} x {height}, {area:?}, radius {radius}"
+            );
+        }
+    }
+
+    #[test]
+    fn alpha_blur_matches_the_alpha_of_a_black_blur() {
+        let mut image = noise(400, 300, 5);
+        let mut mask: Vec<u8> = image.pixels().iter().map(|p| p.alpha()).collect();
+        for p in image.pixels_mut() {
+            *p = PremultipliedColorU8::from_rgba(0, 0, 0, p.alpha()).unwrap();
+        }
+        reference_blur(&mut image, IRect::of_size(400, 300), 8);
+        blur_alpha(&mut mask, 400, 300, 8);
+        let alphas: Vec<u8> = image.pixels().iter().map(|p| p.alpha()).collect();
+        assert!(alphas == mask);
     }
 
     #[test]
