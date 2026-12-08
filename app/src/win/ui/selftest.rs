@@ -861,6 +861,12 @@ fn script() -> Script {
     if env("JIFFSHOT_UITEST_WIDGET").is_some() {
         return capture_widget_script();
     }
+    #[cfg(windows)]
+    if env("JIFFSHOT_UITEST_EDITOR_PLACEMENT").is_some() {
+        s.wait(800);
+        editor_placement_steps(&mut s);
+        return s;
+    }
     if env("JIFFSHOT_UITEST_CAPTURE_VISIBILITY").is_some() {
         s.wait(800);
         s.step(|test| {
@@ -930,39 +936,8 @@ fn script() -> Script {
             test.line("capture visibility: non-animated hides, safe frame cutoff, nested guards, restoration, and already-dismissed windows checked");
             100
         });
-        // Avalonia re-shows a hidden window in the state it last applied itself,
-        // so a maximize from the title bar was lost on every capture and reopen.
         #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::HWND;
-            use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE};
-            fn editor_hwnd() -> HWND {
-                main_window().expect("the editor has no native window") as HWND
-            }
-            s.step(|_| {
-                // SAFETY: the editor's live window belongs to this UI thread.
-                unsafe { ShowWindow(editor_hwnd(), SW_MAXIMIZE) };
-                300
-            });
-            s.step(|test| {
-                let scope = super::scope().expect("the application scope is unavailable");
-                let editor = scope.main_window().expect("the editor is unavailable");
-                // SAFETY: querying the editor's live window does not retain it.
-                let zoomed = || unsafe { IsZoomed(editor_hwnd()) } != 0;
-                assert!(zoomed(), "the editor did not maximize");
-                drop(jiffshot_capture::visibility::hide().expect("hide application windows"));
-                assert!(editor.is_visible().unwrap(), "capture did not restore the maximized editor");
-                assert!(zoomed(), "capture restored a maximized editor un-maximized");
-                editor.hide().expect("hide the editor to the tray");
-                super::before_show(&scope, &editor);
-                editor.show().expect("reopen the editor");
-                assert!(zoomed(), "reopening restored a maximized editor un-maximized");
-                // SAFETY: the editor's live window belongs to this UI thread.
-                unsafe { ShowWindow(editor_hwnd(), SW_RESTORE) };
-                test.line("capture visibility: a maximized editor stays maximized after a capture and after reopening");
-                100
-            });
-        }
+        editor_placement_steps(&mut s);
         let (send, receive) = std::sync::mpsc::channel();
         s.step(move |_| {
             let scope = super::scope().expect("the application scope is unavailable");
@@ -5487,6 +5462,223 @@ fn saved_areas_script() -> Script {
         add_saved_area_engine_steps(&mut script);
     }
     script
+}
+
+/// The editor must come back maximized, or snapped where it was, after a capture and
+/// after reopening it: Avalonia re-shows a hidden window in the state it last applied
+/// itself, so a maximize from the title bar was lost, and a stale maximize returned.
+#[cfg(windows)]
+fn editor_placement_steps(s: &mut Script) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE};
+    fn editor_hwnd() -> HWND {
+        main_window().expect("the editor has no native window") as HWND
+    }
+    s.step(|_| {
+        // SAFETY: the editor's live window belongs to this UI thread.
+        unsafe { ShowWindow(editor_hwnd(), SW_MAXIMIZE) };
+        300
+    });
+    s.step(|test| {
+        let scope = super::scope().expect("the application scope is unavailable");
+        let editor = scope.main_window().expect("the editor is unavailable");
+        // SAFETY: querying the editor's live window does not retain it.
+        let zoomed = || unsafe { IsZoomed(editor_hwnd()) } != 0;
+        assert!(zoomed(), "the editor did not maximize");
+        drop(jiffshot_capture::visibility::hide().expect("hide application windows"));
+        assert!(editor.is_visible().unwrap(), "capture did not restore the maximized editor");
+        assert!(zoomed(), "capture restored a maximized editor un-maximized");
+        editor.hide().expect("hide the editor to the tray");
+        super::before_show(&scope, &editor);
+        editor.show().expect("reopen the editor");
+        assert!(zoomed(), "reopening restored a maximized editor un-maximized");
+        // SAFETY: the editor's live window belongs to this UI thread.
+        unsafe { ShowWindow(editor_hwnd(), SW_RESTORE) };
+        test.line("editor placement: a maximized editor stays maximized after a capture and after reopening");
+        100
+    });
+    snapped_editor_keeps_its_place(s);
+}
+
+/// Sends key presses (and releases, in reverse) as a person would type them.
+#[cfg(windows)]
+fn send_chord(keys: &[u16]) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    };
+    let key = |vk: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: KEYEVENTF_EXTENDEDKEY | if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&vk| key(vk, false))
+        .chain(keys.iter().rev().map(|&vk| key(vk, true)))
+        .collect();
+    // SAFETY: the inputs are fully initialized and outlive the call.
+    let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "could not send the key presses");
+}
+
+/// Brings the editor to the foreground, so keyboard shortcuts reach it.
+#[cfg(windows)]
+fn focus_editor() {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, SetForegroundWindow,
+    };
+    let hwnd = main_window().expect("the editor has no native window") as HWND;
+    // SAFETY: plain queries and foreground requests for this process's live window;
+    // the input queues are detached again before returning.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground == hwnd {
+            return;
+        }
+        // A key press, and sharing the foreground window's input queue, let a
+        // background process take the foreground.
+        send_chord(&[VK_MENU]);
+        let theirs = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+        let ours = GetCurrentThreadId();
+        let attached = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, 1) != 0;
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if attached {
+            AttachThreadInput(ours, theirs, 0);
+        }
+    }
+}
+
+/// Snaps the editor to half of its monitor the way a person does, with Win+Left or Win+Right.
+#[cfg(windows)]
+fn snap_editor(arrow: u16) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
+    let hwnd = main_window().expect("the editor has no native window") as HWND;
+    for _ in 0..20 {
+        // SAFETY: a plain query.
+        if unsafe { GetForegroundWindow() } == hwnd {
+            break;
+        }
+        focus_editor();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // SAFETY: plain queries into buffers that outlive the calls.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground != hwnd {
+        let mut class = [0u16; 128];
+        let mut title = [0u16; 128];
+        // SAFETY: the buffers are writable for their whole length.
+        let (c, t) = unsafe {
+            (GetClassNameW(foreground, class.as_mut_ptr(), 128), GetWindowTextW(foreground, title.as_mut_ptr(), 128))
+        };
+        panic!(
+            "the editor is not in the foreground to snap it: {} {:?}",
+            String::from_utf16_lossy(&class[..c.max(0) as usize]),
+            String::from_utf16_lossy(&title[..t.max(0) as usize])
+        );
+    }
+    send_chord(&[VK_LWIN, arrow]);
+}
+
+/// A snapped editor (half of a wide monitor) must come back exactly where it was after a
+/// capture, after the Capture button minimized it, and after reopening it from the tray,
+/// also when Avalonia itself last maximized it (a maximized startup placement).
+#[cfg(windows)]
+fn snapped_editor_keeps_its_place(s: &mut Script) {
+    use std::cell::Cell;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsZoomed, ShowWindow, SW_SHOWNORMAL};
+    fn hwnd() -> isize {
+        main_window().expect("the editor has no native window")
+    }
+    // SAFETY: querying the editor's live window does not retain it.
+    let zoomed = || unsafe { IsZoomed(hwnd() as HWND) } != 0;
+    let snapped = Rc::new(Cell::new(Rect::new(0, 0, 0, 0)));
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
+    for maximized_by_avalonia in [false, true] {
+        let (label, arrow) = if maximized_by_avalonia {
+            ("snapped right after a maximized startup", VK_RIGHT)
+        } else {
+            ("snapped left from a restored editor", VK_LEFT)
+        };
+        s.step(move |_| {
+            if maximized_by_avalonia {
+                let scope = super::scope().expect("the application scope is unavailable");
+                let editor = scope.main_window().expect("the editor is unavailable");
+                editor.set_window_state(rustolonia::WindowState::Maximized).expect("maximize the editor");
+            }
+            400
+        });
+        s.step(|_| {
+            focus_editor();
+            300
+        });
+        s.step(move |_| {
+            snap_editor(arrow);
+            800
+        });
+        let place = snapped.clone();
+        s.step(move |_| {
+            let rect = window_rect(hwnd());
+            let monitor = jiffshot_capture::screen::monitors()
+                .into_iter()
+                .find(|monitor| monitor.rect.contains(rect.x + rect.width / 2, rect.y + rect.height / 2))
+                .expect("the snapped editor is on no monitor");
+            assert!(!zoomed(), "snapping left the editor maximized ({label})");
+            assert!(rect.width < monitor.work.width * 3 / 4, "Win+arrow did not snap the editor ({label}): {rect:?} on {:?}", monitor.work);
+            place.set(rect);
+            let scope = super::scope().expect("the application scope is unavailable");
+            let editor = scope.main_window().expect("the editor is unavailable");
+            drop(jiffshot_capture::visibility::hide().expect("hide application windows"));
+            assert!(editor.is_visible().unwrap(), "capture did not restore the snapped editor");
+            assert!(!zoomed(), "capture maximized a snapped editor ({label})");
+            assert_eq!(window_rect(hwnd()), rect, "capture moved or resized a snapped editor ({label})");
+            // A capture that opens the editor with the new screenshot.
+            crate::app::act(|app| app.show_editor()).expect("show the editor after the capture");
+            assert!(!zoomed(), "showing the capture maximized a snapped editor ({label})");
+            assert_eq!(window_rect(hwnd()), rect, "showing the capture moved a snapped editor ({label})");
+            // The editor's Capture button minimizes it out of the way.
+            editor.set_window_state(rustolonia::WindowState::Minimized).expect("minimize the editor");
+            300
+        });
+        s.step(|_| {
+            // SAFETY: querying the editor's live window does not retain it.
+            assert!(unsafe { IsIconic(hwnd() as HWND) } != 0, "the editor did not minimize");
+            crate::app::act(|app| app.show_editor()).expect("show the editor after the capture");
+            300
+        });
+        let place = snapped.clone();
+        s.step(move |_| {
+            let rect = place.get();
+            assert!(!zoomed(), "a capture from the Capture button maximized a snapped editor ({label})");
+            assert_eq!(window_rect(hwnd()), rect, "a capture from the Capture button moved a snapped editor ({label})");
+            let scope = super::scope().expect("the application scope is unavailable");
+            let editor = scope.main_window().expect("the editor is unavailable");
+            editor.hide().expect("hide the editor to the tray");
+            crate::app::act(|app| app.show_editor()).expect("reopen the editor");
+            300
+        });
+        let place = snapped.clone();
+        s.step(move |test| {
+            let rect = place.get();
+            assert!(!zoomed(), "reopening maximized a snapped editor ({label})");
+            assert_eq!(window_rect(hwnd()), rect, "reopening moved a snapped editor ({label})");
+            // SAFETY: the editor's live window belongs to this UI thread.
+            unsafe { ShowWindow(hwnd() as HWND, SW_SHOWNORMAL) };
+            test.line(format!("editor placement: an editor {label} keeps its size and position after captures and reopening"));
+            300
+        });
+    }
 }
 
 fn capture_widget_script() -> Script {
