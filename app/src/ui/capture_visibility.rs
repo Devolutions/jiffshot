@@ -181,6 +181,47 @@ fn dispatch(
     receive.recv().map_err(io::Error::other)?
 }
 
+/// How many compositor presents to wait for after hiding windows: the
+/// first may already have been underway when they were hidden.
+#[cfg(windows)]
+const SETTLE_PRESENTS: usize = 2;
+
+/// When the compositor last finished presenting without the windows hidden
+/// for the screenshot being prepared, so nested hides (the screen grab hides
+/// again inside a capture) do not wait again for the same windows.
+#[cfg(windows)]
+static SETTLED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Waits until the compositor has presented frames without the windows just
+/// hidden (a display refresh or two), rather than for a fixed time, but never
+/// longer than `limit`.
+#[cfg(windows)]
+fn wait_for_composition(limit: Duration, ready_at: Option<Instant>) {
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+
+    // The windows were hidden SETTLE before they were deemed ready.
+    let hidden_at = ready_at.and_then(|ready| ready.checked_sub(SETTLE));
+    let settled = *SETTLED.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(hidden_at), Some(settled)) = (hidden_at, settled) {
+        if settled >= hidden_at {
+            return;
+        }
+    }
+    let deadline = Instant::now() + limit;
+    for _ in 0..SETTLE_PRESENTS {
+        // SAFETY: DwmFlush takes no arguments; it blocks until the next present.
+        if unsafe { DwmFlush() } < 0 {
+            // No composition to wait for: fall back to the fixed delay.
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    *SETTLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
 pub(crate) fn install(scope: &AppScope) -> rustolonia::Result<()> {
     let scope = scope.clone();
     let ui_thread = std::thread::current().id();
@@ -188,6 +229,9 @@ pub(crate) fn install(scope: &AppScope) -> rustolonia::Result<()> {
         let (settle, hidden) = dispatch(&scope, ui_thread, true)?;
         // Let the compositor replace the hidden windows with the desktop underneath.
         if !settle.is_zero() {
+            #[cfg(windows)]
+            wait_for_composition(settle, hidden);
+            #[cfg(not(windows))]
             std::thread::sleep(settle);
         }
         let scope = scope.clone();

@@ -1064,7 +1064,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                             app.show_capture_window();
                         }
                         if saved {
-                            app.refresh_library();
+                            app.refresh_library_in_background();
                         }
                     });
                 }),
@@ -1082,6 +1082,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                     };
                     #[cfg(windows)]
                     {
+                        jiffshot_workflow::latency::mark("posted to the editor");
                         app::post(move |app| app.incoming(path));
                         true
                     }

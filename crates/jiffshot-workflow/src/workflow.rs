@@ -744,6 +744,7 @@ fn finish_in_library_with(
     share_capture: impl Fn(&str, &Path, &Path, isize) -> Result<Option<String>, String>,
 ) -> Outcome {
     let started = Instant::now();
+    crate::latency::mark("finish started");
     let (cursor_placement, effect_error) =
         match apply_capture_effects(&mut capture, &settings.capture_effects) {
             Ok(placement) => (placement, None),
@@ -757,11 +758,18 @@ fn finish_in_library_with(
         };
     capture.meta.width = capture.frame.width;
     capture.meta.height = capture.frame.height;
-    if let (Some(hwnd), Some(process)) = (capture.window, capture.meta.process.as_deref()) {
-        if BROWSERS.iter().any(|b| process.eq_ignore_ascii_case(b)) {
-            capture.meta.url = browser_url(hwnd);
+    // A browser's address comes through accessibility, which can take a
+    // long time in a large page: look it up while the capture is saved and
+    // opened, and add it to the metadata once it is known.
+    let url_lookup = match (capture.window, capture.meta.process.as_deref()) {
+        (Some(hwnd), Some(process)) if BROWSERS.iter().any(|b| process.eq_ignore_ascii_case(b)) => {
+            std::thread::Builder::new()
+                .name("browser address".into())
+                .spawn(move || browser_url(hwnd))
+                .ok()
         }
-    }
+        _ => None,
+    };
     let (w, h) = (capture.frame.width, capture.frame.height);
     let saved_capture = match library.save_with_cursor(
         &capture.frame,
@@ -793,6 +801,7 @@ fn finish_in_library_with(
     };
     let cursor_saved = cursor_error.is_none();
     let saved = started.elapsed();
+    crate::latency::mark("saved");
     let mut notes = Vec::new();
     let mut is_error = false;
     if let Some(error) = effect_error {
@@ -805,6 +814,28 @@ fn finish_in_library_with(
             "the editable pointer could not be saved for {}: {error}",
             path.display()
         ));
+    }
+    // The editor first: opening it is what the user waits for, and the
+    // clipboard copy below does not need it.
+    let mut opened_editor = false;
+    if cursor_saved && settings.open_in_editor && crate::hooks().is_some() {
+        opened_editor = open_editor(settings, &path);
+    } else if cursor_saved
+        && settings.open_in_editor
+        && jiffshot_capture::ipc::send_to_editor(&path)
+    {
+        opened_editor = true;
+    } else if cursor_saved && settings.open_in_editor {
+        match find_editor(settings.editor.as_deref()) {
+            Some(editor) => match launch_detached(&editor, &path) {
+                Ok(()) => opened_editor = true,
+                Err(error) => {
+                    is_error = true;
+                    notes.push(format!("editor failed to start: {error}"));
+                }
+            },
+            None => notes.push("editor not found".to_owned()),
+        }
     }
     let delivery = if settings.copy_to_clipboard || !matches!(settings.share.as_str(), "" | "none")
     {
@@ -833,26 +864,7 @@ fn finish_in_library_with(
             }
         }
     }
-    let mut opened_editor = false;
-    if cursor_saved && settings.open_in_editor && crate::hooks().is_some() {
-        opened_editor = open_editor(settings, &path);
-    } else if cursor_saved
-        && settings.open_in_editor
-        && jiffshot_capture::ipc::send_to_editor(&path)
-    {
-        opened_editor = true;
-    } else if cursor_saved && settings.open_in_editor {
-        match find_editor(settings.editor.as_deref()) {
-            Some(editor) => match launch_detached(&editor, &path) {
-                Ok(()) => opened_editor = true,
-                Err(error) => {
-                    is_error = true;
-                    notes.push(format!("editor failed to start: {error}"));
-                }
-            },
-            None => notes.push("editor not found".to_owned()),
-        }
-    }
+    crate::latency::mark("clipboard done");
     let share_result = if matches!(settings.share.as_str(), "" | "none") {
         None
     } else {
@@ -878,6 +890,14 @@ fn finish_in_library_with(
                 is_error = true;
                 notes.push(format!("share failed: {error}"));
             }
+        }
+    }
+    if let Some(url) = url_lookup.and_then(|lookup| lookup.join().ok().flatten()) {
+        if let Err(error) = add_url(&path, &url) {
+            crate::log(&format!(
+                "could not add the browser address to {}: {error}",
+                path.display()
+            ));
         }
     }
     let file = path
@@ -907,6 +927,14 @@ fn finish_in_library_with(
         opened_editor,
         saved_path: Some(path),
     }
+}
+
+/// Records the browser address of a saved capture in its metadata.
+fn add_url(path: &Path, url: &str) -> io::Result<()> {
+    let mut meta = jiffshot_capture::library::read_meta_checked(path)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the capture metadata is missing"))?;
+    meta.url = Some(url.to_owned());
+    jiffshot_capture::library::write_meta(path, &meta)
 }
 
 /// A tiny-skia image (premultiplied RGBA) as a capture frame (BGRA).

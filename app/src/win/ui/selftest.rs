@@ -2948,6 +2948,13 @@ fn library_selection_script() -> Script {
     script
 }
 
+thread_local! {
+    /// Between the steps of [`library_latency_script`]: the tiles before the
+    /// incoming capture, and that capture.
+    static LIBRARY_KEYS: RefCell<std::collections::HashSet<u64>> = RefCell::default();
+    static LIBRARY_LATENCY_CAPTURE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
 fn library_latency_script() -> Script {
     let mut script = Script(VecDeque::new());
     script.wait(800).step(|test| {
@@ -3010,8 +3017,23 @@ fn library_latency_script() -> Script {
             .expect("sort synthetic library");
         let started = Instant::now();
         crate::app::act(|app| app.incoming(capture.clone())).expect("deliver incoming capture");
-        let refreshed = sink().library.get_untracked();
+        // The capture shows at once; the library follows after a paint.
         assert_eq!(super::canvas().unwrap().document_size(), (63, 39));
+        test.line(format!(
+            "library latency: incoming capture opened at 63x39 in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        ));
+        let old_keys: std::collections::HashSet<_> = items.iter().map(|item| item.key).collect();
+        LIBRARY_KEYS.with(|keys| *keys.borrow_mut() = old_keys);
+        LIBRARY_LATENCY_CAPTURE.with(|path| *path.borrow_mut() = Some(capture));
+        800
+    });
+    script.step(|test| {
+        let capture = LIBRARY_LATENCY_CAPTURE
+            .with(|path| path.borrow_mut().take())
+            .expect("the incoming capture");
+        let old_keys = LIBRARY_KEYS.with(|keys| std::mem::take(&mut *keys.borrow_mut()));
+        let refreshed = sink().library.get_untracked();
         assert_eq!(refreshed.len(), 600);
         assert!(
             refreshed.iter().any(|item| {
@@ -3020,7 +3042,6 @@ fn library_latency_script() -> Script {
             }),
             "the incoming capture must be current"
         );
-        let old_keys: std::collections::HashSet<_> = items.iter().map(|item| item.key).collect();
         assert_eq!(
             refreshed
                 .iter()
@@ -3029,13 +3050,10 @@ fn library_latency_script() -> Script {
             1,
             "an incoming capture must create only one tile"
         );
-        test.line(format!(
-            "library latency: incoming capture opened at 63x39 in {:.1} ms, one new tile",
-            started.elapsed().as_secs_f64() * 1000.0
-        ));
+        test.line("library latency: the incoming capture added one new tile");
         300
     });
-    script.step(|test| {
+    script.step(|_| {
         crate::app::act(|app| app.hidden()).expect("hide editor to tray");
         assert!(
             sink().library.get_untracked().is_empty(),
@@ -3059,6 +3077,9 @@ fn library_latency_script() -> Script {
             !crate::canvas::with_editor(|editor| editor.display_released()).unwrap_or(true),
             "showing the editor must restore the canvas display"
         );
+        800
+    });
+    script.step(|test| {
         assert_eq!(
             sink().library.get_untracked().len(),
             600,
