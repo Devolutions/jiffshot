@@ -76,9 +76,36 @@ pub fn to_rgba_image(pm: &Pixmap) -> image::RgbaImage {
 }
 
 pub fn from_rgba_image(img: &image::RgbaImage) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(img.width(), img.height())?;
-    for (dst, src) in pm.pixels_mut().iter_mut().zip(img.pixels()) {
-        *dst = Rgba::new(src[0], src[1], src[2], src[3]).premultiplied();
+    pixmap_from_rgba(img.width(), img.height(), img.as_raw())
+}
+
+/// Premultiplies straight RGBA bytes into a new pixmap. Opaque pixels, most
+/// of every screenshot, are copied as they are.
+fn pixmap_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(width, height)?;
+    let data = pm.data_mut();
+    if rgba.len() != data.len() {
+        return None;
+    }
+    data.copy_from_slice(rgba);
+    for px in data.chunks_exact_mut(4) {
+        if px[3] != 255 {
+            let p = Rgba::new(px[0], px[1], px[2], px[3]).premultiplied();
+            px.copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
+        }
+    }
+    Some(pm)
+}
+
+/// An opaque pixmap from RGB bytes, in one pass.
+fn pixmap_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(width, height)?;
+    let data = pm.data_mut();
+    if rgb.len() / 3 != data.len() / 4 {
+        return None;
+    }
+    for (d, s) in data.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        d.copy_from_slice(&[s[0], s[1], s[2], 255]);
     }
     Some(pm)
 }
@@ -96,7 +123,15 @@ pub fn decode_image(bytes: &[u8]) -> Result<Pixmap> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
-    from_rgba_image(&img.to_rgba8()).ok_or_else(|| "image has no pixels".to_owned())
+    // Captures decode as 8-bit RGB or RGBA: convert those straight into the
+    // pixmap instead of through another full-size RGBA copy.
+    let (width, height) = (img.width(), img.height());
+    match &img {
+        image::DynamicImage::ImageRgb8(rgb) => pixmap_from_rgb(width, height, rgb.as_raw()),
+        image::DynamicImage::ImageRgba8(rgba) => pixmap_from_rgba(width, height, rgba.as_raw()),
+        other => from_rgba_image(&other.to_rgba8()),
+    }
+    .ok_or_else(|| "image has no pixels".to_owned())
 }
 
 fn validate_image_dimensions((width, height): (u32, u32)) -> Result<()> {
@@ -1078,6 +1113,35 @@ mod tests {
         .unwrap();
         let decoded = decode_image(&jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 4));
+    }
+
+    #[test]
+    fn decoding_matches_the_reference_conversion_for_every_color_type() {
+        let (width, height) = (7, 5);
+        let rgba: Vec<u8> = (0..width * height * 4)
+            .map(|i| (i * 37 % 256) as u8)
+            .collect();
+        let rgba = image::RgbaImage::from_raw(width, height, rgba).unwrap();
+        let images = [
+            image::DynamicImage::ImageRgba8(rgba.clone()),
+            image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(rgba.clone()).to_rgb8()),
+            image::DynamicImage::ImageLuma8(image::DynamicImage::ImageRgba8(rgba.clone()).to_luma8()),
+            image::DynamicImage::ImageLumaA8(
+                image::DynamicImage::ImageRgba8(rgba).to_luma_alpha8(),
+            ),
+        ];
+        for img in images {
+            let mut png = Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let decoded = decode_image(png.get_ref()).unwrap();
+            // The conversion before the fast paths: every pixel through RGBA.
+            let reference = img.to_rgba8();
+            assert_eq!((decoded.width(), decoded.height()), (width, height));
+            for (got, src) in decoded.pixels().iter().zip(reference.pixels()) {
+                let expected = Rgba::new(src[0], src[1], src[2], src[3]).premultiplied();
+                assert_eq!(*got, expected, "{:?}", img.color());
+            }
+        }
     }
 
     #[test]
