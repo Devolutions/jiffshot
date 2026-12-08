@@ -682,6 +682,66 @@ pub fn load_document(path: &Path) -> Result<Document> {
     document_from_bytes(read_limited(path, MAX_DOCUMENT_BYTES as u64)?)
 }
 
+/// An image just written to `path` by this process, kept decoded for the
+/// next [`open`] of that file: a capture is saved and then opened in the
+/// editor at once, and decoding it back costs far more than handing it over.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+struct HandedOff {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    at: std::time::Instant,
+    image: Pixmap,
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+static HANDED_OFF: std::sync::Mutex<Option<HandedOff>> = std::sync::Mutex::new(None);
+
+/// Longer than a capture takes to reach the editor; an older image was not
+/// opened and is dropped.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+const HAND_OFF_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keeps `image`, the pixels just saved to `path`, for the next [`open`] of
+/// that file. It is used only while the file is unchanged (same size and
+/// modification time), and replaces any image kept before.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn hand_off_image(path: &Path, image: Pixmap) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return;
+    };
+    *HANDED_OFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(HandedOff {
+        path: path.to_path_buf(),
+        len: metadata.len(),
+        modified,
+        at: std::time::Instant::now(),
+        image,
+    });
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn take_handed_off(path: &Path) -> Option<Pixmap> {
+    let mut slot = HANDED_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|kept| kept.at.elapsed() > HAND_OFF_FOR) {
+        *slot = None;
+    }
+    if slot.as_ref()?.path != path {
+        return None;
+    }
+    let kept = slot.take()?;
+    drop(slot);
+    let metadata = std::fs::metadata(path).ok()?;
+    (metadata.len() == kept.len && metadata.modified().ok()? == kept.modified).then_some(kept.image)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn take_handed_off(_path: &Path) -> Option<Pixmap> {
+    None
+}
+
 /// Opens any supported file as a document.
 pub fn open(path: &Path) -> Result<Document> {
     match path
@@ -691,7 +751,10 @@ pub fn open(path: &Path) -> Result<Document> {
         .as_deref()
     {
         Some("jsd") => load_document(path),
-        _ => load_image(path).map(Document::new),
+        _ => match take_handed_off(path) {
+            Some(image) => Ok(Document::new(image)),
+            None => load_image(path).map(Document::new),
+        },
     }
 }
 
@@ -1164,6 +1227,36 @@ mod tests {
         .unwrap();
         let decoded = decode_image(&jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 4));
+    }
+
+    #[test]
+    fn a_handed_off_image_opens_once_and_only_while_its_file_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "jiffshot-hand-off-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture.png");
+        let saved = crate::raster::solid(4, 3, Rgba::new(1, 2, 3, 255)).unwrap();
+        std::fs::write(&path, encode(&saved, Format::Png, 0).unwrap()).unwrap();
+        // A marker no decode of the file could produce.
+        let kept = crate::raster::solid(4, 3, Rgba::new(9, 9, 9, 255)).unwrap();
+
+        hand_off_image(&path, kept.clone());
+        assert!(load_image(&path).unwrap().data() == saved.data(), "only open takes it");
+        assert!(open(&dir.join("other.png")).is_err());
+        assert_eq!(open(&path).unwrap().background().data(), kept.data());
+        assert_eq!(open(&path).unwrap().background().data(), saved.data(), "taken once");
+
+        hand_off_image(&path, kept);
+        let changed = crate::raster::solid(5, 3, Rgba::new(1, 2, 3, 255)).unwrap();
+        std::fs::write(&path, encode(&changed, Format::Png, 0).unwrap()).unwrap();
+        assert_eq!(open(&path).unwrap().background().data(), changed.data());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -153,6 +153,16 @@ mod bench {
             io::load_image(&path).unwrap()
         });
 
+        // What the capture side hands over instead (the copy is the
+        // worst case: the real hand-off moves the image).
+        let decoded = io::load_image(&path).unwrap();
+        time("open the capture handed off in memory", rounds, || {
+            io::hand_off_image(&path, decoded.clone());
+            io::open(&path).unwrap()
+        });
+
+        time("  of which copying the image", rounds, || decoded.clone());
+
         // Switching away from an edited capture saves its edits.
         let doc = jiffshot_doc::Document::new(io::load_image(&path).unwrap());
         time("save the capture's edits (.jsd)", rounds, || {
