@@ -67,18 +67,104 @@ pub fn is_document(path: &Path) -> bool {
 }
 
 pub fn to_rgba_image(pm: &Pixmap) -> image::RgbaImage {
-    let mut out = image::RgbaImage::new(pm.width(), pm.height());
-    for (dst, src) in out.pixels_mut().zip(pm.pixels()) {
-        let c = src.demultiply();
-        *dst = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+    // Opaque pixels are the same premultiplied or not: copy them as they are.
+    let mut data = pm.data().to_vec();
+    for (px, src) in data.chunks_exact_mut(4).zip(pm.pixels()) {
+        if px[3] != 255 {
+            let c = src.demultiply();
+            px.copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
     }
-    out
+    image::RgbaImage::from_raw(pm.width(), pm.height(), data)
+        .expect("a pixmap holds four bytes per pixel")
+}
+
+/// The RGB bytes of a pixmap with no transparency, or `None` if any pixel
+/// is translucent.
+fn opaque_rgb(pm: &Pixmap) -> Option<Vec<u8>> {
+    let data = pm.data();
+    if data.chunks_exact(4).any(|px| px[3] != 255) {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(data.len() / 4 * 3);
+    for px in data.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    Some(rgb)
+}
+
+/// A PNG of `pm`: RGB when it is opaque (a smaller, quicker file), RGBA
+/// otherwise.
+fn encode_png(
+    pm: &Pixmap,
+    out: &mut Cursor<Vec<u8>>,
+    filter: image::codecs::png::FilterType,
+) -> image::ImageResult<()> {
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        out,
+        image::codecs::png::CompressionType::Fast,
+        filter,
+    );
+    match opaque_rgb(pm) {
+        Some(rgb) => image::ImageEncoder::write_image(
+            encoder,
+            &rgb,
+            pm.width(),
+            pm.height(),
+            image::ExtendedColorType::Rgb8,
+        ),
+        None => {
+            let rgba = to_rgba_image(pm);
+            image::ImageEncoder::write_image(
+                encoder,
+                rgba.as_raw(),
+                pm.width(),
+                pm.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+        }
+    }
+}
+
+/// A PNG for inside a document, rewritten on every save: encode and decode
+/// speed matter more than size there.
+fn encode_document_png(pm: &Pixmap) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    encode_png(pm, &mut out, image::codecs::png::FilterType::Up).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
 }
 
 pub fn from_rgba_image(img: &image::RgbaImage) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(img.width(), img.height())?;
-    for (dst, src) in pm.pixels_mut().iter_mut().zip(img.pixels()) {
-        *dst = Rgba::new(src[0], src[1], src[2], src[3]).premultiplied();
+    pixmap_from_rgba(img.width(), img.height(), img.as_raw())
+}
+
+/// Premultiplies straight RGBA bytes into a new pixmap. Opaque pixels, most
+/// of every screenshot, are copied as they are.
+fn pixmap_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(width, height)?;
+    let data = pm.data_mut();
+    if rgba.len() != data.len() {
+        return None;
+    }
+    data.copy_from_slice(rgba);
+    for px in data.chunks_exact_mut(4) {
+        if px[3] != 255 {
+            let p = Rgba::new(px[0], px[1], px[2], px[3]).premultiplied();
+            px.copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
+        }
+    }
+    Some(pm)
+}
+
+/// An opaque pixmap from RGB bytes, in one pass.
+fn pixmap_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(width, height)?;
+    let data = pm.data_mut();
+    if rgb.len() / 3 != data.len() / 4 {
+        return None;
+    }
+    for (d, s) in data.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        d.copy_from_slice(&[s[0], s[1], s[2], 255]);
     }
     Some(pm)
 }
@@ -96,7 +182,15 @@ pub fn decode_image(bytes: &[u8]) -> Result<Pixmap> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
-    from_rgba_image(&img.to_rgba8()).ok_or_else(|| "image has no pixels".to_owned())
+    // Captures decode as 8-bit RGB or RGBA: convert those straight into the
+    // pixmap instead of through another full-size RGBA copy.
+    let (width, height) = (img.width(), img.height());
+    match &img {
+        image::DynamicImage::ImageRgb8(rgb) => pixmap_from_rgb(width, height, rgb.as_raw()),
+        image::DynamicImage::ImageRgba8(rgba) => pixmap_from_rgba(width, height, rgba.as_raw()),
+        other => from_rgba_image(&other.to_rgba8()),
+    }
+    .ok_or_else(|| "image has no pixels".to_owned())
 }
 
 fn validate_image_dimensions((width, height): (u32, u32)) -> Result<()> {
@@ -177,8 +271,13 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 /// Encodes `pm`. Formats without transparency get it flattened onto white.
 pub fn encode(pm: &Pixmap, format: Format, jpeg_quality: u8) -> Result<Vec<u8>> {
-    let rgba = to_rgba_image(pm);
     let mut out = Cursor::new(Vec::new());
+    if format == Format::Png {
+        encode_png(pm, &mut out, image::codecs::png::FilterType::Adaptive)
+            .map_err(|e| e.to_string())?;
+        return Ok(out.into_inner());
+    }
+    let rgba = to_rgba_image(pm);
     let flat = || {
         let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
         for (d, s) in rgb.pixels_mut().zip(rgba.pixels()) {
@@ -189,20 +288,7 @@ pub fn encode(pm: &Pixmap, format: Format, jpeg_quality: u8) -> Result<Vec<u8>> 
         rgb
     };
     match format {
-        Format::Png => {
-            let enc = image::codecs::png::PngEncoder::new_with_quality(
-                &mut out,
-                image::codecs::png::CompressionType::Fast,
-                image::codecs::png::FilterType::Adaptive,
-            );
-            image::ImageEncoder::write_image(
-                enc,
-                rgba.as_raw(),
-                rgba.width(),
-                rgba.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-        }
+        Format::Png => unreachable!("encoded above"),
         Format::Jpeg => {
             let rgb = flat();
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
@@ -449,7 +535,7 @@ pub fn document_bytes(doc: &Document) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&json).map_err(|e| e.to_string())?;
     let mut total_uncompressed_bytes = json.len() as u64;
-    let background = encode(doc.background(), Format::Png, 0)?;
+    let background = encode_document_png(doc.background())?;
     total_uncompressed_bytes += background.len() as u64;
     if background.len() as u64 > MAX_IMAGE_BYTES
         || total_uncompressed_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES
@@ -460,7 +546,7 @@ pub fn document_bytes(doc: &Document) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())?;
     zip.write_all(&background).map_err(|e| e.to_string())?;
     for (key, pm) in images {
-        let image = encode(&pm, Format::Png, 0)?;
+        let image = encode_document_png(&pm)?;
         total_uncompressed_bytes += image.len() as u64;
         if image.len() as u64 > MAX_IMAGE_BYTES
             || total_uncompressed_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES
@@ -596,6 +682,66 @@ pub fn load_document(path: &Path) -> Result<Document> {
     document_from_bytes(read_limited(path, MAX_DOCUMENT_BYTES as u64)?)
 }
 
+/// An image just written to `path` by this process, kept decoded for the
+/// next [`open`] of that file: a capture is saved and then opened in the
+/// editor at once, and decoding it back costs far more than handing it over.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+struct HandedOff {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    at: std::time::Instant,
+    image: Pixmap,
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+static HANDED_OFF: std::sync::Mutex<Option<HandedOff>> = std::sync::Mutex::new(None);
+
+/// Longer than a capture takes to reach the editor; an older image was not
+/// opened and is dropped.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+const HAND_OFF_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keeps `image`, the pixels just saved to `path`, for the next [`open`] of
+/// that file. It is used only while the file is unchanged (same size and
+/// modification time), and replaces any image kept before.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn hand_off_image(path: &Path, image: Pixmap) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return;
+    };
+    *HANDED_OFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(HandedOff {
+        path: path.to_path_buf(),
+        len: metadata.len(),
+        modified,
+        at: std::time::Instant::now(),
+        image,
+    });
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn take_handed_off(path: &Path) -> Option<Pixmap> {
+    let mut slot = HANDED_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|kept| kept.at.elapsed() > HAND_OFF_FOR) {
+        *slot = None;
+    }
+    if slot.as_ref()?.path != path {
+        return None;
+    }
+    let kept = slot.take()?;
+    drop(slot);
+    let metadata = std::fs::metadata(path).ok()?;
+    (metadata.len() == kept.len && metadata.modified().ok()? == kept.modified).then_some(kept.image)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn take_handed_off(_path: &Path) -> Option<Pixmap> {
+    None
+}
+
 /// Opens any supported file as a document.
 pub fn open(path: &Path) -> Result<Document> {
     match path
@@ -605,7 +751,10 @@ pub fn open(path: &Path) -> Result<Document> {
         .as_deref()
     {
         Some("jsd") => load_document(path),
-        _ => load_image(path).map(Document::new),
+        _ => match take_handed_off(path) {
+            Some(image) => Ok(Document::new(image)),
+            None => load_image(path).map(Document::new),
+        },
     }
 }
 
@@ -1078,6 +1227,78 @@ mod tests {
         .unwrap();
         let decoded = decode_image(&jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1, 4));
+    }
+
+    #[test]
+    fn a_handed_off_image_opens_once_and_only_while_its_file_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "jiffshot-hand-off-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture.png");
+        let saved = crate::raster::solid(4, 3, Rgba::new(1, 2, 3, 255)).unwrap();
+        std::fs::write(&path, encode(&saved, Format::Png, 0).unwrap()).unwrap();
+        // A marker no decode of the file could produce.
+        let kept = crate::raster::solid(4, 3, Rgba::new(9, 9, 9, 255)).unwrap();
+
+        hand_off_image(&path, kept.clone());
+        assert!(load_image(&path).unwrap().data() == saved.data(), "only open takes it");
+        assert!(open(&dir.join("other.png")).is_err());
+        assert_eq!(open(&path).unwrap().background().data(), kept.data());
+        assert_eq!(open(&path).unwrap().background().data(), saved.data(), "taken once");
+
+        hand_off_image(&path, kept);
+        let changed = crate::raster::solid(5, 3, Rgba::new(1, 2, 3, 255)).unwrap();
+        std::fs::write(&path, encode(&changed, Format::Png, 0).unwrap()).unwrap();
+        assert_eq!(open(&path).unwrap().background().data(), changed.data());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn png_is_rgb_only_when_opaque_and_round_trips_translucent_pixels() {
+        let mut pm = crate::raster::solid(3, 2, Rgba::new(10, 200, 30, 255)).unwrap();
+        let opaque = encode(&pm, Format::Png, 0).unwrap();
+        assert_eq!(image::load_from_memory(&opaque).unwrap().color(), image::ColorType::Rgb8);
+        crate::raster::set_pixel(&mut pm, 1, 1, Rgba::new(250, 0, 100, 77));
+        for bytes in [encode(&pm, Format::Png, 0).unwrap(), encode_document_png(&pm).unwrap()] {
+            assert_eq!(image::load_from_memory(&bytes).unwrap().color(), image::ColorType::Rgba8);
+            let decoded = decode_image(&bytes).unwrap();
+            assert_eq!(decoded.data(), pm.data());
+        }
+    }
+
+    #[test]
+    fn decoding_matches_the_reference_conversion_for_every_color_type() {
+        let (width, height) = (7, 5);
+        let rgba: Vec<u8> = (0..width * height * 4)
+            .map(|i| (i * 37 % 256) as u8)
+            .collect();
+        let rgba = image::RgbaImage::from_raw(width, height, rgba).unwrap();
+        let images = [
+            image::DynamicImage::ImageRgba8(rgba.clone()),
+            image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(rgba.clone()).to_rgb8()),
+            image::DynamicImage::ImageLuma8(image::DynamicImage::ImageRgba8(rgba.clone()).to_luma8()),
+            image::DynamicImage::ImageLumaA8(
+                image::DynamicImage::ImageRgba8(rgba).to_luma_alpha8(),
+            ),
+        ];
+        for img in images {
+            let mut png = Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let decoded = decode_image(png.get_ref()).unwrap();
+            // The conversion before the fast paths: every pixel through RGBA.
+            let reference = img.to_rgba8();
+            assert_eq!((decoded.width(), decoded.height()), (width, height));
+            for (got, src) in decoded.pixels().iter().zip(reference.pixels()) {
+                let expected = Rgba::new(src[0], src[1], src[2], src[3]).premultiplied();
+                assert_eq!(*got, expected, "{:?}", img.color());
+            }
+        }
     }
 
     #[test]

@@ -150,7 +150,9 @@ impl Frame {
     }
 
     /// Writes an RGB (or RGBA) PNG. Captures favour encode speed over size:
-    /// a 4K screenshot must save in well under a second.
+    /// a 4K screenshot must save in well under a second, and the editor
+    /// decodes it again when it opens. The Up filter encodes about as fast
+    /// as Paeth and decodes 2-4 times faster, for files about a fifth larger.
     pub fn encode_png(&self, out: impl Write) -> io::Result<()> {
         self.validate()?;
         let mut encoder = png::Encoder::new(out, self.width, self.height);
@@ -161,17 +163,21 @@ impl Frame {
         });
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::FilterType::Paeth);
+        encoder.set_filter(png::FilterType::Up);
         encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
         let mut writer = encoder.write_header().map_err(io::Error::other)?;
-        let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 4);
-        for px in self.pixels.chunks_exact(4) {
-            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-            if self.alpha {
-                rgb.push(px[3]);
+        let channels = if self.alpha { 4 } else { 3 };
+        let mut data = Vec::with_capacity(self.width as usize * self.height as usize * channels);
+        if self.alpha {
+            for px in self.pixels.chunks_exact(4) {
+                data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        } else {
+            for px in self.pixels.chunks_exact(4) {
+                data.extend_from_slice(&[px[2], px[1], px[0]]);
             }
         }
-        writer.write_image_data(&rgb).map_err(io::Error::other)?;
+        writer.write_image_data(&data).map_err(io::Error::other)?;
         writer.finish().map_err(io::Error::other)
     }
 

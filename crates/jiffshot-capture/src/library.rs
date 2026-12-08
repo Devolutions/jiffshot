@@ -55,6 +55,34 @@ pub fn read_meta(capture: &Path) -> Option<CaptureMeta> {
     read_meta_checked(capture).ok().flatten()
 }
 
+/// [`read_meta`] for many captures, in order. Each sidecar is a small file
+/// whose opening dominates (more so with a cold cache), so they are read
+/// on a few threads at once.
+pub fn read_metas(captures: &[PathBuf]) -> Vec<Option<CaptureMeta>> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let per = captures.len().div_ceil(threads).max(1);
+    if captures.len() <= per {
+        return captures.iter().map(|capture| read_meta(capture)).collect();
+    }
+    std::thread::scope(|scope| {
+        let bands: Vec<_> = captures
+            .chunks(per)
+            .map(|band| {
+                scope.spawn(move || band.iter().map(|c| read_meta(c)).collect::<Vec<_>>())
+            })
+            .collect();
+        bands
+            .into_iter()
+            .zip(captures.chunks(per))
+            .flat_map(|(band, paths)| {
+                // A band whose thread failed reads its sidecars here instead.
+                band.join()
+                    .unwrap_or_else(|_| paths.iter().map(|c| read_meta(c)).collect())
+            })
+            .collect()
+    })
+}
+
 /// Reads metadata without treating an unreadable or invalid sidecar as absent.
 pub fn read_meta_checked(capture: &Path) -> io::Result<Option<CaptureMeta>> {
     let path = sidecar(capture);
@@ -733,6 +761,19 @@ impl Library {
         cursor: Option<(&Frame, CursorPlacement)>,
     ) -> io::Result<SavedCapture> {
         self.save_at_with_cursor(frame, meta, cursor, local_time())
+            .map(|(saved, _)| saved)
+    }
+
+    /// Like [`Library::save_with_cursor`], also returning the PNG bytes of
+    /// the saved image, so the clipboard can reuse them instead of encoding
+    /// the capture a second time.
+    pub fn save_with_cursor_keeping_png(
+        &self,
+        frame: &Frame,
+        meta: &CaptureMeta,
+        cursor: Option<(&Frame, CursorPlacement)>,
+    ) -> io::Result<(SavedCapture, Vec<u8>)> {
+        self.save_at_with_cursor(frame, meta, cursor, local_time())
     }
 
     /// Creates a private staging location for a recording in this library.
@@ -757,7 +798,7 @@ impl Library {
         meta: &CaptureMeta,
         (y, mo, d, h, mi, s): (u16, u16, u16, u16, u16, u16),
     ) -> io::Result<PathBuf> {
-        match self.save_at_with_cursor(frame, meta, None, (y, mo, d, h, mi, s))? {
+        match self.save_at_with_cursor(frame, meta, None, (y, mo, d, h, mi, s))?.0 {
             SavedCapture::Complete(path) => Ok(path),
             SavedCapture::CursorFailed { path, error } => Err(io::Error::new(
                 error.kind(),
@@ -775,9 +816,11 @@ impl Library {
         meta: &CaptureMeta,
         cursor: Option<(&Frame, CursorPlacement)>,
         (y, mo, d, h, mi, s): (u16, u16, u16, u16, u16, u16),
-    ) -> io::Result<SavedCapture> {
+    ) -> io::Result<(SavedCapture, Vec<u8>)> {
         let folder = self.root.join(format!("{y:04}-{mo:02}"));
         std::fs::create_dir_all(&folder)?;
+        // Encoded before any file is created, and kept for the clipboard.
+        let png = frame.encode_png_vec()?;
         let stem = format!("Capture {y:04}-{mo:02}-{d:02} {h:02}{mi:02}{s:02}");
         let mut metadata_with_cursor = meta.clone();
         if cursor.is_some() {
@@ -827,8 +870,8 @@ impl Library {
                     return Err(cleanup_created_files(error, &[&path]));
                 }
             };
-            let mut image = io::BufWriter::with_capacity(1 << 20, image);
-            let outcome = frame.encode_png(&mut image).and_then(|()| image.flush());
+            let mut image = image;
+            let outcome = image.write_all(&png);
             drop(image);
             if let Err(error) = outcome {
                 drop(metadata);
@@ -852,10 +895,11 @@ impl Library {
                 }
                 return Err(cleanup_created_files(error, &created));
             }
-            return Ok(match cursor_error {
+            let saved = match cursor_error {
                 Some(error) => SavedCapture::CursorFailed { path, error },
                 None => SavedCapture::Complete(path),
-            });
+            };
+            return Ok((saved, png));
         }
         unreachable!("capture filename suffixes are exhausted")
     }
@@ -894,7 +938,19 @@ impl Library {
 
     /// Captures in the library (images and recordings), newest first.
     pub fn recent(&self, limit: usize) -> Vec<PathBuf> {
-        let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        self.recent_with_times(limit)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// [`Library::recent`] with each file's modification time.
+    ///
+    /// Types and times come with the directory listing (free on Windows),
+    /// and only recordings that make the cut are opened to check that they
+    /// are complete.
+    pub fn recent_with_times(&self, limit: usize) -> Vec<(PathBuf, std::time::SystemTime)> {
+        let mut items: Vec<Candidate> = Vec::new();
         for entry in std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
@@ -906,28 +962,29 @@ impl Library {
                 // `.jiffshot-recording-*`) and hidden temporary files.
                 continue;
             }
-            let path = entry.path();
-            if path.is_dir() {
-                for child in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                    Self::collect_recent_file(&child.path(), &mut items);
+            if is_dir(&entry) {
+                for child in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                    Self::collect_recent_file(&child, &mut items);
                 }
             } else {
-                Self::collect_recent_file(&path, &mut items);
+                Self::collect_recent_file(&entry, &mut items);
             }
         }
-        items.sort_by_key(|a| std::cmp::Reverse(a.0));
+        items.sort_by_key(|a| std::cmp::Reverse(a.modified));
         items
             .into_iter()
+            .filter(|item| !item.is_mp4 || crate::media::mp4::has_moov_atom(&item.path))
             .take(limit)
-            .map(|(_, path)| path)
+            .map(|item| (item.path, item.modified))
             .collect()
     }
 
-    fn collect_recent_file(path: &Path, items: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+    fn collect_recent_file(entry: &std::fs::DirEntry, items: &mut Vec<Candidate>) {
+        let path = entry.path();
         let Some(name) = path.file_name() else {
             return;
         };
-        if name.to_string_lossy().starts_with('.') || is_companion_image(path) {
+        if name.to_string_lossy().starts_with('.') || is_companion_image(&path) {
             return;
         }
         let is_mp4 = path
@@ -939,18 +996,41 @@ impl Library {
         if !is_png && !is_mp4 {
             return;
         }
-        let Ok(metadata) = std::fs::metadata(path) else {
+        // Like `fs::metadata`, follows a link to the file it names.
+        let metadata = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => std::fs::metadata(&path),
+            _ => entry.metadata(),
+        };
+        let Ok(metadata) = metadata else {
             return;
         };
         if !metadata.is_file() {
             return;
         }
-        if is_mp4 && !crate::media::mp4::has_moov_atom(path) {
-            return;
-        }
         if let Ok(modified) = metadata.modified() {
-            items.push((modified, path.to_path_buf()));
+            items.push(Candidate {
+                modified,
+                path,
+                is_mp4,
+            });
         }
+    }
+}
+
+/// A file [`Library::recent_with_times`] may list.
+struct Candidate {
+    modified: std::time::SystemTime,
+    path: PathBuf,
+    is_mp4: bool,
+}
+
+/// Whether a directory entry is a folder, following a link like
+/// `Path::is_dir`.
+fn is_dir(entry: &std::fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => entry.path().is_dir(),
     }
 }
 
@@ -1891,6 +1971,7 @@ mod tests {
                 (2000, 1, 2, 3, 4, 5),
             )
             .unwrap()
+            .0
         else {
             panic!("valid pointer could not be saved");
         };
@@ -1909,6 +1990,7 @@ mod tests {
                 (2000, 1, 2, 3, 4, 5),
             )
             .unwrap()
+            .0
         else {
             panic!("invalid pointer was reported as saved");
         };

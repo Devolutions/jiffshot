@@ -420,7 +420,7 @@ impl MainViewModel for Model {
     }
 
     fn set_library_search(&mut self, value: String) -> Result<()> {
-        act(|app| app.library_view(|v| v.search = value))
+        act(|app| app.library_view_continuous(|v| v.search = value))
     }
 
     fn set_library_filter(&mut self, value: String) -> Result<()> {
@@ -438,7 +438,7 @@ impl MainViewModel for Model {
     }
 
     fn set_thumb_size(&mut self, value: f64) -> Result<()> {
-        act(|app| app.library_view(|v| v.thumb = value.clamp(60.0, 240.0)))
+        act(|app| app.library_view_continuous(|v| v.thumb = value.clamp(60.0, 240.0)))
     }
 
     fn set_show_side_bar(&mut self, value: bool) -> Result<()> {

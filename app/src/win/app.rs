@@ -279,10 +279,15 @@ const AFTER_PAINT: std::time::Duration = std::time::Duration::from_millis(32);
 /// had time to render, for work that should not delay the next frame. UI
 /// thread only.
 pub fn after_paint(f: impl FnOnce(&mut App) + 'static) {
+    after(AFTER_PAINT, f);
+}
+
+/// Runs `f` with the app on the UI thread after `delay`. UI thread only.
+fn after(delay: std::time::Duration, f: impl FnOnce(&mut App) + 'static) {
     let Some(scope) = SCOPE.lock().unwrap().clone() else {
         return;
     };
-    let started = scope.delay(AFTER_PAINT).and_then(|wait| {
+    let started = scope.delay(delay).and_then(|wait| {
         scope.spawn_local(async move {
             if wait.await.is_ok() {
                 let _ = act(f);
@@ -296,10 +301,19 @@ pub fn after_paint(f: impl FnOnce(&mut App) + 'static) {
 
 /// Reads the newest library entries (their metadata) for the library view.
 fn read_library(library: &Library) -> Vec<library::Entry> {
-    library
-        .recent(2000)
+    // The listing already has each file's time; the sidecars are read on a
+    // few threads.
+    let recent = library.recent_with_times(2000);
+    let paths: Vec<PathBuf> = recent.iter().map(|(path, _)| path.clone()).collect();
+    let metas = jiffshot_capture::library::read_metas(&paths);
+    recent
         .into_iter()
-        .map(library::Entry::read)
+        .zip(metas)
+        .map(|((path, modified), meta)| library::Entry {
+            path,
+            meta,
+            modified,
+        })
         .collect()
 }
 
@@ -956,6 +970,9 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             library_copy_generation: 0,
             library_entries: Vec::new(),
             library_scan: 0,
+            settings_save: 0,
+            settings_save_pending: false,
+            stamps_load: 0,
             shown_filters: Vec::new(),
             canvas_drop: None,
             opening,
@@ -1021,6 +1038,12 @@ pub struct App {
     /// Counts library refreshes, so a background scan that finishes after a
     /// newer refresh is dropped.
     library_scan: u64,
+    /// Counts deferred settings saves ([`App::save_settings_soon`]); only
+    /// the last of a burst writes the file.
+    settings_save: u64,
+    settings_save_pending: bool,
+    /// Counts stamp loads, so a slower earlier one does not win.
+    stamps_load: u64,
     shown_filters: Vec<String>,
     /// When images were last dropped onto the canvas.
     canvas_drop: Option<std::time::Instant>,
@@ -1781,13 +1804,19 @@ impl App {
                 if is_doc {
                     self.path = Some(path.to_path_buf());
                     with_editor(|e| e.mark_saved());
-                    library::write_thumbnail(&doc, self.source.as_deref().unwrap_or(path));
                     #[cfg(target_os = "macos")]
-                    if self.sink.is_some() {
-                        self.refresh_library();
+                    {
+                        library::write_thumbnail(&doc, self.source.as_deref().unwrap_or(path));
+                        if self.sink.is_some() {
+                            self.refresh_library();
+                        }
                     }
+                    // Rendering the thumbnail and rereading the library
+                    // would hold up whatever the save made way for (the
+                    // next capture, closing the editor): both happen on a
+                    // worker, the library once the thumbnail is written.
                     #[cfg(not(target_os = "macos"))]
-                    self.refresh_library();
+                    self.write_thumbnail_and_refresh(&doc, path);
                 }
                 #[cfg(target_os = "macos")]
                 if !is_doc {
@@ -2739,6 +2768,7 @@ impl App {
         if std::mem::replace(&mut self.exiting, true) {
             return;
         }
+        self.flush_settings_save();
         #[cfg(target_os = "macos")]
         {
             if let Err(error) = self.quit_ready() {
@@ -4295,8 +4325,35 @@ impl App {
         let Some(dir) = Self::stamps_dir() else {
             return;
         };
+        // Decoded on a worker: every time the editor shows, as hiding it
+        // frees them. A newer load, or hiding again first, drops the result.
+        self.stamps_load += 1;
+        let load = self.stamps_load;
+        let spawned = std::thread::Builder::new()
+            .name("stamps".into())
+            .spawn(move || {
+                let stamps = Self::read_stamps(&dir);
+                post(move |app| {
+                    if app.stamps_load == load && !app.editor_hidden {
+                        with_editor(|e| e.custom_stamps = stamps);
+                        app.last_kind = Some("refresh".into());
+                        schedule_sync();
+                    }
+                });
+            });
+        if spawned.is_err() {
+            let Some(dir) = Self::stamps_dir() else {
+                return;
+            };
+            let stamps = Self::read_stamps(&dir);
+            with_editor(|e| e.custom_stamps = stamps);
+            self.last_kind = Some("refresh".into());
+        }
+    }
+
+    fn read_stamps(dir: &Path) -> Vec<(String, Arc<jiffshot_doc::Pixmap>)> {
         let mut stamps = Vec::new();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             let ext = path
                 .extension()
@@ -4314,8 +4371,7 @@ impl App {
             }
         }
         stamps.sort_by(|a, b| a.0.cmp(&b.0));
-        with_editor(|e| e.custom_stamps = stamps);
-        self.last_kind = Some("refresh".into());
+        stamps
     }
 
     /// Copies image files into the stamps folder.
@@ -4593,6 +4649,22 @@ impl App {
         self.show_library_entries(entries);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn write_thumbnail_and_refresh(&mut self, doc: &Document, path: &Path) {
+        let capture = self.source.clone().unwrap_or_else(|| path.to_path_buf());
+        let owned = doc.clone();
+        let spawned = std::thread::Builder::new()
+            .name("thumbnail".into())
+            .spawn(move || {
+                library::write_thumbnail(&owned, &capture);
+                post(|app| app.refresh_library_in_background());
+            });
+        if spawned.is_err() {
+            library::write_thumbnail(doc, self.source.as_deref().unwrap_or(path));
+            self.refresh_library();
+        }
+    }
+
     /// Like [`App::refresh_library`], but reads the library (one small file
     /// per capture, slow when the disk cache is cold) on a worker thread and
     /// shows it when done, so the UI thread stays free to paint and respond.
@@ -4784,8 +4856,42 @@ impl App {
 
     pub fn library_view(&mut self, change: impl FnOnce(&mut crate::settings::LibraryView)) {
         change(&mut self.settings.library_view);
+        // This save also covers any deferred one.
+        self.settings_save_pending = false;
         self.settings.save();
         self.show_library();
+    }
+
+    /// Like [`App::library_view`], for the search text and the thumbnail
+    /// size: they change many times a second while typing or dragging, and
+    /// each save rewrites and flushes the settings file, so it waits.
+    pub fn library_view_continuous(
+        &mut self,
+        change: impl FnOnce(&mut crate::settings::LibraryView),
+    ) {
+        change(&mut self.settings.library_view);
+        self.save_settings_soon();
+        self.show_library();
+    }
+
+    /// Saves the settings once changes stop for a moment (and at exit).
+    fn save_settings_soon(&mut self) {
+        /// Longer than the gap between keystrokes or slider steps.
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+        self.settings_save += 1;
+        self.settings_save_pending = true;
+        let save = self.settings_save;
+        after(QUIET, move |app| {
+            if app.settings_save == save {
+                app.flush_settings_save();
+            }
+        });
+    }
+
+    fn flush_settings_save(&mut self) {
+        if std::mem::take(&mut self.settings_save_pending) {
+            self.settings.save();
+        }
     }
 
     /// The captures an item action applies to: the selection when the item
