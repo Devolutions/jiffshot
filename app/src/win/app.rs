@@ -279,10 +279,15 @@ const AFTER_PAINT: std::time::Duration = std::time::Duration::from_millis(32);
 /// had time to render, for work that should not delay the next frame. UI
 /// thread only.
 pub fn after_paint(f: impl FnOnce(&mut App) + 'static) {
+    after(AFTER_PAINT, f);
+}
+
+/// Runs `f` with the app on the UI thread after `delay`. UI thread only.
+fn after(delay: std::time::Duration, f: impl FnOnce(&mut App) + 'static) {
     let Some(scope) = SCOPE.lock().unwrap().clone() else {
         return;
     };
-    let started = scope.delay(AFTER_PAINT).and_then(|wait| {
+    let started = scope.delay(delay).and_then(|wait| {
         scope.spawn_local(async move {
             if wait.await.is_ok() {
                 let _ = act(f);
@@ -965,6 +970,8 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             library_copy_generation: 0,
             library_entries: Vec::new(),
             library_scan: 0,
+            settings_save: 0,
+            settings_save_pending: false,
             shown_filters: Vec::new(),
             canvas_drop: None,
             opening,
@@ -1030,6 +1037,10 @@ pub struct App {
     /// Counts library refreshes, so a background scan that finishes after a
     /// newer refresh is dropped.
     library_scan: u64,
+    /// Counts deferred settings saves ([`App::save_settings_soon`]); only
+    /// the last of a burst writes the file.
+    settings_save: u64,
+    settings_save_pending: bool,
     shown_filters: Vec<String>,
     /// When images were last dropped onto the canvas.
     canvas_drop: Option<std::time::Instant>,
@@ -2754,6 +2765,7 @@ impl App {
         if std::mem::replace(&mut self.exiting, true) {
             return;
         }
+        self.flush_settings_save();
         #[cfg(target_os = "macos")]
         {
             if let Err(error) = self.quit_ready() {
@@ -4815,8 +4827,42 @@ impl App {
 
     pub fn library_view(&mut self, change: impl FnOnce(&mut crate::settings::LibraryView)) {
         change(&mut self.settings.library_view);
+        // This save also covers any deferred one.
+        self.settings_save_pending = false;
         self.settings.save();
         self.show_library();
+    }
+
+    /// Like [`App::library_view`], for the search text and the thumbnail
+    /// size: they change many times a second while typing or dragging, and
+    /// each save rewrites and flushes the settings file, so it waits.
+    pub fn library_view_continuous(
+        &mut self,
+        change: impl FnOnce(&mut crate::settings::LibraryView),
+    ) {
+        change(&mut self.settings.library_view);
+        self.save_settings_soon();
+        self.show_library();
+    }
+
+    /// Saves the settings once changes stop for a moment (and at exit).
+    fn save_settings_soon(&mut self) {
+        /// Longer than the gap between keystrokes or slider steps.
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+        self.settings_save += 1;
+        self.settings_save_pending = true;
+        let save = self.settings_save;
+        after(QUIET, move |app| {
+            if app.settings_save == save {
+                app.flush_settings_save();
+            }
+        });
+    }
+
+    fn flush_settings_save(&mut self) {
+        if std::mem::take(&mut self.settings_save_pending) {
+            self.settings.save();
+        }
     }
 
     /// The captures an item action applies to: the selection when the item

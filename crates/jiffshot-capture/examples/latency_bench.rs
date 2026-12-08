@@ -216,6 +216,10 @@ mod bench {
         time("read the library folder setting x100", rounds, || {
             (0..100).map(|_| config::library_root()).count()
         });
+        let editor = serde_json::json!({ "recent": [], "library_view": { "search": "abc" } });
+        time("save the editor settings", rounds, || {
+            config::set_section("editor", editor.clone())
+        });
         Ok(())
     }
 }
