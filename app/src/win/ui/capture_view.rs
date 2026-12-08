@@ -31,16 +31,16 @@ pub enum CaptureTiming {
 use rustolonia::{
     AppScope, AsControl, Border, Button, Color, Control, Dock, DockPanel, Effect, El, Flyout, FontWeight, Grid, HorizontalAlignment, Key, MenuFlyout,
     MenuItem, MenuItemToggleType, NodeRef, Orientation, PlacementMode, Result, ScrollViewer, Separator, Signal, StackPanel, TextAlignment, TextBlock, TextWrapping, Upcast,
-    VerticalAlignment, Window, WindowStartupLocation,
+    VerticalAlignment, Window, WindowStartupLocation, WrapPanel,
 };
 #[cfg(not(target_os = "macos"))]
 use rustolonia::Image;
 #[cfg(windows)]
 use rustolonia::{Brush, Path, TemplatedControl, WindowDecorations, WindowState};
-#[cfg(target_os = "macos")]
 use rustolonia::ScrollBarVisibility;
 use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The window's colors.
@@ -55,35 +55,35 @@ struct Palette {
     muted: Color,
     accent: Color,
     accent_text: Color,
-    accent_foreground: Color,
+    selection_text: Color,
     selection: Color,
 }
 
 const LIGHT: Palette = Palette {
-    back: parts::rgb(0xF3F3F3),
-    card: parts::rgb(0xFFFFFF),
-    track: parts::rgb(0xE0E0E0),
-    edge: parts::rgb(0xE0E0E0),
-    frame: parts::rgb(0xC8C8C8),
-    text: parts::rgb(0x1F1F1F),
-    muted: parts::rgb(0x606060),
-    accent: parts::rgb(0x1971C7),
-    accent_text: parts::rgb(0x1971C7),
-    accent_foreground: WHITE,
-    selection: parts::rgb(0x1971C7),
+    back: parts::rgb(0xEDF2F8),
+    card: WHITE,
+    track: parts::rgb(0xE0E8F2),
+    edge: parts::rgb(0xCBD7E5),
+    frame: parts::rgb(0x91A5BE),
+    text: parts::rgb(0x142238),
+    muted: parts::rgb(0x435873),
+    accent: parts::rgb(0x2165AE),
+    accent_text: parts::rgb(0x19538F),
+    selection_text: parts::rgb(0x123F75),
+    selection: parts::rgb(0xDFEDFF),
 };
 
 const DARK: Palette = Palette {
-    back: parts::rgb(dark_blue::windows_or(dark_blue::WINDOW, 0x1F2023)),
-    card: parts::rgb(dark_blue::windows_or(dark_blue::PANEL, 0x2B2D31)),
+    back: parts::rgb(0x111724),
+    card: parts::rgb(0x192131),
     track: parts::rgb(dark_blue::windows_or(dark_blue::HOVER, 0x3A3C40)),
-    edge: parts::rgb(dark_blue::windows_or(dark_blue::BORDER, 0x3A3C40)),
+    edge: parts::rgb(0x35445D),
     frame: parts::rgb(dark_blue::windows_or(dark_blue::STRONG_BORDER, 0x4A4D52)),
     text: parts::rgb(dark_blue::windows_or(dark_blue::TEXT, 0xEDEEF0)),
     muted: parts::rgb(dark_blue::windows_or(dark_blue::SECONDARY_TEXT, 0xA9ADB4)),
     accent: parts::rgb(dark_blue::windows_or(dark_blue::ACCENT, 0x2F7FD6)),
-    accent_text: SELECTED_MODE_ICON_DARK,
-    accent_foreground: WHITE,
+    accent_text: DARK_ACCENT_TEXT,
+    selection_text: WHITE,
     selection: SELECTED_MODE_DARK,
 };
 
@@ -98,15 +98,17 @@ const MODES: [(&str, &str, &str); 3] = [
 const MODE_GLYPHS: [&str; 3] = ["\u{E8B3}", "\u{E722}", "\u{E714}"];
 
 const WHITE: Color = parts::rgb(0xFFFFFF);
-const SELECTED_MODE_DARK: Color = parts::rgb(dark_blue::windows_or(dark_blue::SELECTION, 0x284662));
-const SELECTED_MODE_ICON_DARK: Color = parts::rgb(dark_blue::windows_or(dark_blue::ACCENT_TEXT, 0x73BAFF));
+const SELECTED_MODE_DARK: Color = parts::rgb(0x143B73);
+const DARK_ACCENT_TEXT: Color = parts::rgb(dark_blue::windows_or(dark_blue::ACCENT_TEXT, 0x73BAFF));
 const SAVED_DARK: Color = parts::rgb(0x3FB950);
 const SAVED_LIGHT: Color = parts::rgb(0x1A7F37);
 const PROBLEM_DARK: Color = parts::rgb(0xFF6B63);
 const PROBLEM_LIGHT: Color = parts::rgb(0xC42B1C);
 const CAPTURE_RED: Color = parts::rgb(0xD13438);
 const CAPTURE_RED_HOVER: Color = parts::rgb(0xB82B2F);
-const CAPTURE_RING: Color = parts::rgb(0xF5B0A8);
+const CAPTURE_BLUE: Color = parts::rgb(0x086BC9);
+const CAPTURE_BLUE_HOVER: Color = parts::rgb(0x075CAA);
+const WINDOW_HEIGHT: f64 = 482.0;
 
 /// The palette for the application's current theme (and any active desktop palette).
 fn palette(dark: Signal<bool>) -> Palette {
@@ -124,8 +126,8 @@ fn palette(dark: Signal<bool>) -> Palette {
             muted: Color::from(s.secondary_text),
             accent: Color::from(s.accent),
             accent_text: Color::from(s.accent_text),
-            accent_foreground: Color::from(s.accent_foreground),
-            selection: Color::from(if is_dark { s.selection } else { s.accent }),
+            selection_text: if is_dark { WHITE } else { Color::from(s.text) },
+            selection: Color::from(s.selection),
         };
     }
     if is_dark { DARK } else { LIGHT }
@@ -150,6 +152,8 @@ struct View {
     #[serde(default)]
     fields: Vec<FieldRow>,
     #[serde(default)]
+    targets: Vec<MenuEntry>,
+    #[serde(default)]
     capture: Action,
     #[serde(default)]
     toggles: Vec<Toggle>,
@@ -160,7 +164,7 @@ struct View {
 }
 
 /// An icon toggle (`panel::Toggle`).
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Toggle {
     id: String,
     #[serde(default)]
@@ -186,7 +190,7 @@ struct Action {
     hint: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct FieldRow {
     id: String,
     #[serde(default)]
@@ -195,10 +199,14 @@ struct FieldRow {
     text: String,
     /// The gear button's panel.
     gear: Option<String>,
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    choices: Vec<MenuEntry>,
 }
 
 /// One menu entry (`panel::MenuItem`).
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct MenuEntry {
     #[serde(default)]
     id: String,
@@ -245,6 +253,56 @@ struct MenuButton {
     width: Signal<f64>,
 }
 
+#[derive(Clone, Default)]
+struct RowControls {
+    subs: Subscriptions,
+    buttons: Rc<RefCell<BTreeMap<String, Button>>>,
+}
+
+impl RowControls {
+    fn register(&self, id: String, button: El<Button>) -> El<Button> {
+        let buttons = self.buttons.clone();
+        button.with_op(move |_, button| {
+            buttons.borrow_mut().insert(id.clone(), button.clone());
+            Ok(())
+        })
+    }
+
+    fn focused(&self) -> Option<String> {
+        self.buttons.borrow().iter().find_map(|(id, button)| {
+            button.is_focused().unwrap_or(false).then(|| id.clone())
+        })
+    }
+
+    fn key_for(&self, control: &Control) -> Option<String> {
+        self.buttons.borrow().iter().find_map(|(id, button)| {
+            button.same_object(control).unwrap_or(false).then(|| id.clone())
+        })
+    }
+
+    fn button(&self, id: &str) -> Option<Button> {
+        self.buttons.borrow().get(id).cloned()
+    }
+
+    fn clear(&self) {
+        self.subs.clear();
+        self.buttons.borrow_mut().clear();
+    }
+}
+
+struct RenderedRows {
+    tab: usize,
+    fields: Vec<FieldRow>,
+    targets: Vec<MenuEntry>,
+    toggles: Vec<Toggle>,
+}
+
+fn focus_button(button: &Button) -> bool {
+    button.focus_with_navigation_method_and_key_modifiers(
+        rustolonia::NavigationMethod::Unspecified, rustolonia::KeyModifiers::NONE,
+    ).unwrap_or(false)
+}
+
 /// The window and what its callbacks need. UI thread only.
 struct Ui {
     open_in_editor: Signal<bool>,
@@ -267,10 +325,21 @@ struct Ui {
     active_schedule: Signal<Option<String>>,
     action: Signal<(String, String, String)>,
     fields: NodeRef<StackPanel>,
+    targets: NodeRef<StackPanel>,
+    toggles: NodeRef<StackPanel>,
+    choices: NodeRef<StackPanel>,
+    choices_back: NodeRef<Button>,
+    choices_title: Signal<String>,
+    choices_request: Option<String>,
+    choice_rows: RowControls,
+    choice_focus: Option<String>,
+    choice_anchor_key: Option<String>,
     /// The static controls' subscriptions, for the window's life.
     _controls: Subscriptions,
-    /// The rows' subscriptions, ended when the rows are rebuilt.
-    rows: Subscriptions,
+    field_rows: RowControls,
+    target_rows: RowControls,
+    toggle_rows: RowControls,
+    rendered: Option<RenderedRows>,
     /// The last menu's or panel's.
     popup: Subscriptions,
     /// The control the next menu, panel or note opens under.
@@ -429,9 +498,58 @@ fn request(verb: &str, which: &str, anchor: Control) {
             }
         });
         ui.active_menu.set(top_menu);
+        if ui.choices_request.take().is_some() {
+            ui.choices_title.set(String::new());
+        }
         ui.anchor = Some(anchor);
     });
     run(format!("{verb}:{which}"));
+}
+
+/// Requests an in-window page of buttons using the model's existing choice data.
+fn request_choices(which: &str, title: &str, anchor: Control) {
+    with_ui(|ui| {
+        ui.menu_revision = ui.menu_revision.wrapping_add(1);
+        ui.active_menu.set(None);
+        ui.choices_request = Some(which.to_owned());
+        ui.choice_focus = None;
+        ui.choice_anchor_key = ui.field_rows.key_for(&anchor);
+        ui.choices_title.set(title.to_owned());
+        ui.anchor = Some(anchor);
+    });
+    run(format!("menu:{which}"));
+}
+
+fn refresh_choices(focus_id: &str) {
+    let which = with_ui(|ui| {
+        let which = ui.choices_request.clone()?;
+        ui.menu_revision = ui.menu_revision.wrapping_add(1);
+        ui.choice_focus = Some(focus_id.to_owned());
+        Some(which)
+    }).flatten();
+    if let Some(which) = which {
+        run(format!("menu:{which}"));
+    }
+}
+
+fn close_choices() -> bool {
+    let Some(anchor) = with_ui(|ui| {
+        ui.choices_request.take()?;
+        ui.menu_revision = ui.menu_revision.wrapping_add(1);
+        ui.choices_title.set(String::new());
+        ui.choice_focus = None;
+        let replacement = ui.choice_anchor_key.take()
+            .and_then(|key| ui.field_rows.button(&key))
+            .map(|button| button.upcast());
+        ui.anchor = replacement.or_else(|| ui.anchor.clone());
+        Some(ui.anchor.clone())
+    }).flatten() else {
+        return false;
+    };
+    if let Some(anchor) = anchor {
+        let _ = anchor.focus_with_navigation_method_and_key_modifiers(rustolonia::NavigationMethod::Unspecified, rustolonia::KeyModifiers::NONE);
+    }
+    true
 }
 
 /// The window, and the control the next popup opens under.
@@ -466,6 +584,9 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     #[cfg(windows)]
     let custom_caption = scope.signal(true);
     let (window_ref, fields) = (NodeRef::new(), NodeRef::new());
+    let (targets, toggles, choices) = (NodeRef::new(), NodeRef::new(), NodeRef::new());
+    let choices_title = scope.signal(String::new());
+    let choices_back = NodeRef::new();
     // The static controls' subscriptions last as long as the window.
     let subs = Subscriptions::default();
     let menu_bar = NodeRef::new();
@@ -514,7 +635,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     #[cfg(windows)]
     let title_bar = Grid::el()
         .column_definitions(format!("{},*,{},{}", caption::MENU_WIDTH, caption::BUTTON_WIDTH, caption::BUTTON_WIDTH))
-        .background(move || if dark.get() { parts::rgb(dark_blue::CHROME) } else { palette(dark).back })
+        .background(move || if dark.get() { parts::rgb(dark_blue::CHROME) } else { palette(dark).card })
         .child(
             Grid::el()
                 .column_definitions("Auto,Auto")
@@ -564,28 +685,33 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             .text_alignment(TextAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Center)
             .text_wrapping(TextWrapping::Wrap)
-            .width(92.0)
-            .font_size(17.0)
+            .font_size(14.0)
             .font_weight(FontWeight::DemiBold)
             .foreground(WHITE);
         let content = StackPanel::el()
-            .spacing(5.0)
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
             .horizontal_alignment(HorizontalAlignment::Center)
-            .child(glyph(MODE_GLYPHS[0], 28.0).text(move || super::icons::glyph(MODE_GLYPHS[tab.get().min(2)]).to_owned()).horizontal_alignment(HorizontalAlignment::Center).foreground(WHITE))
+            .child(glyph(MODE_GLYPHS[1], 16.0).text(move || super::icons::glyph(MODE_GLYPHS[if tab.get() == 2 { 2 } else { 1 }]).to_owned()).horizontal_alignment(HorizontalAlignment::Center).foreground(WHITE))
             .child(verb);
         let button = Button::el()
-            .width(112.0)
-            .height(112.0)
-            .corner_radius(56.0)
-            .padding(0.0)
-            .border_thickness(3.0)
-            .border_brush(CAPTURE_RING)
-            .horizontal_alignment(HorizontalAlignment::Center)
+            .height(34.0)
+            .min_width(120.0)
+            .corner_radius(7.0)
+            .padding((12.0, 0.0))
+            .border_thickness(0.0)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Center)
             .vertical_content_alignment(VerticalAlignment::Center)
-            .background(move || if hover.get() { CAPTURE_RED_HOVER } else { CAPTURE_RED })
+            .background(move || match (recording.get(), hover.get()) {
+                (true, true) => CAPTURE_RED_HOVER,
+                (true, false) => CAPTURE_RED,
+                (false, true) => CAPTURE_BLUE_HOVER,
+                (false, false) => CAPTURE_BLUE,
+            })
             .on_pointer_entered(move |_| hover.set(true))
             .on_pointer_exited(move |_| hover.set(false))
+            .automation_properties_name(move || action.get().0)
             .tool_tip_tip(move || {
                 let (verb, detail, _) = action.get();
                 if detail.is_empty() { verb } else { format!("{verb}: {}", detail.replace('\n', " · ")) }
@@ -593,36 +719,22 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             .content(content);
         on_click(button, &subs, |_| run("capture".into()))
     };
-    // A fixed two-line slot keeps the capsule and button anchored across modes.
     let detail = TextBlock::el()
         .text(move || action.get().1)
-        .width(144.0)
-        .height(32.0)
         .max_lines(2)
         .text_trimming("CharacterEllipsis")
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .text_alignment(TextAlignment::Center)
         .text_wrapping(TextWrapping::Wrap)
+        .vertical_alignment(VerticalAlignment::Center)
         .font_size(12.0)
-        .foreground(move || palette(dark).text);
-    let mode_capsule = Border::el()
-        .width(168.0)
-        .height(if cfg!(target_os = "linux") { 66.0 } else { 52.0 })
-        .padding(3.0)
-        .corner_radius(12.0)
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .background(move || palette(dark).track)
-        .child(
-            Grid::el()
-                .column_definitions("*,*,*")
-                .children_iter(MODES.iter().enumerate().map(|(i, &(label_key, tip_key, sc))| mode_button(dark, tab, &subs, i, label_key, tip_key, sc))),
-        );
-    let mode_cluster = StackPanel::el()
-        .width(172.0)
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .child(mode_capsule)
-        .child(capture_button.margin((0.0, 12.0, 0.0, 0.0)))
-        .child(detail.margin((0.0, 6.0, 0.0, 0.0)));
+        .foreground(move || palette(dark).muted);
+    let mode_switch = Grid::el()
+        .width(300.0)
+        .height(34.0)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .column_definitions("*,*,*")
+        .children_iter(MODES.iter().enumerate().map(|(i, &(label, tip, shortcut))| {
+            mode_button(dark, tab, &subs, i, label, tip, shortcut)
+        }));
     let stop_interval = status_button(dark, &subs, "Stop", "Stop interval capture", "stop-interval");
     let cancel_schedule = status_button(dark, &subs, "Cancel", "Cancel daily scheduled capture", "cancel-schedule");
     let show_recording_controls = status_button(
@@ -640,111 +752,118 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     });
     #[cfg(target_os = "linux")]
     let show_recording_controls = show_recording_controls.visible(false);
-    let card = Border::el()
-        .background(move || palette(dark).card)
-        .border_brush(move || palette(dark).edge)
-        .border_thickness(1.0)
-        .corner_radius(8.0)
+    let settings = StackPanel::el()
+        .spacing(13.0)
+        .child(mode_switch)
+        .child(StackPanel::el().node_ref(targets))
+        .child(StackPanel::el().spacing(8.0).node_ref(fields))
         .child(
-            Grid::el()
-                .column_definitions("*,176")
+            StackPanel::el()
+                .spacing(2.0)
+                .visible(move || {
+                    recording.get()
+                            || (interval_running.get() && timing.get() != CaptureTiming::Interval)
+                            || (active_schedule.get().is_some() && timing.get() != CaptureTiming::Schedule)
+                })
                 .child(
                     StackPanel::el()
+                        .orientation(Orientation::Horizontal)
                         .spacing(8.0)
-                        .margin((14.0, 14.0, 0.0, 0.0))
-                        .child(StackPanel::el().spacing(8.0).node_ref(fields))
+                        .visible(recording)
                         .child(
-                            StackPanel::el()
-                                .spacing(2.0)
-                                .visible(move || {
-                                    recording.get()
-                                            || (interval_running.get() && timing.get() != CaptureTiming::Interval)
-                                            || (active_schedule.get().is_some() && timing.get() != CaptureTiming::Schedule)
-                                })
-                                .child(
-                                    StackPanel::el()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .visible(recording)
-                                        .child(
-                                            TextBlock::el()
-                                                .text("Recording is running.")
-                                                .font_size(12.0)
-                                                .vertical_alignment(VerticalAlignment::Center)
-                                                .foreground(move || palette(dark).muted),
-                                        )
-                                        .child(show_recording_controls),
-                                )
-                                .child(
-                                    StackPanel::el()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .visible(move || interval_running.get() && timing.get() != CaptureTiming::Interval)
-                                        .child(
-                                            TextBlock::el()
-                                                .text("Interval capture is running.")
-                                                .font_size(12.0)
-                                                .vertical_alignment(VerticalAlignment::Center)
-                                                .foreground(move || palette(dark).muted),
-                                        )
-                                        .child(stop_interval),
-                                )
-                                .child(
-                                    StackPanel::el()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .visible(move || active_schedule.get().is_some() && timing.get() != CaptureTiming::Schedule)
-                                        .child(
-                                            TextBlock::el()
-                                                .text(move || active_schedule.get().map_or_else(String::new, |at| format!("Daily capture at {at}.")))
-                                                .font_size(12.0)
-                                                .vertical_alignment(VerticalAlignment::Center)
-                                                .foreground(move || palette(dark).muted),
-                                        )
-                                        .child(cancel_schedule),
-                                ),
-                        ),
+                            TextBlock::el()
+                                .text("Recording is running.")
+                                .font_size(12.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .foreground(move || palette(dark).muted),
+                        )
+                        .child(show_recording_controls),
                 )
                 .child(
-                    Border::el()
-                        .grid_column(1)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .horizontal_alignment(HorizontalAlignment::Center)
-                        .child(mode_cluster),
+                    StackPanel::el()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .visible(move || interval_running.get() && timing.get() != CaptureTiming::Interval)
+                        .child(
+                            TextBlock::el()
+                                .text("Interval capture is running.")
+                                .font_size(12.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .foreground(move || palette(dark).muted),
+                        )
+                        .child(stop_interval),
+                )
+                .child(
+                    StackPanel::el()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .visible(move || active_schedule.get().is_some() && timing.get() != CaptureTiming::Schedule)
+                        .child(
+                            TextBlock::el()
+                                .text(move || active_schedule.get().map_or_else(String::new, |at| format!("Daily capture at {at}.")))
+                                .font_size(12.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .foreground(move || palette(dark).muted),
+                        )
+                        .child(cancel_schedule),
                 ),
         );
-
-    let editor = on_click(
-        flat(dark).grid_column(2).vertical_alignment(VerticalAlignment::Center).content(
+    let dashboard = ScrollViewer::el()
+        .visible(move || choices_title.get().is_empty())
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .content(settings);
+    let choices_page = Grid::el()
+        .row_definitions("Auto,*")
+        .visible(move || !choices_title.get().is_empty())
+        .child(
             StackPanel::el()
                 .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .child(glyph("\u{E8A7}", 14.0).foreground(move || palette(dark).muted))
-                .child(TextBlock::el().text(crate::i18n::text("topbar.editor")).vertical_alignment(VerticalAlignment::Center)),
-        ),
+                .spacing(12.0)
+                .margin((0.0, 0.0, 0.0, 12.0))
+                .child(on_click(flat(dark).content(crate::i18n::text("panel.back")).node_ref(choices_back), &subs, |_| { close_choices(); }))
+                .child(TextBlock::el().text(choices_title).font_size(19.0).font_weight(FontWeight::DemiBold)
+                    .vertical_alignment(VerticalAlignment::Center)),
+        )
+        .child(ScrollViewer::el().grid_row(1).vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(StackPanel::el().spacing(6.0).node_ref(choices)));
+
+    let footer_back = on_click(
+        footer_action(dark, "\u{E72B}", "panel.back")
+            .name("capture-footer-back")
+            .visible(move || !choices_title.get().is_empty()),
+        &subs,
+        |_| { close_choices(); },
+    );
+    let editor = on_click(
+        footer_action(dark, "\u{E8A7}", "topbar.editor"),
         &subs,
         |_| run("editor".into()),
     );
     let presets = on_click(
-        flat(dark).tool_tip_tip(crate::i18n::text("capture.menu.presets")).content(
-            StackPanel::el()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .child(glyph("\u{E713}", 15.0))
-                .child(TextBlock::el().text(crate::i18n::text("capture.menu.presets")).vertical_alignment(VerticalAlignment::Center)),
-        ),
+        footer_action(dark, "\u{E8FD}", "capture.menu.presets"),
         &subs,
-        |button: &Button| request("menu", "presets", button.upcast()),
+        |button: &Button| request_choices("presets", jiffshot_i18n::t("capture.menu.presets"), button.upcast()),
     );
+    #[cfg(not(target_os = "linux"))]
     let new_preset = on_click(
-        flat(dark)
-            .tool_tip_tip("New preset from these settings")
-            .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(4.0).child(glyph("\u{E710}", 14.0)).child(glyph("\u{E70D}", 9.0))),
+        footer_action(dark, "\u{E710}", "capture.quick.new_preset")
+            .tool_tip_tip(crate::i18n::text("capture.menu.new_preset")),
         &subs,
-        |button: &Button| request("menu", "new-preset", button.upcast()),
+        |button: &Button| request("panel", "new-preset", button.upcast()),
+    );
+    let preset_actions = StackPanel::el().orientation(Orientation::Horizontal).spacing(5.0)
+        .vertical_alignment(VerticalAlignment::Center).child(presets);
+    #[cfg(not(target_os = "linux"))]
+    let preset_actions = preset_actions.child(new_preset);
+    let capture_settings = on_click(
+        footer_action(dark, "\u{E713}", "capture.quick.settings")
+            .padding((10.0, 0.0))
+            .border_thickness(1.0)
+            .border_brush(move || palette(dark).frame),
+        &subs,
+        |button: &Button| request_choices("more", &crate::i18n::t("capture.quick.settings"), button.upcast()),
     );
     let confirmation_pill = Border::el()
-        .grid_column(1)
         .height(28.0)
         .padding((11.0, 0.0, 4.0, 0.0))
         .corner_radius(7.0)
@@ -813,13 +932,51 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                     |_| edit_last_capture(),
                 )),
         );
-    let bottom_bar = Grid::el()
+    let footer = Border::el()
         .grid_row(2)
-        .column_definitions("Auto,*,Auto")
-        .margin((8.0, 0.0, 8.0, 0.0))
-        .child(StackPanel::el().orientation(Orientation::Horizontal).spacing(2.0).vertical_alignment(VerticalAlignment::Center).child(presets).child(new_preset))
-        .child(confirmation_pill)
-        .child(editor);
+        .margin((22.0, 0.0, 22.0, 14.0))
+        .background(move || palette(dark).card)
+        .border_brush(move || palette(dark).edge)
+        .border_thickness(1.0)
+        .corner_radius(10.0)
+        .child(
+            StackPanel::el()
+                .child(
+                    Grid::el().column_definitions("*,Auto")
+                        .margin((12.0, 6.0, 12.0, 6.0))
+                        .visible(move || choices_title.get().is_empty())
+                        .child(StackPanel::el().vertical_alignment(VerticalAlignment::Center)
+                            .margin((0.0, 0.0, 8.0, 0.0)).node_ref(toggles))
+                        .child(Border::el().grid_column(1)
+                            .border_thickness((1.0, 0.0, 0.0, 0.0))
+                            .border_brush(move || palette(dark).edge)
+                            .padding((12.0, 0.0, 0.0, 0.0))
+                            .child(capture_settings)),
+                )
+                .child(
+                    Border::el().padding((12.0, 9.0))
+                        .border_thickness(move || if choices_title.get().is_empty() {
+                            rustolonia::Thickness::from((0.0, 1.0, 0.0, 0.0))
+                        } else {
+                            rustolonia::Thickness::from(0.0)
+                        })
+                        .border_brush(move || palette(dark).edge)
+                        .child(
+                            Grid::el().column_definitions("Auto,*,Auto")
+                                .child(preset_actions)
+                                .child(Grid::el().grid_column(1).margin((12.0, 0.0))
+                                    .child(detail.visible(move || choices_title.get().is_empty()
+                                        && confirmation.get().is_empty() && !action.get().1.is_empty()))
+                                    .child(confirmation_pill))
+                                .child(StackPanel::el().grid_column(2)
+                                    .orientation(Orientation::Horizontal).spacing(10.0)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .child(footer_back)
+                                    .child(editor)
+                                    .child(capture_button.visible(move || choices_title.get().is_empty()))),
+                        ),
+                ),
+        );
 
     let theme_scope = scope.clone();
     let closing_scope = scope.clone();
@@ -848,7 +1005,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
                 .set_extend_client_area_to_decorations_hint(false)
                 .and_then(|_| window.set_window_decorations(WindowDecorations::Full))
                 .and_then(|_| window.set_title(TITLE))
-                .and_then(|_| window.set_height(350.0));
+                .and_then(|_| window.set_height(WINDOW_HEIGHT + 30.0));
             if let Err(error) = fallback {
                 eprintln!("Capture window native title bar: {error:?}");
             }
@@ -856,8 +1013,8 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     });
     let window = window
         .icon(super::icon_file())
-        .width(if cfg!(target_os = "linux") { 660.0 } else { 560.0 })
-        .height(if cfg!(target_os = "linux") { 400.0 } else { 320.0 })
+        .width(810.0)
+        .height(WINDOW_HEIGHT)
         .can_resize(false)
         .can_maximize(false);
     #[cfg(windows)]
@@ -887,10 +1044,16 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
         })
         .content(
             Grid::el()
-                .row_definitions(if cfg!(target_os = "macos") { "Auto,*,44" } else { "40,*,44" })
+                .row_definitions(if cfg!(target_os = "macos") { "Auto,*,Auto" } else { "40,*,Auto" })
                 .child(title_bar)
-                .child(Grid::el().grid_row(1).margin((8.0, 0.0, 8.0, 0.0)).child(card))
-                .child(bottom_bar),
+                .child(
+                    Border::el().grid_row(1).padding((22.0, 16.0))
+                        .border_thickness((0.0, 1.0, 0.0, 0.0))
+                        .border_brush(move || palette(dark).edge)
+                        .child(Grid::el().child(dashboard)
+                            .child(choices_page)),
+                )
+                .child(footer),
         )
         .node_ref(window_ref)
         .build(scope)?;
@@ -919,8 +1082,20 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             active_schedule,
             action,
             fields,
+            targets,
+            toggles,
+            choices,
+            choices_back,
+            choices_title,
+            choices_request: None,
+            choice_rows: RowControls::default(),
+            choice_focus: None,
+            choice_anchor_key: None,
             _controls: subs,
-            rows: Subscriptions::default(),
+            field_rows: RowControls::default(),
+            target_rows: RowControls::default(),
+            toggle_rows: RowControls::default(),
+            rendered: None,
             popup: Subscriptions::default(),
             anchor: None,
             menu_bar,
@@ -1090,12 +1265,24 @@ fn apply_view(json: &str) -> Result<()> {
     with_ui(|ui| ui.open_in_editor.set_if_changed(view.open_in_editor));
     #[cfg(target_os = "macos")]
     with_ui(|ui| ui.native_menu.update(&view.menus)).transpose()?;
-    let Some((scope, dark, fields, rows, (tab, recording, timing, interval_running, active_schedule, action))) =
-        with_ui(|ui| Some((ui.scope.clone(), ui.dark, ui.fields.get()?, ui.rows.clone(), (ui.tab, ui.recording, ui.timing, ui.interval_running, ui.active_schedule, ui.action))))
-            .flatten()
+    let Some((scope, dark, field_group, target_group, toggle_group, (tab, recording, timing, interval_running, active_schedule, action))) =
+        with_ui(|ui| {
+            let changed = |test: &dyn Fn(&RenderedRows) -> bool| ui.rendered.as_ref().is_none_or(test);
+            Some((
+                ui.scope.clone(),
+                ui.dark,
+                (changed(&|old| old.tab != view.tab || old.fields != view.fields), ui.fields.get()?, ui.field_rows.clone()),
+                (changed(&|old| old.targets != view.targets), ui.targets.get()?, ui.target_rows.clone()),
+                (changed(&|old| old.toggles != view.toggles), ui.toggles.get()?, ui.toggle_rows.clone()),
+                (ui.tab, ui.recording, ui.timing, ui.interval_running, ui.active_schedule, ui.action),
+            ))
+        }).flatten()
     else {
         return Ok(());
     };
+    if tab.get_untracked() != view.tab {
+        close_choices();
+    }
     tab.set_if_changed(view.tab);
     recording.set_if_changed(view.recording);
     timing.set_if_changed(view.timing);
@@ -1103,96 +1290,210 @@ fn apply_view(json: &str) -> Result<()> {
     active_schedule.set_if_changed(view.active_schedule);
     let Action { verb, detail, hint } = view.capture;
     action.set_if_changed((verb, detail, hint));
-    rows.clear();
 
-    let list = fields.children()?;
-    list.clear()?;
-    for field in &view.fields {
-        list.add(field_row(dark, &rows, field).build(&scope)?)?;
+    let (changed, container, controls) = field_group;
+    if changed {
+        replace_rows(&container, &controls, || {
+            Grid::el().column_definitions(equal_columns(view.fields.len()))
+                .children_iter(view.fields.iter().enumerate().map(|(index, field)| {
+                    field_card(dark, &controls, field).grid_column(index as i32)
+                }))
+                .build(&scope).map(|grid| grid.upcast())
+        })?;
     }
-    if !view.toggles.is_empty() {
-        list.add(toggle_row(dark, &rows, &view.toggles).build(&scope)?)?;
+    let (changed, container, controls) = target_group;
+    if changed {
+        replace_rows(&container, &controls, || {
+            Grid::el().column_definitions(equal_columns(view.targets.len()))
+                .children_iter(view.targets.iter().enumerate().map(|(index, target)| {
+                    target_button(dark, &controls, target, index)
+                }))
+                .build(&scope).map(|grid| grid.upcast())
+        })?;
+    }
+    let (changed, container, controls) = toggle_group;
+    if changed {
+        replace_rows(&container, &controls, || {
+            toggle_row(dark, &controls, &view.toggles).build(&scope).map(|grid| grid.upcast())
+        })?;
+    }
+    with_ui(|ui| ui.rendered = Some(RenderedRows {
+        tab: view.tab, fields: view.fields, targets: view.targets, toggles: view.toggles,
+    }));
+    Ok(())
+}
+
+fn replace_rows(
+    container: &StackPanel, controls: &RowControls, build: impl FnOnce() -> Result<Control>,
+) -> Result<()> {
+    let focused = controls.focused();
+    controls.clear();
+    let children = container.children()?;
+    children.clear()?;
+    children.add(build()?)?;
+    if let Some(button) = focused.and_then(|id| controls.button(&id)) {
+        focus_button(&button);
     }
     Ok(())
 }
 
-/// The quick switches (cursor, copy and editor preview for images; microphone,
-/// system audio, webcam and editor preview for video) and the more-options menu.
-fn toggle_row(dark: Signal<bool>, subs: &Subscriptions, toggles: &[Toggle]) -> El<Grid> {
-    let chips = StackPanel::el()
-        .orientation(Orientation::Horizontal)
-        .spacing(6.0)
-        .children_iter(toggles.iter().map(|toggle| toggle_chip(dark, subs, toggle)));
-    Grid::el()
-        .column_definitions("*,Auto")
-        .height(34.0)
-        .margin((64.0, 2.0, 0.0, 0.0))
-        .child(chips)
-        .child(
-            on_click(
-                flat(dark)
-                    .grid_column(1)
-                    .width(34.0)
-                    .height(32.0)
-                    .padding(0.0)
-                    .font_size(20.0)
-                    .horizontal_content_alignment(HorizontalAlignment::Center)
-                    .vertical_content_alignment(VerticalAlignment::Center)
-                    .tool_tip_tip("More options: preview, timing, Screen Draw and recording settings")
-                    .content("\u{22EF}"),
-                subs,
-                move |button: &Button| request("menu", "more", button.upcast()),
-            ),
-        )
+fn equal_columns(count: usize) -> String {
+    vec!["*"; count.max(1)].join(",")
 }
 
-fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<Button> {
-    let icon = match toggle.id.as_str() {
-        "cursor-both" | "image:switch:cursor" | "video:switch:record-cursor" => "\u{E962}",
-        "image:switch:clipboard" => "\u{E8C8}",
-        "switch:preview" => "\u{E70F}",
-        "video:switch:microphone" => "\u{E720}",
-        "video:switch:system-audio" => "\u{E767}",
-        "video:switch:webcam" => "\u{E8B8}",
-        _ => "\u{E713}",
+fn target_button(dark: Signal<bool>, controls: &RowControls, target: &MenuEntry, index: usize) -> El<Button> {
+    let id = target.id.clone();
+    let selected = target.checked;
+    let label = target.label.clone();
+    let accessible_name = move || {
+        if selected {
+            crate::i18n::tf("capture.target.selected", &[("target", &label)])
+        } else {
+            label.clone()
+        }
+    };
+    let icon = match id.rsplit(':').next() {
+        Some("region") => "\u{E8B3}",
+        Some("window" | "screen") => "\u{E737}",
+        _ => "\u{E7F4}",
+    };
+    controls.register(id.clone(), on_click(
+        Button::el()
+            .grid_column(index as i32)
+            .margin((0.0, 0.0, 8.0, 0.0))
+            .height(62.0)
+            .corner_radius(9.0)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Center)
+            .vertical_content_alignment(VerticalAlignment::Center)
+            .enabled(target.enabled)
+            .automation_properties_name(accessible_name)
+            .border_thickness(if selected { 2.0 } else { 1.0 })
+            .border_brush(move || if selected { palette(dark).accent } else { palette(dark).edge })
+            .background(move || if selected { palette(dark).selection } else { palette(dark).card })
+            .content(
+                StackPanel::el().orientation(Orientation::Horizontal).spacing(8.0)
+                    .child(glyph(icon, 17.0).vertical_alignment(VerticalAlignment::Center)
+                        .foreground(move || if selected { palette(dark).selection_text } else { palette(dark).text }))
+                    .child(TextBlock::el().text(target.label.clone()).font_size(14.0).vertical_alignment(VerticalAlignment::Center)
+                        .font_weight(FontWeight::DemiBold)
+                        .foreground(move || if selected { palette(dark).selection_text } else { palette(dark).text })),
+            ),
+        &controls.subs,
+        move |_| pick(&id),
+    ))
+}
+
+fn small_button(dark: Signal<bool>, label: &str, selected: bool) -> El<Button> {
+    flat(dark)
+        .margin((0.0, 0.0, 5.0, 5.0))
+        .padding((9.0, 4.0))
+        .min_height(27.0)
+        .corner_radius(5.0)
+        .border_thickness(1.0)
+        .background(move || if selected { palette(dark).selection } else { palette(dark).card })
+        .border_brush(move || if selected { palette(dark).accent } else { palette(dark).edge })
+        .content(TextBlock::el().text(label.to_owned()).font_size(12.0)
+            .font_weight(move || if selected && !dark.get() { FontWeight::DemiBold } else { FontWeight::Normal })
+            .foreground(move || if selected { palette(dark).selection_text } else { palette(dark).text }))
+}
+
+fn footer_action(dark: Signal<bool>, icon: &str, label_key: &'static str) -> El<Button> {
+    flat(dark)
+        .height(32.0)
+        .padding((8.0, 0.0))
+        .corner_radius(6.0)
+        .vertical_alignment(VerticalAlignment::Center)
+        .vertical_content_alignment(VerticalAlignment::Center)
+        .automation_properties_name(crate::i18n::text(label_key))
+        .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(7.0)
+            .child(glyph(icon, 14.0).vertical_alignment(VerticalAlignment::Center)
+                .foreground(move || palette(dark).muted))
+            .child(TextBlock::el().text(crate::i18n::text(label_key)).font_size(13.0)
+                .foreground(move || palette(dark).text).vertical_alignment(VerticalAlignment::Center)))
+}
+
+fn toggle_row(dark: Signal<bool>, controls: &RowControls, toggles: &[Toggle]) -> El<Grid> {
+    if toggles.len() > 4 {
+        // Recording modes can add audio and webcam controls.
+        return Grid::el().child(
+            WrapPanel::el()
+                .children_iter(toggles.iter().map(|toggle| toggle_switch(dark, controls, toggle))),
+        );
+    }
+
+    let columns = if toggles.len() == 4 {
+        // Clipboard and editor labels need more room than Cursor and Mic.
+        "*,1.55*,*,1.45*".to_owned()
+    } else {
+        equal_columns(toggles.len())
+    };
+    Grid::el()
+        .column_definitions(columns)
+        .children_iter(toggles.iter().enumerate().map(|(index, toggle)| {
+            Border::el()
+                .grid_column(index as i32)
+                .border_thickness((if index == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0))
+                .border_brush(move || palette(dark).edge)
+                .padding((8.0, 0.0))
+                .child(toggle_switch(dark, controls, toggle).horizontal_alignment(HorizontalAlignment::Stretch))
+        }))
+}
+
+fn toggle_switch(dark: Signal<bool>, controls: &RowControls, toggle: &Toggle) -> El<Button> {
+    let id = toggle.id.clone();
+    let state = if toggle.on { "on" } else { "off" };
+    let label = format!("{}: {state}", toggle.label);
+    let short_label = match id.as_str() {
+        "cursor-both" | "image:switch:cursor" | "video:switch:record-cursor" => jiffshot_i18n::t("capture.quick.cursor"),
+        "image:switch:clipboard" => jiffshot_i18n::t("capture.quick.clipboard"),
+        "switch:preview" => jiffshot_i18n::t("capture.quick.editor"),
+        "video:switch:microphone" => jiffshot_i18n::t("capture.quick.microphone"),
+        "video:switch:system-audio" => jiffshot_i18n::t("capture.quick.system_audio"),
+        "video:switch:webcam" => jiffshot_i18n::t("capture.quick.webcam"),
+        _ => toggle.label.as_str(),
     };
     let on = toggle.on;
-    let id = toggle.id.clone();
-    let state = if on { "on" } else { "off" };
-    let button = Button::el()
-        .width(34.0)
+    let switch = Border::el().width(26.0).height(14.0).corner_radius(7.0)
+        .background(move || if on { CAPTURE_BLUE } else { palette(dark).track })
+        .border_brush(move || if on { CAPTURE_BLUE } else { palette(dark).frame })
+        .border_thickness(1.0)
+        .padding(2.0)
+        .vertical_alignment(VerticalAlignment::Center)
+        .child(Border::el().width(8.0).height(8.0).corner_radius(4.0)
+            .horizontal_alignment(if on { HorizontalAlignment::Right } else { HorizontalAlignment::Left })
+            .background(move || if on { WHITE } else { palette(dark).muted }));
+    let button = flat(dark)
         .height(32.0)
-        .padding(0.0)
+        .padding((7.0, 0.0, 9.0, 0.0))
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .vertical_content_alignment(VerticalAlignment::Center)
         .corner_radius(6.0)
         .enabled(toggle.enabled)
         .opacity(if toggle.enabled { 1.0 } else { 0.45 })
-        .horizontal_content_alignment(HorizontalAlignment::Center)
-        .vertical_content_alignment(VerticalAlignment::Center)
-        .background(move || if on { palette(dark).accent } else { parts::TRANSPARENT })
-        .border_brush(move || if on { palette(dark).accent } else { palette(dark).frame })
-        .border_thickness(1.0)
-        .tool_tip_tip(format!("{}: {state}", toggle.label))
-        .content(glyph(icon, 16.0).foreground(move || if on { WHITE } else { palette(dark).text }));
+        .automation_properties_name(label.clone())
+        .tool_tip_tip(label)
+        .content(Grid::el().column_definitions("Auto,*")
+            .child(switch)
+            .child(TextBlock::el().grid_column(1).margin((7.0, 0.0, 0.0, 0.0))
+                .text(short_label.to_owned()).font_size(13.0)
+                .foreground(move || palette(dark).text)
+                .text_wrapping(TextWrapping::Wrap).max_lines(2)
+                .text_trimming("CharacterEllipsis")
+                .vertical_alignment(VerticalAlignment::Center)));
     let button = if id == "switch:preview" { button.name("capture-auto-editor") } else { button };
-    on_click(
-        button,
-        subs,
-        move |_| run(format!("pick:{id}")),
-    )
+    controls.register(id.clone(), on_click(button, &controls.subs, move |_| pick(&id)))
 }
 
 /// One segment of the icon capsule mode switch.
 fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: usize, label_key: &'static str, tip_key: &'static str, raw_shortcut: &'static str) -> El<Button> {
     let on = move || tab.get() == i;
     let selected_background = move || palette(dark).selection;
-    let selected_foreground = move || {
-        let p = palette(dark);
-        if dark.get() { p.accent_text } else { p.accent_foreground }
-    };
-    let underline = selected_foreground;
+    let underline = move || palette(dark).accent_text;
     on_click(
         Button::el()
             .grid_column(i as i32)
+            .margin((4.0, 0.0))
             .padding(0.0)
             .corner_radius(9.0)
             .border_thickness(0.0)
@@ -1214,23 +1515,13 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
                             .background(underline),
                     )
                     .child(
-                    StackPanel::el()
-                        .spacing(2.0)
+                    TextBlock::el()
+                        .text(crate::i18n::text(label_key))
                         .horizontal_alignment(HorizontalAlignment::Center)
                         .vertical_alignment(VerticalAlignment::Center)
-                        .child(
-                            glyph(MODE_GLYPHS[i], 17.0)
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .foreground(move || if on() { selected_foreground() } else { palette(dark).muted }),
-                        )
-                        .child(
-                            TextBlock::el()
-                                .text(crate::i18n::text(label_key))
-                                .horizontal_alignment(HorizontalAlignment::Center)
-                                .font_size(11.5)
-                                .font_weight(move || if on() { FontWeight::DemiBold } else { FontWeight::Normal })
-                                .foreground(move || if on() { WHITE } else { palette(dark).muted }),
-                        ),
+                        .font_size(13.0)
+                        .font_weight(move || if on() { FontWeight::DemiBold } else { FontWeight::Normal })
+                        .foreground(move || if on() { palette(dark).selection_text } else { palette(dark).text }),
                     ),
             ),
         subs,
@@ -1238,39 +1529,56 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
     )
 }
 
-/// A dropdown row: label, the dropdown (a menu) and maybe a gear (a panel).
-fn field_row(dark: Signal<bool>, subs: &Subscriptions, field: &FieldRow) -> El<Grid> {
-    let id = field.id.clone();
-    let drop = Button::el()
-        .grid_column(1)
-        .horizontal_alignment(HorizontalAlignment::Stretch)
-        .height(30.0)
-        .background(move || palette(dark).card)
-        .border_brush(move || palette(dark).frame)
-        .border_thickness(1.0)
-        .corner_radius(4.0)
-        .padding((9.0, 0.0, 7.0, 0.0))
-        .horizontal_content_alignment(HorizontalAlignment::Stretch)
-        .vertical_content_alignment(VerticalAlignment::Center)
-        .tool_tip_tip(field.text.clone())
-        .content(
-            DockPanel::el()
-                .child(glyph("\u{E70D}", 10.0).dock_panel_dock(Dock::Right).margin((6.0, 0.0, 0.0, 0.0)))
-                .child(TextBlock::el().text(field.text.clone()).text_trimming("CharacterEllipsis").vertical_alignment(VerticalAlignment::Center).font_size(13.0)),
-        );
-    let grid = Grid::el()
-        .column_definitions("86,*,34")
-        .height(30.0)
-        .child(TextBlock::el().text(field.label.clone()).vertical_alignment(VerticalAlignment::Center).font_size(13.5))
-        .child(on_click(drop, subs, move |button: &Button| request("menu", &id, button.upcast())));
-    match field.gear.clone() {
-        Some(panel) => grid.child(on_click(
-            flat(dark).grid_column(2).padding((6.0, 4.0)).horizontal_alignment(HorizontalAlignment::Right).tool_tip_tip("Region size and position").content(glyph("\u{E713}", 14.0)),
-            subs,
+fn field_card(dark: Signal<bool>, controls: &RowControls, field: &FieldRow) -> El<Border> {
+    let (id, title) = (field.id.clone(), field.label.clone());
+    let more_label = match id.as_str() {
+        "area" | "selection" => jiffshot_i18n::t("capture.quick.more_areas"),
+        "send" | "sendto" => jiffshot_i18n::t("capture.quick.more_destinations"),
+        _ => jiffshot_i18n::t("capture.quick.more_effects"),
+    };
+    let mut shortcuts = WrapPanel::el().children_iter(field.choices.iter().map(|entry| {
+        let id = entry.id.clone();
+        controls.register(id.clone(), on_click(
+            small_button(dark, &entry.label, entry.checked).enabled(entry.enabled),
+            &controls.subs,
+            move |_| pick(&id),
+        ))
+    }));
+    if let Some(panel) = field.gear.clone() {
+        shortcuts = shortcuts.child(controls.register(format!("panel:{panel}"), on_click(
+            small_button(dark, jiffshot_i18n::t("capture.quick.area_settings"), false),
+            &controls.subs,
             move |button: &Button| request("panel", &panel, button.upcast()),
-        )),
-        None => grid,
+        )));
     }
+    let mut actions = StackPanel::el().child(shortcuts);
+    if field.has_more {
+        actions = actions.child(controls.register(format!("more:{id}"), on_click(
+            flat(dark).padding((0.0, 3.0))
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .content(TextBlock::el().text(more_label).font_size(12.0)
+                    .foreground(move || palette(dark).accent_text)),
+            &controls.subs,
+            move |button: &Button| request_choices(&id, &title, button.upcast()),
+        )));
+    }
+    Border::el()
+        .margin((0.0, 0.0, 8.0, 0.0))
+        .padding((11.0, 9.0))
+        .min_height(120.0)
+        .corner_radius(8.0)
+        .background(move || palette(dark).card)
+        .border_thickness(1.0)
+        .border_brush(move || palette(dark).edge)
+        .child(StackPanel::el().spacing(5.0)
+            .child(TextBlock::el().text(field.label.clone()).font_size(13.0)
+                .font_weight(FontWeight::DemiBold)
+                .foreground(move || palette(dark).text))
+            .child(TextBlock::el().text(field.text.clone()).font_size(12.0)
+                .foreground(move || palette(dark).muted)
+                .text_trimming("CharacterEllipsis")
+                .tool_tip_tip(field.text.clone()))
+            .child(actions))
 }
 
 // ---- keys and closing ------------------------------------------------------
@@ -1282,9 +1590,16 @@ fn on_key(e: &mut rustolonia::ControlKeyDownEventArgs) {
     }
     let command = e.key_modifiers.contains(super::COMMAND_MODIFIER);
     match e.key {
-        Key::Return => run("capture".into()),
-        Key::Escape => close_to_tray(),
-        key @ (Key::D1 | Key::D2 | Key::D3) if command => run(format!("tab:{}", key as i32 - Key::D1 as i32)),
+        Key::Return if with_ui(|ui| ui.choices_request.is_none()).unwrap_or(false) => run("capture".into()),
+        Key::Escape => {
+            if !close_choices() {
+                close_to_tray();
+            }
+        }
+        key @ (Key::D1 | Key::D2 | Key::D3) if command => {
+            close_choices();
+            run(format!("tab:{}", key as i32 - Key::D1 as i32));
+        }
         _ => return,
     }
     e.handled = true;
@@ -1293,19 +1608,27 @@ fn on_key(e: &mut rustolonia::ControlKeyDownEventArgs) {
 /// Hides the window (it stays mounted for next time), releases dynamic row
 /// and popup controls while hidden, and tells the model.
 fn close_to_tray() {
+    close_choices();
     if let Err(error) = dismiss_menu() {
         eprintln!("Capture window menu: {error:?}");
     }
     let cleared = with_ui(|ui| {
         ui.anchor = None;
-        (ui.window.get(), ui.fields.get(), ui.rows.clone(), ui.popup.clone())
+        ui.rendered = None;
+        let groups = [
+            (ui.fields.get(), ui.field_rows.clone()),
+            (ui.targets.get(), ui.target_rows.clone()),
+            (ui.toggles.get(), ui.toggle_rows.clone()),
+            (ui.choices.get(), ui.choice_rows.clone()),
+        ];
+        (ui.window.get(), groups, ui.popup.clone())
     });
-    if let Some((window, fields, rows, popup)) = cleared {
+    if let Some((window, groups, popup)) = cleared {
         popup.clear();
-        rows.clear();
-        if let Some(fields) = fields {
-            if let Ok(list) = fields.children() {
-                let _ = list.clear();
+        for (container, controls) in groups {
+            controls.clear();
+            if let Some(children) = container.and_then(|panel| panel.children().ok()) {
+                let _ = children.clear();
             }
         }
         if let Some(window) = window {
@@ -1385,8 +1708,79 @@ fn request_top_menu(which: &'static str, button: &Button, hover: bool) {
     });
 }
 
+fn show_choices(entries: &[MenuEntry]) -> Result<bool> {
+    let Some((scope, list, dark, controls, which, preferred_focus, back)) = with_ui(|ui| {
+        Some((ui.scope.clone(), ui.choices.get()?, ui.dark, ui.choice_rows.clone(),
+            ui.choices_request.clone()?, ui.choice_focus.take(), ui.choices_back.get()))
+    }).flatten() else {
+        return Ok(false);
+    };
+    controls.clear();
+    list.children()?.clear()?;
+    add_choice_buttons(&scope, &list, dark, &controls, entries, &which)?;
+    if let Some(button) = preferred_focus.and_then(|id| controls.button(&id)).or(back) {
+        focus_button(&button);
+    }
+    Ok(true)
+}
+
+fn add_choice_buttons(
+    scope: &AppScope, list: &StackPanel, dark: Signal<bool>,
+    controls: &RowControls, entries: &[MenuEntry], which: &str,
+) -> Result<()> {
+    let children = list.children()?;
+    for entry in entries {
+        if entry.separator {
+            if which == "more" {
+                children.add(Border::el().height(1.0).margin((0.0, 3.0))
+                    .background(move || palette(dark).edge).build(scope)?)?;
+            }
+            continue;
+        }
+        let label = entry.label.replace('\t', "    ");
+        if entry.id.is_empty() || !entry.items.is_empty() {
+            children.add(TextBlock::el().text(label).font_size(13.0)
+                .font_weight(FontWeight::DemiBold).margin((0.0, 6.0, 0.0, 0.0)).build(scope)?)?;
+            add_choice_buttons(scope, list, dark, controls, &entry.items, which)?;
+            continue;
+        }
+        let (id, checked, keep_open) = (entry.id.clone(), entry.checked, entry.keep_open);
+        children.add(controls.register(id.clone(), on_click(
+            flat(dark)
+                .enabled(entry.enabled)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Left)
+                .padding((12.0, 8.0))
+                .corner_radius(6.0)
+                .border_thickness(1.0)
+                .border_brush(move || if checked { palette(dark).accent } else { palette(dark).edge })
+                .background(move || if dark.get() {
+                    parts::TRANSPARENT
+                } else if checked {
+                    palette(dark).selection
+                } else {
+                    palette(dark).card
+                })
+                .content(TextBlock::el().text(if checked { format!("✓  {label}") } else { label })
+                    .foreground(move || if checked && !dark.get() { palette(dark).selection_text } else { palette(dark).text })),
+            &controls.subs,
+            move |_| {
+                if keep_open {
+                    pick(&id);
+                    refresh_choices(&id);
+                } else {
+                    close_choices();
+                    pick(&id);
+                }
+            },
+        )).build(scope)?)?;
+    }
+    Ok(())
+}
+
 fn show_menu(json: &str) -> Result<()> {
     let Ok(entries) = serde_json::from_str::<Vec<MenuEntry>>(json) else { return Ok(()) };
+    if show_choices(&entries)? { return Ok(()); }
     let Some((_, _, anchor, popup)) = popup_target() else { return Ok(()) };
     let Some((previous, menu_bar, active, dark)) = with_ui(|ui| (ui.open_menu.take(), ui.menu_bar.get(), ui.active_menu, ui.dark)) else { return Ok(()) };
     if let Some(previous) = previous {
@@ -1682,30 +2076,21 @@ fn show_panel_with_height(json: &str, max_height: Option<f64>) -> Result<Option<
         control.set_margin((0.0, 0.0, 0.0, 4.0))?;
         control
     })?;
+    let content = StackPanel::new()?;
+    content.set_spacing(8.0)?;
+    let scroll = ScrollViewer::new()?;
     #[cfg(target_os = "macos")]
-    let (rows, scroll) = if is_timing_panel(&panel.id) {
-        let content = {
-            let control = StackPanel::new()?;
-            control.set_spacing(8.0)?;
-            control
-        };
-        let scroll = {
-            let control = ScrollViewer::new()?;
-            control.set_max_height(max_height.unwrap_or_else(|| delay_rows_height(&scope, &window)))?;
-            control.set_vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)?;
-            control.set_content(&content)?;
-            control
-        };
-        children.add(&scroll)?;
-        (content.children()?, Some(scroll))
-    } else {
-        (body.children()?, None)
+    let default_height = if is_timing_panel(&panel.id) { delay_rows_height(&scope, &window) } else { 300.0 };
+    #[cfg(not(target_os = "macos"))]
+    let default_height = {
+        let _ = window;
+        300.0
     };
-    #[cfg(any(windows, target_os = "linux"))]
-    let (rows, scroll) = {
-        let _ = (max_height, window);
-        (body.children()?, None::<ScrollViewer>)
-    };
+    scroll.set_max_height(max_height.unwrap_or(default_height))?;
+    scroll.set_vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)?;
+    scroll.set_content(&content)?;
+    children.add(&scroll)?;
+    let rows = content.children()?;
     let mut inputs: Vec<Input> = Vec::new();
     for row in &panel.rows {
         rows.add(parts::row(&scope, Form::Panel, row, owner, &mut inputs, &popup)?)?;
@@ -1770,7 +2155,7 @@ fn show_panel_with_height(json: &str, max_height: Option<f64>) -> Result<Option<
     buttons.children()?.add(&close)?;
     children.add(&buttons)?;
     flyout.show_at_with_control(&anchor)?;
-    Ok(scroll.map(|scroll| (scroll, flyout, panel_action)))
+    Ok(Some((scroll, flyout, panel_action)))
 }
 
 #[cfg(target_os = "macos")]
@@ -1960,6 +2345,8 @@ mod tests {
                 ("card", palette.text, palette.card),
                 ("muted background", palette.muted, palette.back),
                 ("muted", palette.muted, palette.card),
+                ("selection", palette.selection_text, palette.selection),
+                ("link", palette.accent_text, palette.card),
             ] {
                 let ratio = contrast(foreground, background);
                 assert!(ratio >= 4.5, "{theme} {name} contrast {ratio:.2} is below 4.5:1");
@@ -1967,13 +2354,18 @@ mod tests {
             let ratio = contrast(WHITE, palette.accent);
             assert!(ratio >= 3.0, "{theme} toggle icon contrast {ratio:.2} is below 3:1");
         }
-        for (name, background) in [("capture", CAPTURE_RED), ("capture hover", CAPTURE_RED_HOVER)] {
+        for (name, background) in [
+            ("capture", CAPTURE_BLUE), ("capture hover", CAPTURE_BLUE_HOVER),
+            ("stop recording", CAPTURE_RED), ("stop recording hover", CAPTURE_RED_HOVER),
+        ] {
             let ratio = contrast(WHITE, background);
             assert!(ratio >= 4.5, "{name} contrast {ratio:.2} is below 4.5:1");
         }
-        let ratio = contrast(SELECTED_MODE_ICON_DARK, SELECTED_MODE_DARK);
-        assert!(ratio >= 4.5, "dark selected mode contrast {ratio:.2} is below 4.5:1");
-        assert!(contrast(SELECTED_MODE_ICON_DARK, DARK.card) >= 4.5, "dark confirmation Edit contrast is below 4.5:1");
+        for (theme, palette) in [("light", LIGHT), ("dark", DARK)] {
+            let ratio = contrast(palette.accent_text, palette.selection);
+            assert!(ratio >= 3.0, "{theme} mode underline contrast {ratio:.2} is below 3:1");
+        }
+        assert!(contrast(DARK_ACCENT_TEXT, DARK.card) >= 4.5, "dark confirmation Edit contrast is below 4.5:1");
         assert!(contrast(LIGHT.accent, LIGHT.card) >= 4.5, "light confirmation Edit contrast is below 4.5:1");
         assert!(contrast(SAVED_DARK, DARK.card) >= 4.5, "dark saved badge contrast is below 4.5:1");
         assert!(contrast(SAVED_LIGHT, LIGHT.card) >= 4.5, "light saved badge contrast is below 4.5:1");

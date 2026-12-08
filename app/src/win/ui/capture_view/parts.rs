@@ -226,6 +226,7 @@ pub enum Input {
     Check(CheckBox),
     Switch(ToggleSwitch),
     Choice(ComboBox),
+    ChoiceButtons(Signal<usize>),
     Text(TextBox),
     /// A recorded hotkey ("Ctrl+PrtScn"), or empty.
     Hotkey(Arc<Mutex<String>>),
@@ -244,6 +245,7 @@ impl Input {
             Input::Check(control) => Value::from(control.is_checked().ok().flatten() == Some(true)),
             Input::Switch(control) => Value::from(control.is_checked().ok().flatten() == Some(true)),
             Input::Choice(control) => Value::from(control.selected_index().unwrap_or(0).max(0)),
+            Input::ChoiceButtons(selected) => Value::from(selected.get_untracked()),
             Input::Text(control) => Value::from(control.text().ok().flatten().unwrap_or_default()),
             Input::Hotkey(value) => Value::from(value.lock().map(|v| v.clone()).unwrap_or_default()),
             Input::Nothing => Value::Null,
@@ -283,14 +285,26 @@ pub fn row(scope: &AppScope, form: Form, row: &Row, owner: NodeRef<Window>, inpu
             control.upcast()
         }
         Row::Choice { label, choices, value, .. } => {
-            let items: Vec<El<ComboBoxItem>> = choices.iter().map(|choice| ComboBoxItem::el().content(choice.clone())).collect();
-            let control = ComboBox::el()
-                .items_iter(items)
-                .selected_index(i32::try_from(*value).unwrap_or(0))
-                .min_width(130.0)
-                .grid_column(1)
+            let selected = scope.signal(*value);
+            let control = StackPanel::el().spacing(4.0).grid_column(1)
+                .children_iter(choices.iter().enumerate().map(|(index, choice)| {
+                    let choice = choice.clone();
+                    on_click(
+                        Button::el().horizontal_alignment(HorizontalAlignment::Stretch)
+                            .horizontal_content_alignment(HorizontalAlignment::Left)
+                            .content(TextBlock::el().text(move || {
+                                if selected.get() == index {
+                                    format!("✓  {choice}")
+                                } else {
+                                    choice.clone()
+                                }
+                            })),
+                        subs,
+                        move |_| selected.set(index),
+                    )
+                }))
                 .build(scope)?;
-            inputs.push(Input::Choice(control.clone()));
+            inputs.push(Input::ChoiceButtons(selected));
             labeled(scope, form, label, control.upcast())?
         }
         Row::Text { label, value, .. } => {

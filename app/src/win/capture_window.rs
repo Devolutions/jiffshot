@@ -1002,7 +1002,7 @@ mod tests {
         settings.capture_window.selection = "window".into();
         settings.capture_window.video_selection = "window".into();
         let expected = [
-            ("Select", vec!["area", "send", "image:effects"], 6, "Then choose"),
+            ("Select", vec!["area", "send", "image:effects"], 4, "Then choose"),
             ("Capture", vec!["area", "send", "image:effects"], 3, ""),
             ("Record", vec!["video:selection", "send"], 5, ""),
         ];
@@ -1029,7 +1029,7 @@ mod tests {
     #[test]
     fn mode_actions_switch_tabs_and_update_the_view() {
         let expected = [
-            ("Select", vec!["area", "send", "image:effects"], 6),
+            ("Select", vec!["area", "send", "image:effects"], 4),
             ("Capture", vec!["area", "send", "image:effects"], 3),
             ("Record", vec!["video:selection", "send"], 5),
         ];

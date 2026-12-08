@@ -167,19 +167,12 @@ fn area_label(id: &str) -> &'static str {
         .map_or("Screen or window", |(_, l)| l)
 }
 
-fn send_to_label() -> &'static str {
-    if super::settings::copy_capture_to_clipboard().unwrap_or(false) {
-        "Clipboard"
-    } else {
-        "None"
-    }
-}
-
 fn view_json() -> String {
     let busy = super::shared::busy();
     with(|s| {
         let image = s.tab != 2;
         let recording = super::control::recording_active();
+        let copy = image && super::settings::copy_capture_to_clipboard().unwrap_or(false);
         let interval = image && s.area.ends_with("screen") && s.interval > 0;
         let (verb, detail) = if busy {
             ("Stop", "Finish the running capture".to_owned())
@@ -234,10 +227,20 @@ fn view_json() -> String {
             "timing": "manual",
             "interval_running": false,
             "active_schedule": null,
+            "targets": if image {
+                vec![
+                    entry("area:region", "Region", s.area == "region"),
+                    entry("area:screen", "Window or screen", s.area == "screen"),
+                    entry("area:fullscreen", "Full screen", s.area == "fullscreen"),
+                ]
+            } else {
+                vec![entry("area:screen", "Screen (desktop dialog)", true)]
+            },
             "fields": if image {
                 vec![
-                    json!({"id": "selection", "label": "Area", "text": area_label(&s.area), "gear": null}),
-                    json!({"id": "sendto", "label": "Send to", "text": send_to_label(), "gear": null}),
+                    json!({"id": "selection", "label": "Area", "text": area_label(&s.area), "gear": null, "has_more": true,
+                        "choices": [entry("area:text", area_label("text"), s.area == "text")] }),
+                    json!({"id": "sendto", "label": "Send to", "text": if copy { "Clipboard" } else { "None" }, "gear": null, "has_more": true, "choices": send_to_buttons(copy)}),
                 ]
             } else {
                 vec![json!({"id": "selection", "label": "Area", "text": "Screen", "gear": null})]
@@ -279,6 +282,13 @@ fn menu(items: Vec<Value>) {
 
 fn entry(id: &str, label: &str, checked: bool) -> Value {
     json!({"id": id, "label": label, "checked": checked, "enabled": true})
+}
+
+fn send_to_buttons(copy: bool) -> Vec<Value> {
+    vec![
+        entry("sendto:none", "None", !copy),
+        entry("sendto:clipboard", "Clipboard", copy),
+    ]
 }
 
 fn open_menu(name: &str) {
@@ -331,6 +341,20 @@ fn open_menu(name: &str) {
                 entry(&format!("schedule:{t}"), &format!("Every day at {t}"), on)
             }))
             .collect();
+            let mut items = vec![
+                json!({"id": "", "label": "Delay", "enabled": true, "items": delays}),
+                json!({"id": "", "label": "Interval capture", "enabled": true, "items": intervals}),
+                json!({"id": "", "label": "Daily capture", "enabled": true, "items": times}),
+            ];
+            if super::control::recording_active() {
+                items.push(entry("pause", "Pause or resume the recording", false));
+            }
+            if busy {
+                items.push(entry("cancel", "Cancel the running capture", false));
+            }
+            menu(items);
+        }
+        "presets" => {
             let presets = super::settings::screen_capture_presets().unwrap_or_default();
             let mut preset_items: Vec<Value> = vec![entry(
                 "preset-save",
@@ -351,31 +375,13 @@ fn open_menu(name: &str) {
                     false,
                 ));
             }
-            let mut items = vec![
-                json!({"id": "", "label": "Delay", "enabled": true, "items": delays}),
-                json!({"id": "", "label": "Interval capture", "enabled": true, "items": intervals}),
-                json!({"id": "", "label": "Daily capture", "enabled": true, "items": times}),
-                json!({"id": "", "label": "Presets", "enabled": true, "items": preset_items}),
-            ];
-            if super::control::recording_active() {
-                items.push(entry("pause", "Pause or resume the recording", false));
-            }
-            if busy {
-                items.push(entry("cancel", "Cancel the running capture", false));
-            }
-            menu(items);
+            menu(preset_items);
         }
         "file" => menu(vec![
             entry("open-editor", "Open the editor", false),
             entry("close", "Close", false),
         ]),
-        "sendto" => {
-            let copy = super::settings::copy_capture_to_clipboard().unwrap_or(false);
-            menu(vec![
-                entry("sendto:none", "None", !copy),
-                entry("sendto:clipboard", "Clipboard", copy),
-            ]);
-        }
+        "sendto" => menu(send_to_buttons(super::settings::copy_capture_to_clipboard().unwrap_or(false))),
         "edit" => menu(vec![entry("prefs", "Preferences…", false)]),
         "view" => menu(vec![entry("open-editor", "Open the editor", false)]),
         "help" => menu(vec![entry("website", "Jiffshot on GitHub", false)]),

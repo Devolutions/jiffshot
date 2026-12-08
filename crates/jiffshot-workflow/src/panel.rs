@@ -575,6 +575,9 @@ pub struct FieldRow {
     pub text: String,
     /// The gear button's panel, if there is one.
     pub gear: Option<&'static str>,
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<MenuItem>,
 }
 
 /// What the window shows for the current tab.
@@ -587,6 +590,8 @@ pub struct View {
     pub interval_running: bool,
     pub active_schedule: Option<String>,
     pub fields: Vec<FieldRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<MenuItem>,
     pub capture: Action,
     pub widget: bool,
     /// Quick on/off switches shown as one row (the merged window only).
@@ -625,8 +630,9 @@ pub fn view(s: &Settings, capture_key: &str, timelapse_running: bool) -> View {
         active_schedule: s.schedule.clone(),
         fields: fields(tab)
             .iter()
-            .map(|&f| FieldRow { id: f.id(), label: field_label(tab, f), text: field_text(s, tab, f), gear: has_gear(tab, f).then_some("selection") })
+            .map(|&f| FieldRow { id: f.id(), label: field_label(tab, f), text: field_text(s, tab, f), gear: has_gear(tab, f).then_some("selection"), has_more: false, choices: Vec::new() })
             .collect(),
+        targets: Vec::new(),
         capture: capture_button(s, tab, capture_key, timelapse_running),
         widget: s.show_widget,
         toggles: Vec::new(),
@@ -678,13 +684,51 @@ pub fn unified_view(
         _ if image_share == video_share => image_share,
         _ => jiffshot_i18n::tf_for(lang, "capture.share_both", &[("image", &image_share), ("video", &video_share)]),
     };
+    view.targets = if mode == 2 {
+        scoped_items("video", menu(s, "selection"))
+    } else {
+        area_buttons(s)
+    };
     let area = if mode == 2 { video_area } else { field_text(s, 1, Field::Selection) };
     view.fields = vec![
-        FieldRow { id: if mode == 2 { "video:selection" } else { "area" }, label: jiffshot_i18n::t_for(lang, "capture.field.area"), text: area, gear: Some(if mode == 2 { "video:selection" } else { "image:selection" }) },
-        FieldRow { id: "send", label: jiffshot_i18n::t_for(lang, "capture.field.send_to"), text: share, gear: None },
+        FieldRow {
+            id: if mode == 2 { "video:selection" } else { "area" },
+            label: jiffshot_i18n::t_for(lang, "capture.field.area"),
+            text: area,
+            gear: Some(if mode == 2 { "video:selection" } else { "image:selection" }),
+            has_more: mode != 2,
+            choices: if mode == 2 {
+                Vec::new()
+            } else {
+                vec![check("image:sel:text", selection_label("Grab Text"), s.capture_window.selection == "text")]
+            },
+        },
+        FieldRow {
+            id: "send",
+            label: jiffshot_i18n::t_for(lang, "capture.field.send_to"),
+            text: share,
+            gear: None,
+            has_more: true,
+            choices: match mode {
+                1 => scoped_items("image", share_items(s, 1, true)),
+                2 => scoped_items("video", share_items(s, 2, true)),
+                _ => vec![check(
+                    "send:none",
+                    jiffshot_i18n::t_for(lang, "common.none"),
+                    s.share == "none" && s.video_share == "none",
+                )],
+            },
+        },
     ];
     if mode != 2 {
-        view.fields.push(FieldRow { id: "image:effects", label: jiffshot_i18n::t_for(lang, "capture.field.effects"), text: field_text(s, 1, Field::Effects), gear: None });
+        view.fields.push(FieldRow {
+            id: "image:effects",
+            label: jiffshot_i18n::t_for(lang, "capture.field.effects"),
+            text: field_text(s, 1, Field::Effects),
+            gear: None,
+            has_more: true,
+            choices: effect_shortcuts(s),
+        });
     }
     let manual = view.timing == CaptureTiming::Manual;
     let (system, mic) = audio(s);
@@ -698,8 +742,12 @@ pub fn unified_view(
         view.toggles.push(Toggle { id: "image:switch:clipboard", label: jiffshot_i18n::t_for(lang, "capture.toggle.clipboard"), on: s.copy_to_clipboard, enabled: manual });
     }
     if mode != 1 {
+        view.toggles.push(Toggle {
+            id: "video:switch:microphone", label: jiffshot_i18n::t_for(lang, "capture.toggle.microphone"), on: mic, enabled: true,
+        });
+    }
+    if mode == 2 {
         view.toggles.extend([
-            Toggle { id: "video:switch:microphone", label: jiffshot_i18n::t_for(lang, "capture.toggle.microphone"), on: mic, enabled: true },
             Toggle { id: "video:switch:system-audio", label: jiffshot_i18n::t_for(lang, "capture.toggle.system_audio"), on: system, enabled: true },
             Toggle { id: "video:switch:webcam", label: jiffshot_i18n::t_for(lang, "capture.toggle.webcam"), on: s.webcam.is_some(), enabled: true },
         ]);
@@ -801,38 +849,8 @@ pub fn menu(s: &Settings, which: &str) -> Vec<MenuItem> {
                 )
             })
             .collect(),
-        "selection" => {
-            let current = if s.capture_window.selection == "fixed" {
-                "image"
-            } else {
-                s.capture_window.selection.as_str()
-            };
-            let mut items: Vec<MenuItem> = SELECTIONS
-                .iter()
-                .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
-                .collect();
-            items.push(separator());
-            let advanced: Vec<MenuItem> = ADVANCED
-                .iter()
-                .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
-                .collect();
-            let in_advanced = ADVANCED.iter().any(|(_, v)| *v == current);
-            items.push(MenuItem {
-                checked: in_advanced,
-                ..submenu(jiffshot_i18n::t_for(lang, "capture.sel.advanced"), advanced)
-            });
-            items
-        }
-        "share" => {
-            let (list, current, prefix) = if tab == 2 {
-                (VIDEO_SHARES, &s.video_share, "vshare")
-            } else {
-                (SHARES, &s.share, "share")
-            };
-            list.iter()
-                .map(|(l, v)| check(format!("{prefix}:{v}"), jiffshot_i18n::share_name(lang, l), current == v))
-                .collect()
-        }
+        "selection" => image_selection_items(s),
+        "share" => share_items(s, tab, false),
         "effects" => {
             let names: Vec<&str> = jiffshot_doc::effects::catalog(jiffshot_doc::Rgba::BLACK)
                 .into_iter()
@@ -1001,50 +1019,123 @@ pub fn scoped_items(scope: &str, items: Vec<MenuItem>) -> Vec<MenuItem> {
         .collect()
 }
 
+fn area_buttons(s: &Settings) -> Vec<MenuItem> {
+    let current = video_area_for_image(s);
+    VIDEO_SELECTIONS
+        .iter()
+        .map(|(label, value)| check(format!("area:{value}"), selection_label(label), current == Some(*value)))
+        .collect()
+}
+
+fn effect_shortcuts(s: &Settings) -> Vec<MenuItem> {
+    let lang = jiffshot_i18n::language();
+    let mut choices = vec![check("image:fx-none", jiffshot_i18n::t_for(lang, "common.none"), s.capture_effects.is_empty())];
+    choices.extend(["Border", "Shadow"].map(|name| {
+        check(format!("image:fx:{name}"), jiffshot_i18n::effect_group_name(lang, name),
+            s.capture_effects.iter().any(|effect| effect == name))
+    }));
+    choices
+}
+
+fn image_selection_items(s: &Settings) -> Vec<MenuItem> {
+    let lang = jiffshot_i18n::language();
+    let current = if s.capture_window.selection == "fixed" {
+        "image"
+    } else {
+        s.capture_window.selection.as_str()
+    };
+    let mut items: Vec<MenuItem> = SELECTIONS
+        .iter()
+        .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
+        .collect();
+    items.push(separator());
+    let advanced: Vec<MenuItem> = ADVANCED
+        .iter()
+        .map(|(l, v)| check(format!("sel:{v}"), selection_label(l), *v == current))
+        .collect();
+    let in_advanced = ADVANCED.iter().any(|(_, v)| *v == current);
+    items.push(MenuItem {
+        checked: in_advanced,
+        ..submenu(jiffshot_i18n::t_for(lang, "capture.sel.advanced"), advanced)
+    });
+    items
+}
+
+fn share_items(s: &Settings, tab: usize, shortcuts_only: bool) -> Vec<MenuItem> {
+    let lang = jiffshot_i18n::language();
+    let (list, current, prefix) = if tab == 2 {
+        (VIDEO_SHARES, &s.video_share, "vshare")
+    } else {
+        (SHARES, &s.share, "share")
+    };
+    list.iter()
+        .filter(|(_, id)| !shortcuts_only || matches!(*id, "none" | "clipboard"))
+        .map(|(label, id)| check(format!("{prefix}:{id}"), jiffshot_i18n::share_name(lang, label), current == id))
+        .collect()
+}
+
+fn additional_area_buttons(s: &Settings) -> Vec<MenuItem> {
+    let entries = image_selection_items(s)
+        .into_iter()
+        .filter(|item| !item.separator && !matches!(item.id.as_str(), "sel:image" | "sel:window" | "sel:fullscreen"))
+        .collect();
+    scoped_items("image", entries)
+}
+
 /// The merged Capture window's own menus ("area", "send", "more"), scoped
 /// like `unified_view`'s ids.
 pub fn unified_menu(s: &Settings, which: &str) -> Option<Vec<MenuItem>> {
     let header = |label: &str| MenuItem { enabled: false, ..item("", label) };
-    let for_tab = |tab: usize| {
-        let mut s = s.clone();
-        s.capture_window.tab = tab;
-        s
-    };
     let items = match which {
         "area" => {
-            let shared = video_area_for_image(s);
-            let mut items: Vec<MenuItem> =
-                VIDEO_SELECTIONS.iter().map(|(l, v)| check(format!("area:{v}"), *l, shared == Some(*v))).collect();
+            let mut items = area_buttons(s);
             items.push(separator());
             items.push(header("Images only"));
-            let mut only = menu(&for_tab(1), "selection");
-            only.retain(|i| !matches!(i.id.as_str(), "sel:image" | "sel:window" | "sel:fullscreen"));
-            items.extend(scoped_items("image", only));
+            items.extend(additional_area_buttons(s));
             items
         }
-        "send" if s.capture_window.tab == 1 => scoped_items("image", menu(&for_tab(1), "share")),
-        "send" if s.capture_window.tab == 2 => scoped_items("video", menu(&for_tab(2), "share")),
+        "send" if s.capture_window.tab == 1 => scoped_items("image", share_items(s, 1, false)),
+        "send" if s.capture_window.tab == 2 => scoped_items("video", share_items(s, 2, false)),
         "send" => {
             let mut items = vec![header("Images")];
-            items.extend(scoped_items("image", menu(&for_tab(1), "share")));
+            items.extend(scoped_items("image", share_items(s, 1, false)));
             items.push(separator());
             items.push(header("Videos"));
-            items.extend(scoped_items("video", menu(&for_tab(2), "share")));
+            items.extend(scoped_items("video", share_items(s, 2, false)));
             items
         }
-        "more" => vec![
-            check("switch:preview", "Preview in Editor", s.open_in_editor),
-            check("image:switch:delay", switch_label(s, Switch::Delay), switch_on(s, Switch::Delay)),
-            item("image:panel:delay", "Image timing…"),
-            separator(),
-            check("video:switch:draw", "Screen Draw while recording", s.screen_draw),
-            separator(),
-            item("video:panel:selection", "Recording settings…"),
-            item("video:panel:microphone", "Microphone settings…"),
-            item("video:panel:webcam", "Webcam settings…"),
-            item("video:panel:cursor", "Cursor settings…"),
-            item("video:panel:draw", "Screen Draw settings…"),
-        ],
+        "more" => {
+            let mut items = vec![
+                check("switch:preview", "Preview in Editor", s.open_in_editor),
+                check("image:switch:delay", switch_label(s, Switch::Delay), switch_on(s, Switch::Delay)),
+                item("image:panel:delay", "Image timing…"),
+                separator(),
+            ];
+            if s.capture_window.tab == 0 {
+                let (system, _) = audio(s);
+                let lang = jiffshot_i18n::language();
+                items.extend([
+                    MenuItem {
+                        keep_open: true,
+                        ..check("video:switch:system-audio", jiffshot_i18n::t_for(lang, "capture.quick.system_audio"), system)
+                    },
+                    MenuItem {
+                        keep_open: true,
+                        ..check("video:switch:webcam", jiffshot_i18n::t_for(lang, "capture.quick.webcam"), s.webcam.is_some())
+                    },
+                ]);
+            }
+            items.extend([
+                check("video:switch:draw", "Screen Draw while recording", s.screen_draw),
+                separator(),
+                item("video:panel:selection", "Recording settings…"),
+                item("video:panel:microphone", "Microphone settings…"),
+                item("video:panel:webcam", "Webcam settings…"),
+                item("video:panel:cursor", "Cursor settings…"),
+                item("video:panel:draw", "Screen Draw settings…"),
+            ]);
+            items
+        }
         _ => return None,
     };
     Some(items)
@@ -1139,6 +1230,11 @@ pub fn pick(s: &mut Settings, id: &str) -> Pick {
             let on = !(s.include_cursor && s.record_cursor);
             s.include_cursor = on;
             s.record_cursor = on;
+            Pick::Changed
+        }
+        "send" if arg == "none" => {
+            s.share = arg.into();
+            s.video_share = arg.into();
             Pick::Changed
         }
         "share" => {
@@ -2148,7 +2244,7 @@ mod tests {
     #[test]
     fn unified_mode_picks_switch_tabs_and_update_the_view() {
         let expected = [
-            ("Select", vec!["area", "send", "image:effects"], 6),
+            ("Select", vec!["area", "send", "image:effects"], 4),
             ("Capture", vec!["area", "send", "image:effects"], 3),
             ("Record", vec!["video:selection", "send"], 5),
         ];
@@ -2166,6 +2262,61 @@ mod tests {
                 assert_eq!(view.fields.iter().map(|row| row.id).collect::<Vec<_>>(), *fields, "{previous} -> {target}");
                 assert_eq!(view.toggles.len(), *toggles, "{previous} -> {target}");
             }
+        }
+    }
+
+    #[test]
+    fn capture_view_contains_shortcuts_while_menus_keep_full_choices() {
+        let mut s = Settings::default();
+        s.capture_window.tab = 1;
+        s.capture_effects = vec!["Border".into()];
+        let view = unified_view(&s, "", false, false);
+        let choices = |id| &view.fields.iter().find(|field| field.id == id).unwrap().choices;
+        assert_eq!(choices("area").iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ["image:sel:text"]);
+        assert_eq!(choices("send").iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ["image:share:none", "image:share:clipboard"]);
+        assert_eq!(choices("image:effects").iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ["image:fx-none", "image:fx:Border", "image:fx:Shadow"]);
+        assert!(choices("image:effects")[1].checked);
+        assert!(view.fields.iter().all(|field| field.has_more));
+        assert!(unified_menu(&s, "area").unwrap().iter().any(|entry| entry.id == "image:sel:scrolling"));
+        assert!(unified_menu(&s, "send").unwrap().iter().any(|entry| entry.id == "image:share:email"));
+        assert!(menu(&s, "effects").iter().any(|entry| !entry.items.is_empty()));
+    }
+
+    #[test]
+    fn select_none_clears_both_destinations() {
+        let mut s = Settings { share: "email".into(), video_share: "file".into(), ..Settings::default() };
+        s.capture_window.tab = 0;
+        let shortcut = |s: &Settings| {
+            unified_view(s, "", false, false).fields.into_iter()
+                .find(|field| field.id == "send").unwrap().choices.remove(0)
+        };
+        assert_eq!(shortcut(&s).id, "send:none");
+        assert!(!shortcut(&s).checked);
+        assert_eq!(pick_unified(&mut s, "send:none"), Pick::Changed);
+        assert_eq!(s.capture_window.tab, 0);
+        assert_eq!(s.share, "none");
+        assert_eq!(s.video_share, "none");
+        assert!(shortcut(&s).checked);
+    }
+
+    #[test]
+    fn select_keeps_audio_and_webcam_choices_in_capture_settings() {
+        let mut s = Settings::default();
+        s.capture_window.tab = 0;
+        for id in ["video:switch:system-audio", "video:switch:webcam"] {
+            let view = unified_view(&s, "", false, false);
+            assert!(!view.toggles.iter().any(|toggle| toggle.id == id));
+            let entry = |settings: &Settings| {
+                unified_menu(settings, "more").unwrap().into_iter().find(|entry| entry.id == id).unwrap()
+            };
+            let before = entry(&s);
+            assert!(before.enabled && before.keep_open);
+            assert_eq!(pick_unified(&mut s, id), Pick::Changed);
+            assert_eq!(s.capture_window.tab, 0);
+            assert_ne!(entry(&s).checked, before.checked);
         }
     }
 
