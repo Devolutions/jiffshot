@@ -55,6 +55,34 @@ pub fn read_meta(capture: &Path) -> Option<CaptureMeta> {
     read_meta_checked(capture).ok().flatten()
 }
 
+/// [`read_meta`] for many captures, in order. Each sidecar is a small file
+/// whose opening dominates (more so with a cold cache), so they are read
+/// on a few threads at once.
+pub fn read_metas(captures: &[PathBuf]) -> Vec<Option<CaptureMeta>> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let per = captures.len().div_ceil(threads).max(1);
+    if captures.len() <= per {
+        return captures.iter().map(|capture| read_meta(capture)).collect();
+    }
+    std::thread::scope(|scope| {
+        let bands: Vec<_> = captures
+            .chunks(per)
+            .map(|band| {
+                scope.spawn(move || band.iter().map(|c| read_meta(c)).collect::<Vec<_>>())
+            })
+            .collect();
+        bands
+            .into_iter()
+            .zip(captures.chunks(per))
+            .flat_map(|(band, paths)| {
+                // A band whose thread failed reads its sidecars here instead.
+                band.join()
+                    .unwrap_or_else(|_| paths.iter().map(|c| read_meta(c)).collect())
+            })
+            .collect()
+    })
+}
+
 /// Reads metadata without treating an unreadable or invalid sidecar as absent.
 pub fn read_meta_checked(capture: &Path) -> io::Result<Option<CaptureMeta>> {
     let path = sidecar(capture);

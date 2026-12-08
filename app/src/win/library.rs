@@ -23,16 +23,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn read(path: PathBuf) -> Entry {
-        let meta = jiffshot_capture::library::read_meta(&path);
-        let modified = modified(&path).unwrap_or(SystemTime::UNIX_EPOCH);
-        Entry {
-            path,
-            meta,
-            modified,
-        }
-    }
-
     pub fn is_video(&self) -> bool {
         self.path
             .extension()

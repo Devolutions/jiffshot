@@ -296,10 +296,19 @@ pub fn after_paint(f: impl FnOnce(&mut App) + 'static) {
 
 /// Reads the newest library entries (their metadata) for the library view.
 fn read_library(library: &Library) -> Vec<library::Entry> {
-    library
-        .recent(2000)
+    // The listing already has each file's time; the sidecars are read on a
+    // few threads.
+    let recent = library.recent_with_times(2000);
+    let paths: Vec<PathBuf> = recent.iter().map(|(path, _)| path.clone()).collect();
+    let metas = jiffshot_capture::library::read_metas(&paths);
+    recent
         .into_iter()
-        .map(library::Entry::read)
+        .zip(metas)
+        .map(|((path, modified), meta)| library::Entry {
+            path,
+            meta,
+            modified,
+        })
         .collect()
 }
 

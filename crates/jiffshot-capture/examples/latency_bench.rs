@@ -197,6 +197,12 @@ mod bench {
                 .count()
         });
 
+        time("read 2,000 sidecars (library view)", rounds, || {
+            let listed = big.recent_with_times(ENTRIES);
+            let paths: Vec<PathBuf> = listed.iter().map(|(p, _)| p.clone()).collect();
+            jiffshot_capture::library::read_metas(&paths).len()
+        });
+
         // Settings reads on every capture and editor action.
         time("read the library folder setting x100", rounds, || {
             (0..100).map(|_| config::library_root()).count()
