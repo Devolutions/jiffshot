@@ -12,6 +12,7 @@
 //! | 2    | invalid usage or arguments                                     |
 //! | 3    | Jiffshot is unavailable (not running and could not be started) |
 //! | 4    | timed out                                                      |
+//! | 5    | the target application is not responding (app_hung)            |
 //!
 //! When Jiffshot is not running it is started (unless `--no-launch`).
 
@@ -39,7 +40,12 @@ CAPTURE
     monitors                                displays with their rectangles and DPI
     windows [TITLE] [--process P] [--all]   top-level windows (hwnd, title, process, rect)
     cursor                                  the pointer position
-    screenshot [TARGET] [--out FILE.png] [--cursor] [--delay-ms N]
+    screenshot [TARGET] [--out FILE.png] [--cursor] [--delay-ms N] [--marks]
+                                            --marks numbers the window's controls in the image
+    snapshot [TARGET] [--out FOLDER] [--marks] [--no-ocr] [--no-elements]
+                                            screenshot + focus + windows + controls + OCR in one
+    ring start [TARGET] [--seconds N] [--fps N] [--scale F]   rolling buffer of recent frames
+    ring save --out FILE.mp4 [--seconds N] [--force] | ring status | ring stop
     capture scroll [TARGET] [--out FILE.png] [--horizontal] [--max-frames N]
                    [--timeout-ms N] [--settle-ms N] [--notches N]
     record start [TARGET] [--out FILE.mp4] [--fps N] [--audio none|system|mic|both]
@@ -61,15 +67,35 @@ INPUT (pointer moves glide visibly and typing is paced while recording)
     move [X,Y] [POINTER]
     drag X1,Y1 X2,Y2 [--right]
     scroll N [POINTER] [--horizontal]       positive scrolls down (or right)
-    type TEXT [TARGET] [--delay-ms N]       \n presses Enter, \t presses Tab
+    type TEXT [TARGET] [--delay-ms N] [--stdin]   \n presses Enter, \t presses Tab
     key COMBO [TARGET] [--repeat N]         e.g. ctrl+s, alt+f4, win+r, enter, f5
-    focus [TITLE] [--process P]             restore and bring a window to the front
+    focus [TITLE] [--process P] [CONTROL]   bring a window to the front (or focus a control)
+
+CONTROLS (UI Automation patterns, no pointer needed; need a window TARGET or --mark)
+    invoke CONTROL [--wait-ms N]            press a button/menu item/link; returns "pending"
+                                            when the click opened something modal; a list item
+                                            is selected, not opened (use click --double)
+    set-value VALUE CONTROL [--stdin] [--keyboard] [--no-verify]
+                                            set an edit field (verifies it, except password fields)
+    select ITEM CONTROL [--item-exact]      pick an item in a combo box or list (steps through
+                                            a drop-down with the keyboard when it cannot be read)
+    toggle CONTROL [--state on|off]         check/uncheck
+    expand CONTROL | collapse CONTROL       tree nodes, combo boxes, menus
+    focused                                 the control with keyboard focus
+    clipboard set TEXT [--stdin] [--private] | clipboard get
+    outcome OP_ID                           what became of an input command whose reply was lost
 
 SEE AND WAIT
-    ocr [TARGET] [--find TEXT]              recognized text with screen rectangles
-    elements [TARGET] [--name N] [--type T] [--max N]   UI Automation controls
-    wait window [TITLE] [--process P] [--gone] [--timeout-ms N]
-    wait text TEXT [TARGET] [--gone] [--timeout-ms N]
+    ocr [TARGET] [--find TEXT] [MATCH] [--enhance|--no-enhance] [--within-element NAME]
+    elements [TARGET] [--element N] [--automation-id ID] [--type T] [--labeled-by L]
+             [--within C] [--state S] [--interactive]
+             [--max N] [--max-depth N] [--include-offscreen] [--deadline-ms N]
+    wait window [TITLE] [--process P] [--title-exact] [--new] [--exclude HWNDS] [--gone]
+                [--timeout-ms N]
+    wait text TEXT [TARGET] [MATCH] [--gone] [--timeout-ms N]
+    wait element NAME [TARGET] [CONTROL] [--state S] [--gone] [--timeout-ms N]
+    wait focus [NAME] [TARGET] [CONTROL] [--timeout-ms N]    until that control has focus
+    wait stable [TARGET] [--quiet-ms N] [--timeout-ms N]     until the screen stops changing
     sleep MS                                pause (client side)
 
 EDIT IMAGES AND ANNOTATIONS (document pixels, separate from open GUI documents)
@@ -111,7 +137,10 @@ EDIT VIDEO
 OTHER
     open [PATH]                             open a capture in the editor (or show the editor)
     quit                                    exit Jiffshot
+    version | --version | -V                print CLI version without launching Jiffshot
     run FILE.json                           run a scripted sequence (see `help agent`)
+    session                                 JSON-lines loop: one step per stdin line, one reply
+                                            per stdout line
     call COMMAND [JSON]                     send a raw command with a JSON arguments object
     help [agent]                            this text, or the guide for AI agents
 
@@ -123,11 +152,22 @@ TARGET (what to capture, look at or type into)
     OCR, wait text and OCR-based pointer searches use the whole desktop.
 
 POINTER (where to click, move or scroll; in screen pixels)
-    X,Y | --text TEXT (found by OCR in TARGET) | --element NAME [--type T] (UI Automation in
-    TARGET) and optionally --nth N (1-based match), --offset DX,DY
+    X,Y | --text TEXT (found by OCR in TARGET) | CONTROL (UI Automation in TARGET)
+    and optionally --nth N (1-based match, visual reading order), --offset DX,DY
+
+CONTROL (which UI Automation control)
+    --element NAME | --automation-id ID | --labeled-by LABEL | --mark N [--marks-id ID]
+    [--type T] [--within CONTAINER] [--nth N | --unique] [--include-offscreen]
+    [--deadline-ms N]    (UI Automation gives up after 15 s by default)
+
+MATCH (how NAME/TEXT match; default: exact name first, else containing it, any case)
+    --exact | --word | --regex
+    --unique fails with "ambiguous" (listing the candidates) instead of taking the first
+    match; set JIFFSHOT_UNIQUE=1 to make that the default.
 
 EXIT CODES
-    0 success, 1 failed, 2 invalid usage, 3 Jiffshot unavailable, 4 timed out
+    0 success, 1 failed, 2 invalid usage, 3 Jiffshot unavailable, 4 timed out,
+    5 the target application is not responding
 "##;
 
 #[cfg(windows)]
@@ -143,9 +183,11 @@ needed) and prints exactly one JSON object per invocation on stdout:
     {"ok":false,"error":{"code":"not_found","message":"..."}}
 
 Check "ok" (or the exit code: 0 ok, 1 failed, 2 bad usage, 3 unavailable,
-4 timed out). Error codes: invalid_request, not_found, conflict, unavailable,
-timeout, unsupported, transport, internal. Paths in results are absolute.
-Never parse stderr; it only carries diagnostics.
+4 timed out, 5 app not responding). Error codes: invalid_request, not_found,
+conflict, unavailable, timeout, unsupported, transport, internal, ambiguous,
+app_hung. Some errors carry "details" (ambiguous: the candidates; app_hung:
+the window; a lost input reply: the op_id to pass to `outcome`). Paths in
+results are absolute. Never parse stderr; it only carries diagnostics.
 
 RECOMMENDED LOOP
 1. Look before you act: `windows`, `monitors`, `screenshot --out x.png` (then
@@ -207,13 +249,76 @@ runs "finally" (use it to stop recordings). The result lists every step with
 its result or error and elapsed milliseconds; the exit code is that of the
 first failure.
 
+DRIVING CONTROLS WITHOUT THE POINTER
+    jiffshot-cli snapshot --title "Remote Desktop Manager" --marks --out C:\t\s1
+    (view C:\t\s1\marks.png; numbers match "marks" in snapshot.json)
+    jiffshot-cli invoke --mark 12 --marks-id 3
+    jiffshot-cli set-value --title App --labeled-by "Name" "Server 01"
+    echo $secret | jiffshot-cli set-value --title App --automation-id Password --stdin
+    jiffshot-cli select "RDP (Microsoft Remote Desktop)" --title App --labeled-by Type
+    jiffshot-cli toggle --title App --element "Remember me" --state on
+    jiffshot-cli wait focus --title App --automation-id Password
+    jiffshot-cli wait stable --title App --quiet-ms 1000
+`invoke` returns {"pending":true} when the control did not return in time
+(typically because it opened a modal dialog): follow with `wait window`.
+A prompt the app opens after the call returned is not reported: after a
+Save or OK, `wait window --exclude ...` for prompts before the next step.
+On a list item, `invoke` selects it; open it with `click --double`.
+`set-value` fails (conflict) when the field does not read back the value;
+password fields (and fields that show only dots) are not read back
+("verified":null), and --no-verify skips the check for fields that reformat
+what they are given. Typing is used only once the field is confirmed
+focused. Values are never logged. `focus CONTROL` fails when focus did not
+move; its "element" is the control that has focus (the edit inside a
+wrapper, which takes focus when the wrapper does not), "target" the one
+aimed at. When a wrapper and the field inside it share an automation id, actions
+take the one that supports them. A label that names several fields is
+ambiguous: add --type, --within or --nth. `select` reads items inside groups
+and items named after a class by their text; a drop-down that UI Automation
+cannot read is stepped through with the keyboard ("method":"keyboard"):
+Down to its last entry, Up to its first, then to the item, or back to the
+original value when the item is missing. Items named after a class with no
+readable text are read with OCR. ITEM matches containing text
+("Azure" picks "Azure Cloud Services"): pass --item-exact for the exact item.
+Waits retry transient UI Automation errors until their timeout.
+`wait element --gone` returns at once ("window_closed":true) when the
+window itself closed. Each poll searches the target window: in very large
+windows, add --within PANE, --type T or --automation-id to search less.
+Multiple matches are ordered top-to-bottom, left-to-right for --nth.
+A window's controls include the dialogs it owns
+(UI Automation lists them under it): target the dialog's own --window.
+Every UI Automation call runs with a deadline: a slow or hung app yields a
+timeout, partial results ("partial":true) or app_hung, never a stuck CLI.
+`--unique` (or JIFFSHOT_UNIQUE=1) fails with "ambiguous" and the candidates
+instead of picking the first of several matches.
+
+LONG RUNS AND LOST REPLIES
+- `jiffshot-cli session` keeps one process: write one step per line
+  ({"id":1,"command":"focused"} or {"argv":["click","--element","OK"]}) and
+  read one JSON reply per line; each reply has the input "line" number.
+- From Windows PowerShell 5.1, never pass an empty argument or inline JSON:
+  it drops the first and strips the quotes of the second. Use --op-id ID
+  rather than --args, and build argument arrays without empty values.
+- Input commands carry an op_id. If a reply times out, the error's details
+  name it: `jiffshot-cli outcome OP_ID` says whether the input was sent.
+- `ring start --title App` keeps the last minute of frames in memory;
+  `ring save --out C:\t\fail.mp4` writes them when a test fails.
+
 TIPS
 - Target the exact window: list `windows` first and pass `--window HWND`.
   Many apps (Notepad, browsers, Office) open new documents as tabs in an
   existing window, so `--process` alone may pick a window the user is using.
 - Windows come to the front when targeted; pass --no-activate to just look.
 - OCR text matching ignores case and finds the smallest run of words; use
-  --nth to pick among repeats.
+  --nth to pick among repeats, --word/--exact/--regex to be stricter. When
+  plain OCR finds nothing, a contrast-enhanced pass retries (--no-enhance);
+  "ocr_pass" says which ran: plain, enhanced or plain+enhanced. Words OCR
+  runs together ("QAj11") still match "QA j11". OCR is evidence, not an
+  assertion: to check a tree row or label exists, use `wait element`.
+- `wait window --new` ignores windows open when the wait starts, so a window
+  that opens before the wait is missed: for a race-free wait, list `windows`
+  before the action and pass their handles to `--exclude H1,H2`.
+  --title-exact avoids "Edit" matching "Edit Entry".
 - `status` lists every command the running Jiffshot supports.
 - Typed text is sent as Unicode, independent of the keyboard layout.
 
@@ -432,6 +537,24 @@ const FLAGS: &[&str] = &[
     "alt",
     "captions",
     "numbers",
+    "regex",
+    "word",
+    "unique",
+    "enhance",
+    "no-enhance",
+    "include-offscreen",
+    "keyboard",
+    "new",
+    "title-exact",
+    "marks",
+    "stdin",
+    "private",
+    "item-exact",
+    "interactive",
+    "no-ocr",
+    "no-elements",
+    "force",
+    "no-verify",
 ];
 
 /// Options holding paths, made absolute against the caller's directory
@@ -480,11 +603,80 @@ const POSITIONALS: &[(&str, &[&str])] = &[
     ("video.frame", &["path"]),
     ("video.export", &["path"]),
     ("video.edit", &["plan"]),
+    ("invoke", &[]),
+    ("set-value", &["value*"]),
+    ("select", &["item*"]),
+    ("toggle", &[]),
+    ("expand", &[]),
+    ("collapse", &[]),
+    ("clipboard.set", &["text*"]),
+    ("clipboard.get", &[]),
+    ("focused", &[]),
+    ("snapshot", &[]),
+    ("wait.element", &["element*"]),
+    ("wait.focus", &["element*"]),
+    ("wait.stable", &[]),
+    ("ring.start", &[]),
+    ("ring.status", &[]),
+    ("ring.save", &[]),
+    ("ring.stop", &[]),
+    ("outcome", &["op_id"]),
 ];
 
 /// Command groups written as two words (`record start`).
 const GROUPS: &[&str] = &[
-    "record", "steps", "wait", "doc", "video", "capture", "library", "theme",
+    "record",
+    "steps",
+    "wait",
+    "doc",
+    "video",
+    "capture",
+    "library",
+    "theme",
+    "clipboard",
+    "ring",
+];
+
+/// Commands whose text may come from stdin (`--stdin`), and the argument it fills.
+const STDIN_TEXT: &[(&str, &str)] = &[
+    ("type", "text"),
+    ("set-value", "value"),
+    ("clipboard.set", "text"),
+];
+
+/// Commands that send input: they carry an `op_id` so a lost reply can be
+/// followed up with `outcome`.
+#[cfg(windows)]
+const INPUT_COMMANDS: &[&str] = &[
+    "click",
+    "move",
+    "drag",
+    "scroll",
+    "type",
+    "key",
+    "focus",
+    "invoke",
+    "set-value",
+    "select",
+    "toggle",
+    "expand",
+    "collapse",
+];
+
+/// Commands that pick one control or text match, where `JIFFSHOT_UNIQUE=1`
+/// turns "first match" into "fail when ambiguous".
+#[cfg(windows)]
+const SELECTING_COMMANDS: &[&str] = &[
+    "click",
+    "move",
+    "scroll",
+    "focus",
+    "invoke",
+    "set-value",
+    "select",
+    "toggle",
+    "expand",
+    "collapse",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -497,8 +689,10 @@ struct Globals {
 #[derive(Debug, PartialEq)]
 enum Action {
     Help(String),
+    Version,
     Sleep(u64),
     Run(PathBuf),
+    Session,
     Call {
         command: String,
         args: Map<String, Value>,
@@ -568,12 +762,29 @@ fn parse(words: &[String], cwd: &Path) -> Result<Action, Error> {
             return Ok(Action::Help(rest.first().cloned().unwrap_or_default()));
         }
         "--help-agent" => return Ok(Action::Help("agent".into())),
+        "version" | "--version" | "-V" => {
+            if !rest.is_empty() {
+                return Err(usage("version takes no arguments"));
+            }
+            return Ok(Action::Version);
+        }
+        flag if flag.starts_with('-') => {
+            return Err(usage(format!("unknown option {flag:?}; see --help")));
+        }
         "sleep" => {
             let ms = rest
                 .first()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| usage("sleep needs milliseconds"))?;
             return Ok(Action::Sleep(ms));
+        }
+        "session" => {
+            if !rest.is_empty() {
+                return Err(usage(
+                    "session takes no arguments; send JSON lines on stdin",
+                ));
+            }
+            return Ok(Action::Session);
         }
         "run" => {
             let [file] = rest else {
@@ -683,11 +894,25 @@ fn default_timeout(command: &str, args: &Map<String, Value>) -> Duration {
         args.get(k)
             .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
     };
+    // UI Automation work is bounded by deadline_ms (15 s by default).
+    let deadline = Duration::from_millis(ms("deadline_ms").unwrap_or(15_000.0) as u64);
     match command {
-        "wait.window" | "wait.text" => {
+        "wait.window" | "wait.text" | "wait.element" | "wait.focus" => {
             Duration::from_millis(ms("timeout_ms").unwrap_or(10_000.0) as u64)
                 + Duration::from_secs(15)
         }
+        "wait.stable" => {
+            Duration::from_millis(ms("timeout_ms").unwrap_or(15_000.0) as u64)
+                + Duration::from_secs(15)
+        }
+        "elements" | "invoke" | "set-value" | "toggle" | "expand" | "collapse" | "focused"
+        | "click" | "move" | "focus" | "scroll" | "ocr" => {
+            (deadline + Duration::from_secs(15)).max(Duration::from_secs(60))
+        }
+        // Selecting may expand a list, or step through a drop-down it cannot read.
+        "select" => (deadline + Duration::from_secs(45)).max(Duration::from_secs(60)),
+        "snapshot" => deadline + Duration::from_secs(60),
+        "ring.save" => Duration::from_secs(300),
         "capture.scroll" => {
             Duration::from_millis(ms("timeout_ms").unwrap_or(30_000.0) as u64)
                 + Duration::from_secs(15)
@@ -1010,7 +1235,76 @@ fn call(command: &str, mut args: Map<String, Value>, g: &Globals) -> Result<Valu
         &mut args,
         &std::env::current_dir().map_err(|e| usage(format!("current directory: {e}")))?,
     );
+    #[cfg(windows)]
+    let op_id = prepare_windows_call(command, &mut args, std::env::var_os("JIFFSHOT_UNIQUE"));
     let timeout = g.timeout.unwrap_or_else(|| default_timeout(command, &args));
+    let result = send(command, args, timeout, g);
+    #[cfg(windows)]
+    let result = result.map_err(|e| with_op_id(e, op_id));
+    result
+}
+
+/// Adds an `op_id` to input commands (returned so a lost reply can be
+/// traced) and, when `unique` is 1, asks selecting commands to fail on
+/// ambiguous matches.
+#[cfg(windows)]
+fn prepare_windows_call(
+    command: &str,
+    args: &mut Map<String, Value>,
+    unique: Option<std::ffi::OsString>,
+) -> Option<String> {
+    let names_one = ["element", "automation_id", "labeled_by", "text"]
+        .iter()
+        .any(|k| args.contains_key(*k));
+    if unique.is_some_and(|v| v == "1")
+        && SELECTING_COMMANDS.contains(&command)
+        && names_one
+        && !args.contains_key("nth")
+        && !args.contains_key("unique")
+    {
+        args.insert("unique".into(), json!(true));
+    }
+    if !INPUT_COMMANDS.contains(&command) {
+        return None;
+    }
+    if let Some(Value::String(id)) = args.get("op_id") {
+        return Some(id.clone());
+    }
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let id = format!(
+        "cli-{}-{stamp}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    args.insert("op_id".into(), json!(id));
+    Some(id)
+}
+
+/// When an input command's reply was lost, says how to learn what happened.
+#[cfg(windows)]
+fn with_op_id(e: Error, op_id: Option<String>) -> Error {
+    match op_id {
+        Some(id)
+            if matches!(e.code, ErrorCode::Timeout | ErrorCode::Transport)
+                && e.details.is_none() =>
+        {
+            let hint = format!("the input may have been sent; run `jiffshot-cli outcome {id}`");
+            e.with_details(json!({ "op_id": id, "hint": hint }))
+        }
+        _ => e,
+    }
+}
+
+fn send(
+    command: &str,
+    args: Map<String, Value>,
+    timeout: Duration,
+    g: &Globals,
+) -> Result<Value, Error> {
     let args = Value::Object(args);
     match jiffshot_control::call(command, args.clone(), timeout) {
         Err(e) if e.code == ErrorCode::Unavailable && command == "quit" => {
@@ -1103,7 +1397,11 @@ fn bound_step(
     (entry, error)
 }
 fn error_json(e: &Error) -> Value {
-    json!({ "code": e.code.as_str(), "message": e.message })
+    let mut out = json!({ "code": e.code.as_str(), "message": e.message });
+    if let Some(details) = &e.details {
+        out["details"] = details.clone();
+    }
+    out
 }
 
 /// Parses a script step's `argv` exactly like a command line: its global
@@ -1171,9 +1469,14 @@ fn run_step(step: &Value, g: &Globals, cwd: &Path) -> (Value, Option<Error>) {
                 std::thread::sleep(Duration::from_millis(ms));
                 Ok(("sleep".into(), json!({ "slept_ms": ms })))
             }
-            Action::Help(_) | Action::Run(_) => {
-                Err((String::new(), usage("help and run cannot be script steps")))
-            }
+            Action::Version => Ok((
+                "version".into(),
+                json!({ "version": env!("CARGO_PKG_VERSION") }),
+            )),
+            Action::Help(_) | Action::Run(_) | Action::Session => Err((
+                String::new(),
+                usage("help, run and session cannot be script steps"),
+            )),
         }
     })();
     let ms = started.elapsed().as_millis() as u64;
@@ -1278,6 +1581,78 @@ fn run(file: &Path, g: &Globals, cwd: &Path) -> Result<(Value, Option<Error>), E
     Ok((summary, first_error))
 }
 
+/// Fills a command's text from stdin for `--stdin` (one trailing newline is
+/// dropped), so secrets never appear on a command line.
+fn stdin_text(
+    command: &str,
+    args: &mut Map<String, Value>,
+    read: impl FnOnce() -> std::io::Result<String>,
+) -> Result<(), Error> {
+    match args.remove("stdin") {
+        None | Some(Value::Bool(false)) => return Ok(()),
+        Some(_) => {}
+    }
+    let key = STDIN_TEXT
+        .iter()
+        .find(|(c, _)| *c == command)
+        .map(|(_, k)| *k)
+        .ok_or_else(|| usage(format!("--stdin does not apply to {command}")))?;
+    if args.contains_key(key) {
+        return Err(usage(format!(
+            "give the {key} either on the command line or with --stdin, not both"
+        )));
+    }
+    let mut text = read().map_err(|e| usage(format!("cannot read stdin: {e}")))?;
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    args.insert(key.into(), json!(text));
+    Ok(())
+}
+
+/// A long-lived session: one JSON request per stdin line (a script step:
+/// command and args, argv, or sleep_ms, plus an optional id echoed back), one
+/// JSON reply per stdout line, flushed at once. Ends at end of input.
+fn session(g: &Globals, cwd: &Path) {
+    use std::io::{BufRead, Write};
+    let mut bindings = Map::new();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for (number, line) in stdin.lock().lines().enumerate() {
+        let Ok(line) = line else { break };
+        // Windows PowerShell may start piped text with a byte order mark.
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut entry = match serde_json::from_str::<Value>(line) {
+            Ok(step @ Value::Object(_)) => {
+                let (mut entry, _) = bound_step(&step, &mut bindings, g, cwd);
+                if let Some(id) = step.get("id") {
+                    entry["id"] = id.clone();
+                }
+                entry
+            }
+            _ => {
+                let e = usage("each line must be a JSON object (a script step)");
+                json!({ "ok": false, "error": error_json(&e), "ms": 0 })
+            }
+        };
+        // Every reply says which input line it answers; stop cleanly if stdout closes.
+        entry["line"] = json!(number + 1);
+        if serde_json::to_writer(&mut out, &entry).is_err()
+            || writeln!(out).is_err()
+            || out.flush().is_err()
+        {
+            break;
+        }
+    }
+}
+
 fn print(value: &Value, pretty: bool) {
     let text = if pretty {
         serde_json::to_string_pretty(value)
@@ -1322,6 +1697,7 @@ pub(super) fn main() -> ExitCode {
             );
             return ExitCode::SUCCESS;
         }
+        Action::Version => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         Action::Sleep(ms) => {
             std::thread::sleep(Duration::from_millis(ms));
             Ok(json!({ "slept_ms": ms }))
@@ -1332,9 +1708,18 @@ pub(super) fn main() -> ExitCode {
             Ok((report, Some(e))) => Err((e, report)),
             Err(e) => Err((e, Value::Null)),
         },
+        Action::Session => {
+            session(&g, &cwd);
+            return ExitCode::SUCCESS;
+        }
         Action::Call { command, mut args } => {
             args.extend(extra);
-            call(&command, args, &g).map_err(|e| (e, Value::Null))
+            match stdin_text(&command, &mut args, || {
+                std::io::read_to_string(std::io::stdin())
+            }) {
+                Ok(()) => call(&command, args, &g).map_err(|e| (e, Value::Null)),
+                Err(e) => Err((e, Value::Null)),
+            }
         }
     };
 
@@ -1358,6 +1743,94 @@ pub(super) fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_control_commands() {
+        let cwd = Path::new(".");
+        let Action::Call { command, args } = parse(
+            &words("set-value Server 01 --title App --labeled-by Name --unique"),
+            cwd,
+        )
+        .unwrap() else {
+            panic!("not a call")
+        };
+        assert_eq!(command, "set-value");
+        assert_eq!(args["value"], "Server 01");
+        assert_eq!(args["labeled_by"], "Name");
+        assert_eq!(args["unique"], true);
+        let Action::Call { command, args } =
+            parse(&words("clipboard set hello --private"), cwd).unwrap()
+        else {
+            panic!("not a call")
+        };
+        assert_eq!(command, "clipboard.set");
+        assert_eq!(args["text"], "hello");
+        assert_eq!(args["private"], true);
+        let Action::Call { command, args } = parse(
+            &words("wait focus --automation-id Password --title-exact"),
+            cwd,
+        )
+        .unwrap() else {
+            panic!("not a call")
+        };
+        assert_eq!(command, "wait.focus");
+        assert_eq!(args["automation_id"], "Password");
+        assert_eq!(args["title_exact"], true);
+        assert_eq!(parse(&words("session"), cwd).unwrap(), Action::Session);
+        assert!(parse(&words("session extra"), cwd).is_err());
+        assert_eq!(parse(&words("--version"), cwd).unwrap(), Action::Version);
+        assert_eq!(parse(&words("-V"), cwd).unwrap(), Action::Version);
+        assert_eq!(parse(&words("version"), cwd).unwrap(), Action::Version);
+        assert!(parse(&words("--unknown-flag"), cwd).is_err());
+    }
+
+    #[test]
+    fn stdin_fills_the_text_and_drops_one_newline() {
+        let mut args = Map::new();
+        args.insert("stdin".into(), json!(true));
+        stdin_text("set-value", &mut args, || Ok("s3cret\r\n".into())).unwrap();
+        assert_eq!(args.get("stdin"), None);
+        assert_eq!(args["value"], "s3cret");
+        let mut args = Map::new();
+        args.insert("stdin".into(), json!(true));
+        stdin_text("type", &mut args, || Ok("a\n\n".into())).unwrap();
+        assert_eq!(args["text"], "a\n");
+        let mut args = Map::new();
+        args.insert("stdin".into(), json!(true));
+        args.insert("text".into(), json!("x"));
+        assert!(stdin_text("type", &mut args, || Ok(String::new())).is_err());
+        let mut args = Map::new();
+        args.insert("stdin".into(), json!(true));
+        assert!(stdin_text("click", &mut args, || Ok(String::new())).is_err());
+        let mut args = Map::new();
+        stdin_text("type", &mut args, || panic!("stdin read without --stdin")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn input_commands_get_an_op_id_and_unique_is_opt_in() {
+        let mut args = Map::new();
+        args.insert("element".into(), json!("OK"));
+        let id = prepare_windows_call("invoke", &mut args, Some("1".into())).unwrap();
+        assert_eq!(args["op_id"], id.as_str());
+        assert_eq!(args["unique"], true);
+        let mut args = Map::new();
+        args.insert("element".into(), json!("OK"));
+        args.insert("nth".into(), json!(2));
+        prepare_windows_call("click", &mut args, Some("1".into()));
+        assert!(!args.contains_key("unique"));
+        let mut args = Map::new();
+        args.insert("element".into(), json!("OK"));
+        prepare_windows_call("click", &mut args, None);
+        assert!(!args.contains_key("unique"));
+        let mut args = Map::new();
+        assert_eq!(prepare_windows_call("elements", &mut args, None), None);
+        assert!(args.is_empty());
+        let lost = with_op_id(Error::new(ErrorCode::Timeout, "slow"), Some("x".into()));
+        assert_eq!(lost.details.unwrap()["op_id"], "x");
+        let failed = with_op_id(Error::new(ErrorCode::NotFound, "no"), Some("x".into()));
+        assert!(failed.details.is_none());
+    }
 
     #[test]
     fn parses_theme_reload_and_status_commands() {
