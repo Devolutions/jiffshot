@@ -447,13 +447,33 @@ pub fn find_all(
     .unwrap_or_else(|| Err(worker::stuck("looking for a control", limit)))
 }
 
-/// The control the selector picks, for pointer actions.
+/// The control the selector picks, without filtering containers (for
+/// `--within-element` OCR areas).
 pub fn locate(sel: Selector, limit: Duration) -> Result<Node, Error> {
     let deadline = Instant::now() + limit;
     worker::on_worker(
         limit,
         true,
-        move |ctx, cancel| search::resolve(ctx, &sel, deadline, cancel).map(|(n, _)| n),
+        move |ctx, cancel| {
+            search::resolve(ctx, &sel, deadline, cancel, search::Preference::Any).map(|(n, _)| n)
+        },
+        Err,
+    )
+    .unwrap_or_else(|| Err(worker::stuck("looking for a control", limit)))
+}
+
+/// The control the selector picks for pointer actions (`click`, `move`,
+/// `scroll`), preferring interactive controls over passive containers that
+/// share the same name (such as a workspace pane titled after the active item).
+pub fn locate_clickable(sel: Selector, limit: Duration) -> Result<Node, Error> {
+    let deadline = Instant::now() + limit;
+    worker::on_worker(
+        limit,
+        true,
+        move |ctx, cancel| {
+            search::resolve(ctx, &sel, deadline, cancel, search::Preference::Interactive)
+                .map(|(n, _)| n)
+        },
         Err,
     )
     .unwrap_or_else(|| Err(worker::stuck("looking for a control", limit)))
@@ -483,20 +503,26 @@ pub fn act(sel: Selector, action: Action, limit: Duration, wait: Duration) -> Re
         op: journal::current(),
         retry_searches: true,
         job: Box::new(move |ctx| {
-            let result = search::resolve_for(ctx, &sel, find_deadline, &job_cancel, Some(&action))
-                .and_then(|(node, element)| {
-                    let _ = tx.send(Message::Found(Box::new(node.clone())));
-                    let action_deadline = Instant::now() + wait;
-                    actions::perform(
-                        ctx,
-                        &sel,
-                        &node,
-                        &element,
-                        &action,
-                        action_deadline,
-                        &job_cancel,
-                    )
-                });
+            let result = search::resolve_for(
+                ctx,
+                &sel,
+                find_deadline,
+                &job_cancel,
+                search::Preference::Action(&action),
+            )
+            .and_then(|(node, element)| {
+                let _ = tx.send(Message::Found(Box::new(node.clone())));
+                let action_deadline = Instant::now() + wait;
+                actions::perform(
+                    ctx,
+                    &sel,
+                    &node,
+                    &element,
+                    &action,
+                    action_deadline,
+                    &job_cancel,
+                )
+            });
             let _ = tx.send(Message::Done(result));
         }),
     };
@@ -608,6 +634,58 @@ mod tests {
         search::sort_reading_order(&mut items);
         let order: Vec<&str> = items.iter().map(|(n, _)| n.name.as_str()).collect();
         assert_eq!(order, vec!["TopLeft", "TopRight", "BottomRight", "Off"]);
+    }
+
+    #[test]
+    fn clickable_preference_picks_interactive_control_over_passive_workspace() {
+        let mut workspace = node(
+            "AWS Production",
+            UIA_CustomControlTypeId.0,
+            Rect::new(690, 129, 870, 766),
+        );
+        workspace.control_type = "workspace".into();
+        workspace.patterns = vec!["legacy"];
+        let mut row = node(
+            "AWS Production",
+            UIA_TreeItemControlTypeId.0,
+            Rect::new(400, 399, 289, 22),
+        );
+        row.control_type = "tree item".into();
+        row.patterns = vec!["select", "expand", "legacy"];
+        let mut found = vec![(workspace.clone(), 0), (row.clone(), 1)];
+        search::sort_reading_order(&mut found);
+        // Reading order alone puts the giant workspace (y=129) before the row (y=399).
+        assert_eq!(found[0].0.control_type, "workspace");
+
+        let sel = Selector::default();
+        let narrowed =
+            search::apply_preference(found.clone(), &sel, &search::Preference::Interactive);
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0].0.control_type, "tree item");
+
+        // Explicit --type or --nth bypasses interactive narrowing.
+        let typed = Selector {
+            control_type: Some("workspace".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            search::apply_preference(found.clone(), &typed, &search::Preference::Interactive).len(),
+            2
+        );
+        let indexed = Selector {
+            nth: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            search::apply_preference(found.clone(), &indexed, &search::Preference::Interactive)
+                .len(),
+            2
+        );
+        // `--within-element` (`Preference::Any`) keeps containers untouched.
+        assert_eq!(
+            search::apply_preference(found, &sel, &search::Preference::Any).len(),
+            2
+        );
     }
 
     #[test]

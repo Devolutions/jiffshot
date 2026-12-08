@@ -2037,7 +2037,7 @@ fn locate(a: &Args) -> Result<((i32, i32), Value), Error> {
     if names_control(a) {
         let window = element_window(a, true)?;
         let sel = selector(a, &window)?;
-        let node = uia::locate(sel, uia_deadline(a)?)?;
+        let node = uia::locate_clickable(sel, uia_deadline(a)?)?;
         return Ok((shift(node.center)?, json!({ "element": node })));
     }
     Err(invalid(
@@ -2349,18 +2349,28 @@ fn elements(a: &Args) -> Reply {
     } else {
         max.saturating_mul(4)
     };
-    // A label, container, exact automation_id, or control type (without
-    // max_depth) uses the selector's direct UIA lookup instead of walking
-    // every control.
+    // A label, container, exact automation_id, control type, or name filter
+    // (without max_depth) uses the selector's fast UIA lookup instead of
+    // walking the full tree with Detail::Full. Keep `sel.name = None` only when
+    // Default-mode exact-over-substring selection could be skewed by a
+    // post-filter (`state` or `interactive`).
+    let pass_name_to_selector = name.is_some()
+        && (name.as_ref().is_some_and(|m| m.mode != Mode::Default)
+            || (state.is_none() && !interactive));
     let use_selector = a.has("labeled_by")
         || a.has("within")
         || (max_depth == usize::MAX
-            && (automation_id.as_deref().is_some_and(|id| !id.is_empty())
+            && (pass_name_to_selector
+                || automation_id.as_deref().is_some_and(|id| !id.is_empty())
                 || control_type.as_deref().is_some_and(|t| !t.trim().is_empty())));
     let listing = if use_selector {
         let mut sel = selector(a, &window)?;
-        sel.name = None;
-        sel.include_offscreen = true;
+        sel.name = if pass_name_to_selector {
+            name.clone()
+        } else {
+            None
+        };
+        sel.include_offscreen = include_offscreen;
         let (nodes, partial) = uia::find_all(Arc::new(sel), uia_deadline(a)?)?;
         uia::Listing {
             nodes,
@@ -2370,13 +2380,16 @@ fn elements(a: &Args) -> Reply {
     } else {
         uia::list(window.hwnd, max_depth, uia_deadline(a)?, budget)?
     };
+    let desktop = screen::virtual_screen();
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<uia::Node> = listing
         .nodes
         .into_iter()
-        // Virtualized rows can sit thousands of pixels outside the window
-        // without being flagged offscreen.
-        .filter(|n| include_offscreen || (n.visible() && n.rect.intersect(window.rect).is_some()))
+        // Virtualized rows can sit thousands of pixels off-screen without being
+        // flagged offscreen; clip to the virtual desktop rather than `window.rect`
+        // so context menus, dropdown popups, and owned dialogs extending past
+        // the window frame remain visible.
+        .filter(|n| include_offscreen || (n.visible() && n.rect.intersect(desktop).is_some()))
         .filter(|n| {
             automation_id
                 .as_ref()

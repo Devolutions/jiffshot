@@ -487,14 +487,61 @@ pub fn matches(
     })
 }
 
+/// How `resolve_for` narrows multiple matches before `pick_one`.
+pub(super) enum Preference<'a> {
+    /// Any matching control (e.g. `--within-element`, which targets containers).
+    Any,
+    /// Prefer interactive controls over passive containers (used by pointer
+    /// `click`, `move`, `scroll` when `--type` and `--nth` are not explicit).
+    Interactive,
+    /// Prefer controls that support a specific UI Automation pattern action.
+    Action(&'a Action),
+}
+
 /// The one control the selector picks.
 pub fn resolve(
     ctx: &Ctx,
     sel: &Selector,
     deadline: Instant,
     cancel: &AtomicBool,
+    pref: Preference<'_>,
 ) -> Result<(Node, IUIAutomationElement), Error> {
-    resolve_for(ctx, sel, deadline, cancel, None)
+    resolve_for(ctx, sel, deadline, cancel, pref)
+}
+
+/// Filters `found` according to `pref` when more than one control matched,
+/// falling back to the full list if none match the preference.
+pub(super) fn apply_preference<T: Clone>(
+    found: Vec<(Node, T)>,
+    sel: &Selector,
+    pref: &Preference<'_>,
+) -> Vec<(Node, T)> {
+    if found.len() <= 1 {
+        return found;
+    }
+    let narrowed: Vec<_> = match pref {
+        Preference::Any => return found,
+        Preference::Interactive => {
+            if sel.control_type.is_some() || sel.nth.is_some() {
+                return found;
+            }
+            found
+                .iter()
+                .filter(|(n, _)| crate::control::marks::interactive(n))
+                .cloned()
+                .collect()
+        }
+        Preference::Action(action) => found
+            .iter()
+            .filter(|(n, _)| capable(n, action))
+            .cloned()
+            .collect(),
+    };
+    if narrowed.is_empty() {
+        found
+    } else {
+        narrowed
+    }
 }
 
 /// Whether `node` can take `action` directly (filters out non-interactive
@@ -522,29 +569,19 @@ pub(super) fn capable(node: &Node, action: &Action) -> bool {
     }
 }
 
-/// The control the selector picks for `action`: among several matches sharing
-/// an automation id (a wrapper and the field inside it), prefers those that
-/// support the action. A label naming several fields is ambiguous unless `nth`
-/// selects one.
+/// The control the selector picks for `pref`: among several matches (e.g. a
+/// passive workspace/wrapper and an interactive control sharing a name or
+/// automation id), prefers those matching `pref`. A label naming several
+/// fields is ambiguous unless `nth` selects one.
 pub(super) fn resolve_for(
     ctx: &Ctx,
     sel: &Selector,
     deadline: Instant,
     cancel: &AtomicBool,
-    action: Option<&Action>,
+    pref: Preference<'_>,
 ) -> Result<(Node, IUIAutomationElement), Error> {
     let mut m = matches(ctx, sel, deadline, cancel)?;
-    if let (Some(action), true) = (action, m.found.len() > 1) {
-        let able: Vec<_> = m
-            .found
-            .iter()
-            .filter(|(n, _)| capable(n, action))
-            .cloned()
-            .collect();
-        if !able.is_empty() {
-            m.found = able;
-        }
-    }
+    m.found = apply_preference(m.found, sel, &pref);
     let what = sel.describe();
     let unique = sel.unique || sel.labeled_by.is_some();
     match pick_one(m.found, sel.nth, unique, &what, &m.seen) {
