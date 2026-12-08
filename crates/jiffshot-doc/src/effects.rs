@@ -6,7 +6,7 @@ use crate::color::Rgba;
 use crate::document::Document;
 use crate::geom::IRect;
 use crate::raster;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, PixmapPaint, PremultipliedColorU8, Transform};
 
 /// The look of an [`Effect::Edges`] border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +227,26 @@ fn profile(style: EdgeStyle, i: u32, depth: f32, seed: u32) -> f32 {
     }
 }
 
+/// Clears the pixels `cut(x, y)` selects among those less than `band`
+/// pixels from an edge: the edge effects cut no deeper than their depth.
+fn clear_near_edges(pm: &mut Pixmap, band: u32, cut: impl Fn(u32, u32) -> bool) {
+    let (w, h) = (pm.width(), pm.height());
+    for (y, row) in pm.pixels_mut().chunks_exact_mut(w as usize).enumerate() {
+        let y = y as u32;
+        let mut check = |x: u32| {
+            if cut(x, y) {
+                row[x as usize] = PremultipliedColorU8::TRANSPARENT;
+            }
+        };
+        if y < band || h - 1 - y < band {
+            (0..w).for_each(&mut check);
+        } else {
+            (0..band.min(w)).for_each(&mut check);
+            (w.saturating_sub(band).max(band)..w).for_each(&mut check);
+        }
+    }
+}
+
 /// Bilinear sample at a fractional position, as a straight color. Pixels
 /// are mixed premultiplied so transparent neighbors do not darken it.
 fn sample(pm: &Pixmap, x: f32, y: f32) -> Rgba {
@@ -327,8 +347,10 @@ pub fn apply(doc: &mut Document, effect: Effect) -> bool {
                 return false;
             };
             let (Some(nw), Some(nh)) = (
-                w.checked_add(margin).and_then(|width| width.checked_add(size)),
-                h.checked_add(margin).and_then(|height| height.checked_add(size)),
+                w.checked_add(margin)
+                    .and_then(|width| width.checked_add(size)),
+                h.checked_add(margin)
+                    .and_then(|height| height.checked_add(size)),
             ) else {
                 return false;
             };
@@ -338,39 +360,43 @@ pub fn apply(doc: &mut Document, effect: Effect) -> bool {
             let Some(mut out) = Pixmap::new(nw, nh) else {
                 return false;
             };
-            let Some(mut shadow) = Pixmap::new(nw, nh) else {
-                return false;
-            };
-            for (i, p) in doc.background().pixels().iter().enumerate() {
-                let (x, y) = (
-                    (i as u32 % w) + margin / 2 + size,
-                    (i as u32 / w) + margin / 2 + size,
-                );
-                raster::set_pixel(
-                    &mut shadow,
-                    x as i32,
-                    y as i32,
-                    Rgba::BLACK.with_alpha((p.alpha() as f32 * 0.55) as u8),
+            // The shadow is black, so only its alpha is built and blurred.
+            let (cols, at) = (nw as usize, (margin / 2 + size) as usize);
+            let mut mask = vec![0u8; cols * nh as usize];
+            let shade: Vec<u8> = (0..=255u8).map(|a| (a as f32 * 0.55) as u8).collect();
+            for (y, row) in doc
+                .background()
+                .pixels()
+                .chunks_exact(w as usize)
+                .enumerate()
+            {
+                let line = &mut mask[(y + at) * cols + at..][..row.len()];
+                for (m, p) in line.iter_mut().zip(row) {
+                    *m = shade[p.alpha() as usize];
+                }
+            }
+            raster::blur_alpha(&mut mask, cols, nh as usize, blur);
+            for (p, a) in out.pixels_mut().iter_mut().zip(&mask) {
+                *p = PremultipliedColorU8::from_rgba(0, 0, 0, *a).expect("black under any alpha");
+            }
+            let off = (margin / 2) as i32;
+            let image = doc.background();
+            if image.pixels().iter().all(|p| p.alpha() == 255) {
+                // An opaque image covers the shadow: drawing it is a copy.
+                let (cols, off) = (cols, off as usize);
+                for (y, row) in image.pixels().chunks_exact(w as usize).enumerate() {
+                    out.pixels_mut()[(y + off) * cols + off..][..row.len()].copy_from_slice(row);
+                }
+            } else {
+                out.draw_pixmap(
+                    off,
+                    off,
+                    image.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
                 );
             }
-            raster::blur_area(&mut shadow, IRect::of_size(nw, nh), blur);
-            out.draw_pixmap(
-                0,
-                0,
-                shadow.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
-            let off = (margin / 2) as i32;
-            out.draw_pixmap(
-                off,
-                off,
-                doc.background().as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
             doc.set_background(out);
             doc.translate_objects(off as f32, off as f32);
         }
@@ -392,17 +418,13 @@ pub fn apply(doc: &mut Document, effect: Effect) -> bool {
             let bottoms: Vec<f32> = (0..w).map(|x| profile(x / 3, 2)).collect();
             let lefts: Vec<f32> = (0..h).map(|y| profile(y / 3, 3)).collect();
             let rights: Vec<f32> = (0..h).map(|y| profile(y / 3, 4)).collect();
-            for y in 0..h {
-                for x in 0..w {
-                    let inside = (y as f32) >= tops[x as usize]
-                        && ((h - 1 - y) as f32) >= bottoms[x as usize]
-                        && (x as f32) >= lefts[y as usize]
-                        && ((w - 1 - x) as f32) >= rights[y as usize];
-                    if !inside {
-                        raster::set_pixel(pm, x as i32, y as i32, Rgba::TRANSPARENT);
-                    }
-                }
-            }
+            clear_near_edges(pm, d as u32, |x, y| {
+                let inside = (y as f32) >= tops[x as usize]
+                    && ((h - 1 - y) as f32) >= bottoms[x as usize]
+                    && (x as f32) >= lefts[y as usize]
+                    && ((w - 1 - x) as f32) >= rights[y as usize];
+                !inside
+            });
         }
         Effect::Edges {
             style,
@@ -412,43 +434,48 @@ pub fn apply(doc: &mut Document, effect: Effect) -> bool {
             let (w, h) = doc.size();
             let d = depth.min(w / 4).min(h / 4).max(2) as f32;
             let pm = doc.background_mut();
-            for y in 0..h {
-                for x in 0..w {
-                    let cut = (sides[0] && (y as f32) < d * profile(style, x, d, 1))
-                        || (sides[1] && ((w - 1 - x) as f32) < d * profile(style, y, d, 2))
-                        || (sides[2] && ((h - 1 - y) as f32) < d * profile(style, x, d, 3))
-                        || (sides[3] && (x as f32) < d * profile(style, y, d, 4));
-                    if cut {
-                        raster::set_pixel(pm, x as i32, y as i32, Rgba::TRANSPARENT);
-                    }
-                }
-            }
+            // Each side's profile once per column or row, not per pixel.
+            let along = |n: u32, seed: u32| -> Vec<f32> {
+                (0..n).map(|i| d * profile(style, i, d, seed)).collect()
+            };
+            let (tops, rights) = (along(w, 1), along(h, 2));
+            let (bottoms, lefts) = (along(w, 3), along(h, 4));
+            clear_near_edges(pm, d as u32, |x, y| {
+                (sides[0] && (y as f32) < tops[x as usize])
+                    || (sides[1] && ((w - 1 - x) as f32) < rights[y as usize])
+                    || (sides[2] && ((h - 1 - y) as f32) < bottoms[x as usize])
+                    || (sides[3] && (x as f32) < lefts[y as usize])
+            });
         }
         Effect::Perspective { amount, tilt } => {
             let (w, h) = doc.size();
-            let src = doc.background().clone();
+            let src = doc.background();
             let Some(mut out) = Pixmap::new(w, h) else {
                 return false;
             };
             let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-            for y in 0..h {
-                for x in 0..w {
-                    // How much the line through this pixel is squeezed.
-                    let f = if tilt {
-                        1.0 - amount * (1.0 - y as f32 / h as f32)
-                    } else {
-                        1.0 - amount * (x as f32 / w as f32)
-                    };
-                    let (sx, sy) = if tilt {
-                        ((x as f32 - cx) / f + cx, y as f32)
-                    } else {
-                        (x as f32, (y as f32 - cy) / f + cy)
-                    };
-                    if sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f32 && sy <= (h - 1) as f32 {
-                        raster::set_pixel(&mut out, x as i32, y as i32, sample(&src, sx, sy));
+            // Each output row reads only the source: rows run in bands.
+            raster::for_bands(out.pixels_mut(), w as usize, |first, band| {
+                for (k, row) in band.chunks_exact_mut(w as usize).enumerate() {
+                    let y = (first + k) as u32;
+                    for (x, pixel) in (0..w).zip(row.iter_mut()) {
+                        // How much the line through this pixel is squeezed.
+                        let f = if tilt {
+                            1.0 - amount * (1.0 - y as f32 / h as f32)
+                        } else {
+                            1.0 - amount * (x as f32 / w as f32)
+                        };
+                        let (sx, sy) = if tilt {
+                            ((x as f32 - cx) / f + cx, y as f32)
+                        } else {
+                            (x as f32, (y as f32 - cy) / f + cy)
+                        };
+                        if sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f32 && sy <= (h - 1) as f32 {
+                            *pixel = sample(src, sx, sy).premultiplied();
+                        }
                     }
                 }
-            }
+            });
             doc.set_background(out);
         }
         Effect::PageCurl => {
@@ -897,6 +924,141 @@ fn clipped_band(origin: i32, extent: i32, total: i32) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perspective_in_bands_matches_a_pixel_by_pixel_pass() {
+        let (w, h) = (420u32, 260u32);
+        let mut image = Pixmap::new(w, h).unwrap();
+        for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((i as u32 % w) as u8, (i as u32 / w) as u8);
+            *p = Rgba::new(x, y, x ^ y, 255 - (x / 2)).premultiplied();
+        }
+        for tilt in [false, true] {
+            let amount = 0.18;
+            let mut expected = Pixmap::new(w, h).unwrap();
+            let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+            for y in 0..h {
+                for x in 0..w {
+                    let f = if tilt {
+                        1.0 - amount * (1.0 - y as f32 / h as f32)
+                    } else {
+                        1.0 - amount * (x as f32 / w as f32)
+                    };
+                    let (sx, sy) = if tilt {
+                        ((x as f32 - cx) / f + cx, y as f32)
+                    } else {
+                        (x as f32, (y as f32 - cy) / f + cy)
+                    };
+                    if sx >= 0.0 && sy >= 0.0 && sx <= (w - 1) as f32 && sy <= (h - 1) as f32 {
+                        raster::set_pixel(
+                            &mut expected,
+                            x as i32,
+                            y as i32,
+                            sample(&image, sx, sy),
+                        );
+                    }
+                }
+            }
+            let mut doc = Document::new(image.clone());
+            assert!(apply(&mut doc, Effect::Perspective { amount, tilt }));
+            assert!(doc.background().data() == expected.data(), "tilt {tilt}");
+        }
+    }
+
+    #[test]
+    fn edges_cut_the_pixels_a_per_pixel_check_cuts() {
+        let (w, h) = (131u32, 77u32);
+        for (depth, style, sides) in [
+            (16, EdgeStyle::Torn, [false, false, true, false]),
+            (10, EdgeStyle::Sawtooth, [true; 4]),
+            (10, EdgeStyle::Wave, [true; 4]),
+            (90, EdgeStyle::Wave, [true, false, true, true]),
+        ] {
+            let mut doc = Document::blank(w, h, Rgba::rgb(10, 200, 30));
+            let mut expected = doc.background().clone();
+            let d = depth.min(w / 4).min(h / 4).max(2) as f32;
+            for y in 0..h {
+                for x in 0..w {
+                    let cut = (sides[0] && (y as f32) < d * profile(style, x, d, 1))
+                        || (sides[1] && ((w - 1 - x) as f32) < d * profile(style, y, d, 2))
+                        || (sides[2] && ((h - 1 - y) as f32) < d * profile(style, x, d, 3))
+                        || (sides[3] && (x as f32) < d * profile(style, y, d, 4));
+                    if cut {
+                        raster::set_pixel(&mut expected, x as i32, y as i32, Rgba::TRANSPARENT);
+                    }
+                }
+            }
+            assert!(apply(
+                &mut doc,
+                Effect::Edges {
+                    style,
+                    depth,
+                    sides
+                }
+            ));
+            assert!(doc.background().data() == expected.data(), "{style:?}");
+        }
+        // The torn edge cuts the same jagged outline on every side.
+        let mut doc = Document::blank(w, h, Rgba::rgb(10, 200, 30));
+        assert!(apply(&mut doc, Effect::TornEdge { depth: 14 }));
+        let clear = |x: i32, y: i32| raster::pixel(doc.background(), x, y).a == 0;
+        assert!(clear(0, 0) && clear(130, 76) && !clear(65, 38));
+        assert!(
+            !clear(65, 14) && !clear(14, 38),
+            "nothing deeper than the depth is cut"
+        );
+    }
+
+    #[test]
+    fn shadow_matches_the_full_color_shadow_it_replaces() {
+        // A translucent, uneven image wide enough to blur in bands.
+        for translucent in [true, false] {
+            let mut image = Pixmap::new(420, 260).unwrap();
+            for (i, p) in image.pixels_mut().iter_mut().enumerate() {
+                let (x, y) = ((i % 420) as u32, (i / 420) as u32);
+                let alpha = if translucent && (x / 30 + y / 20) % 3 == 0 {
+                    120
+                } else {
+                    255
+                };
+                *p = Rgba::new((x % 256) as u8, (y % 256) as u8, 90, alpha).premultiplied();
+            }
+            shadow_matches_for(image);
+        }
+    }
+
+    fn shadow_matches_for(image: Pixmap) {
+        let size = 14;
+        let (w, h) = (image.width(), image.height());
+        let (blur, margin) = (size / 2 + 1, (size / 2 + 1) * 2);
+        let (nw, nh) = (w + margin + size, h + margin + size);
+        let mut shadow = Pixmap::new(nw, nh).unwrap();
+        for (i, p) in image.pixels().iter().enumerate() {
+            raster::set_pixel(
+                &mut shadow,
+                (i as u32 % w + margin / 2 + size) as i32,
+                (i as u32 / w + margin / 2 + size) as i32,
+                Rgba::BLACK.with_alpha((p.alpha() as f32 * 0.55) as u8),
+            );
+        }
+        raster::blur_area(&mut shadow, IRect::of_size(nw, nh), blur);
+        let mut expected = Pixmap::new(nw, nh).unwrap();
+        let paint = PixmapPaint::default();
+        expected.draw_pixmap(0, 0, shadow.as_ref(), &paint, Transform::identity(), None);
+        let off = (margin / 2) as i32;
+        expected.draw_pixmap(
+            off,
+            off,
+            image.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+
+        let mut doc = Document::new(image);
+        assert!(apply(&mut doc, Effect::Shadow { size }));
+        assert!(doc.background().data() == expected.data());
+    }
 
     #[test]
     fn canvas_expanding_effects_respect_document_size_limits() {
