@@ -910,7 +910,19 @@ impl Library {
 
     /// Captures in the library (images and recordings), newest first.
     pub fn recent(&self, limit: usize) -> Vec<PathBuf> {
-        let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        self.recent_with_times(limit)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// [`Library::recent`] with each file's modification time.
+    ///
+    /// Types and times come with the directory listing (free on Windows),
+    /// and only recordings that make the cut are opened to check that they
+    /// are complete.
+    pub fn recent_with_times(&self, limit: usize) -> Vec<(PathBuf, std::time::SystemTime)> {
+        let mut items: Vec<Candidate> = Vec::new();
         for entry in std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
@@ -922,28 +934,29 @@ impl Library {
                 // `.jiffshot-recording-*`) and hidden temporary files.
                 continue;
             }
-            let path = entry.path();
-            if path.is_dir() {
-                for child in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                    Self::collect_recent_file(&child.path(), &mut items);
+            if is_dir(&entry) {
+                for child in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                    Self::collect_recent_file(&child, &mut items);
                 }
             } else {
-                Self::collect_recent_file(&path, &mut items);
+                Self::collect_recent_file(&entry, &mut items);
             }
         }
-        items.sort_by_key(|a| std::cmp::Reverse(a.0));
+        items.sort_by_key(|a| std::cmp::Reverse(a.modified));
         items
             .into_iter()
+            .filter(|item| !item.is_mp4 || crate::media::mp4::has_moov_atom(&item.path))
             .take(limit)
-            .map(|(_, path)| path)
+            .map(|item| (item.path, item.modified))
             .collect()
     }
 
-    fn collect_recent_file(path: &Path, items: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+    fn collect_recent_file(entry: &std::fs::DirEntry, items: &mut Vec<Candidate>) {
+        let path = entry.path();
         let Some(name) = path.file_name() else {
             return;
         };
-        if name.to_string_lossy().starts_with('.') || is_companion_image(path) {
+        if name.to_string_lossy().starts_with('.') || is_companion_image(&path) {
             return;
         }
         let is_mp4 = path
@@ -955,18 +968,41 @@ impl Library {
         if !is_png && !is_mp4 {
             return;
         }
-        let Ok(metadata) = std::fs::metadata(path) else {
+        // Like `fs::metadata`, follows a link to the file it names.
+        let metadata = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => std::fs::metadata(&path),
+            _ => entry.metadata(),
+        };
+        let Ok(metadata) = metadata else {
             return;
         };
         if !metadata.is_file() {
             return;
         }
-        if is_mp4 && !crate::media::mp4::has_moov_atom(path) {
-            return;
-        }
         if let Ok(modified) = metadata.modified() {
-            items.push((modified, path.to_path_buf()));
+            items.push(Candidate {
+                modified,
+                path,
+                is_mp4,
+            });
         }
+    }
+}
+
+/// A file [`Library::recent_with_times`] may list.
+struct Candidate {
+    modified: std::time::SystemTime,
+    path: PathBuf,
+    is_mp4: bool,
+}
+
+/// Whether a directory entry is a folder, following a link like
+/// `Path::is_dir`.
+fn is_dir(entry: &std::fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => entry.path().is_dir(),
     }
 }
 
