@@ -647,36 +647,63 @@ fn render_source(capture: &Path) -> Option<Pixmap> {
     }
 }
 
+/// Counts [`make_thumbnails`] calls: workers from an older call stop, since
+/// a newer one covers the tiles that are shown now.
+static THUMBNAIL_PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Makes missing or stale thumbnails off the UI thread and shows each one
-/// as it is ready.
+/// as it is ready. Several are made at once, in display order; each decodes
+/// a full capture.
 pub fn make_thumbnails(items: Vec<Item>) {
-    std::thread::spawn(move || {
-        let _ = std::fs::create_dir_all(cache_dir());
-        for item in items {
-            if !stale(&item.path) {
-                continue;
-            }
-            let Some(small) = render_source(&item.path).as_ref().and_then(shrink) else {
-                continue;
-            };
-            let thumb = thumbnail_path(&item.path);
-            if io::encode(&small, io::Format::Png, 0)
-                .ok()
-                .and_then(|b| std::fs::write(&thumb, b).ok())
-                .is_some()
-            {
-                // Sinks dispatch to the UI thread themselves.
-                if let Some(sink) = item.sink() {
-                    let timestamp = modified(&thumb);
-                    *item
-                        .thumbnail_modified
-                        .lock()
-                        .expect("thumbnail lock poisoned") = timestamp;
-                    let _ = sink.set_thumbnail(thumb.to_string_lossy(), timestamp);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pass = THUMBNAIL_PASS.fetch_add(1, Ordering::AcqRel) + 1;
+    let items = Arc::new(items);
+    let next = Arc::new(AtomicUsize::new(0));
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+    let _ = std::fs::create_dir_all(cache_dir());
+    for _ in 0..workers.min(items.len()) {
+        let (items, next) = (items.clone(), next.clone());
+        let spawned = std::thread::Builder::new()
+            .name("thumbnails".into())
+            .spawn(move || loop {
+                if THUMBNAIL_PASS.load(Ordering::Acquire) != pass {
+                    return;
                 }
-            }
+                let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    return;
+                };
+                make_thumbnail(item);
+            });
+        if spawned.is_err() {
+            break;
         }
-    });
+    }
+}
+
+fn make_thumbnail(item: &Item) {
+    if !stale(&item.path) {
+        return;
+    }
+    let Some(small) = render_source(&item.path).as_ref().and_then(shrink) else {
+        return;
+    };
+    let thumb = thumbnail_path(&item.path);
+    if io::encode(&small, io::Format::Png, 0)
+        .ok()
+        .and_then(|b| std::fs::write(&thumb, b).ok())
+        .is_some()
+    {
+        // Sinks dispatch to the UI thread themselves.
+        if let Some(sink) = item.sink() {
+            let timestamp = modified(&thumb);
+            *item
+                .thumbnail_modified
+                .lock()
+                .expect("thumbnail lock poisoned") = timestamp;
+            let _ = sink.set_thumbnail(thumb.to_string_lossy(), timestamp);
+        }
+    }
 }
 
 #[cfg(test)]

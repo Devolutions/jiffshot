@@ -179,13 +179,34 @@ mod bench {
         });
 
         // Saved → library tile.
-        time("make the capture's thumbnail", rounds, || {
-            let image = io::load_image(&path).unwrap();
+        let thumbnail = |path: &Path| {
+            let image = io::load_image(path).unwrap();
             let h = 120.min(image.height());
             let w = ((image.width() as f32 * h as f32 / image.height() as f32).round() as u32)
                 .clamp(1, 400);
             let small = raster::resample(&image, w, h).unwrap();
             io::encode(&small, io::Format::Png, 0).unwrap()
+        };
+        time("make the capture's thumbnail", rounds, || thumbnail(&path));
+        // A library opened with eight thumbnails missing (as after a
+        // cleared cache), made one at a time and four at a time.
+        let missing: Vec<PathBuf> = saved.iter().take(8).cloned().collect();
+        time("make 8 thumbnails, one at a time", rounds.min(5), || {
+            missing.iter().map(|p| thumbnail(p)).count()
+        });
+        time("make 8 thumbnails, four at a time", rounds.min(5), || {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        while let Some(p) =
+                            missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                            thumbnail(p);
+                        }
+                    });
+                }
+            });
         });
 
         // Library refresh.
