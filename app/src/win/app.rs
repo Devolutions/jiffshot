@@ -972,6 +972,7 @@ pub fn install(scope: AppScope, opening: Option<PathBuf>) {
             library_scan: 0,
             settings_save: 0,
             settings_save_pending: false,
+            stamps_load: 0,
             shown_filters: Vec::new(),
             canvas_drop: None,
             opening,
@@ -1041,6 +1042,8 @@ pub struct App {
     /// the last of a burst writes the file.
     settings_save: u64,
     settings_save_pending: bool,
+    /// Counts stamp loads, so a slower earlier one does not win.
+    stamps_load: u64,
     shown_filters: Vec<String>,
     /// When images were last dropped onto the canvas.
     canvas_drop: Option<std::time::Instant>,
@@ -4322,8 +4325,35 @@ impl App {
         let Some(dir) = Self::stamps_dir() else {
             return;
         };
+        // Decoded on a worker: every time the editor shows, as hiding it
+        // frees them. A newer load, or hiding again first, drops the result.
+        self.stamps_load += 1;
+        let load = self.stamps_load;
+        let spawned = std::thread::Builder::new()
+            .name("stamps".into())
+            .spawn(move || {
+                let stamps = Self::read_stamps(&dir);
+                post(move |app| {
+                    if app.stamps_load == load && !app.editor_hidden {
+                        with_editor(|e| e.custom_stamps = stamps);
+                        app.last_kind = Some("refresh".into());
+                        schedule_sync();
+                    }
+                });
+            });
+        if spawned.is_err() {
+            let Some(dir) = Self::stamps_dir() else {
+                return;
+            };
+            let stamps = Self::read_stamps(&dir);
+            with_editor(|e| e.custom_stamps = stamps);
+            self.last_kind = Some("refresh".into());
+        }
+    }
+
+    fn read_stamps(dir: &Path) -> Vec<(String, Arc<jiffshot_doc::Pixmap>)> {
         let mut stamps = Vec::new();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             let ext = path
                 .extension()
@@ -4341,8 +4371,7 @@ impl App {
             }
         }
         stamps.sort_by(|a, b| a.0.cmp(&b.0));
-        with_editor(|e| e.custom_stamps = stamps);
-        self.last_kind = Some("refresh".into());
+        stamps
     }
 
     /// Copies image files into the stamps folder.

@@ -209,6 +209,21 @@ mod bench {
             });
         });
 
+        // Custom stamps, decoded each time the editor shows.
+        let stamps = scratch.path().join("stamps");
+        std::fs::create_dir_all(&stamps)?;
+        let stamp = frame.crop(Rect::new(0, 0, 512, 512)).expect("a 512 px corner");
+        for i in 0..12 {
+            stamp.save_png(&stamps.join(format!("stamp {i}.png")))?;
+        }
+        time("decode 12 custom stamps (512 px)", rounds, || {
+            std::fs::read_dir(&stamps)
+                .unwrap()
+                .flatten()
+                .map(|e| io::load_image(&e.path()).unwrap())
+                .count()
+        });
+
         // Library refresh.
         let root = scratch.path().join("library");
         synthetic_library(&root)?;
