@@ -178,6 +178,17 @@ mod bench {
             io::encode(&small, io::Format::Png, 0).unwrap()
         });
 
+        // Capture effects (Settings → Capture → Effects, or the editor's
+        // Effects menu) on the whole image.
+        let image = io::load_image(&path).unwrap();
+        for name in ["Shadow", "Torn bottom", "Wave edge", "Perspective", "Blur image"] {
+            let effect = jiffshot_doc::effects::by_name(name, jiffshot_doc::Rgba::BLACK).unwrap();
+            time(&format!("apply the {name} effect"), rounds.min(5), || {
+                let mut doc = jiffshot_doc::Document::new(image.clone());
+                jiffshot_doc::effects::apply(&mut doc, effect.clone())
+            });
+        }
+
         // Saved → library tile.
         let thumbnail = |path: &Path| {
             let image = io::load_image(path).unwrap();
