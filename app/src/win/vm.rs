@@ -13,7 +13,7 @@
 use crate::vm_support::{publish, publish_update, watch, Element, ElementSink, ModelCell, Published as Signal};
 use rustolonia::Result;
 
-/// Linux has no workflow crate; this stands in for the one name used from it.
+/// Linux has no workflow crate; this stands in for the names used from it.
 #[cfg(target_os = "linux")]
 mod jiffshot_workflow {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,12 @@ mod jiffshot_workflow {
         Legacy,
         StatusUnknown,
         Unavailable,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum TrayClick {
+        #[default]
+        CaptureWindow,
     }
 }
 
