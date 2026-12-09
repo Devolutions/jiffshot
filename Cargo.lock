@@ -1314,7 +1314,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jiffshot"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-capture"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "block2",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-control",
  "serde_json",
@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-control"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-capture",
  "libc",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-doc"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ab_glyph",
  "fontdb",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-i18n"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-video"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-capture",
  "jiffshot-control",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-web"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-doc",
  "serde_json",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-workflow"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "block2",
  "dispatch2",
