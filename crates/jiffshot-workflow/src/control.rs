@@ -11,6 +11,13 @@
 mod document;
 mod find;
 mod input;
+mod journal;
+mod marks;
+mod matching;
+mod ring;
+mod uia;
+
+use matching::{Matcher, Mode};
 
 use crate::{log, recorder, recording_marks, stepcap, workflow};
 use input::Button;
@@ -83,13 +90,58 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("scroll", "turn the mouse wheel"),
     ("type", "type text"),
     ("key", "press a key combination such as ctrl+s"),
-    ("focus", "restore and bring a window to the front"),
+    (
+        "focus",
+        "restore and bring a window to the front, or focus one control",
+    ),
+    (
+        "invoke",
+        "press a button or menu item through UI Automation (no coordinates)",
+    ),
+    (
+        "set-value",
+        "replace a field's text through UI Automation, else by keyboard",
+    ),
+    (
+        "select",
+        "open a combo box or list and select a named item in one request",
+    ),
+    ("toggle", "toggle a check box, or set it on or off"),
+    ("expand", "expand a tree node, combo box or menu"),
+    ("collapse", "collapse a tree node, combo box or menu"),
+    ("clipboard.set", "put text on the clipboard"),
+    ("clipboard.get", "the clipboard's text"),
     ("ocr", "text on screen with its rectangles"),
-    ("elements", "UI Automation controls in a window"),
+    (
+        "elements",
+        "UI Automation controls in a window, with their state",
+    ),
+    ("focused", "the control with keyboard focus"),
+    (
+        "snapshot",
+        "screenshot, controls, OCR, windows and focus from one moment",
+    ),
     ("wait.window", "wait for a window to appear (or go away)"),
     (
         "wait.text",
         "wait for text to appear on screen (or go away)",
+    ),
+    (
+        "wait.element",
+        "wait for a control to appear, go away or reach a state",
+    ),
+    ("wait.focus", "wait until a control has keyboard focus"),
+    ("wait.stable", "wait until the screen stops changing"),
+    (
+        "ring.start",
+        "keep the last N seconds of a target in memory",
+    ),
+    ("ring.status", "the rolling buffer"),
+    ("ring.save", "write the rolling buffer to MP4"),
+    ("ring.stop", "stop and discard the rolling buffer"),
+    (
+        "outcome",
+        "what became of a request by its op_id (was input sent?)",
     ),
     ("open", "open a capture in the editor, or show the editor"),
     (
@@ -200,15 +252,25 @@ fn handle_when_ready(ready: Option<&AtomicBool>, request: Request) -> Response {
 }
 
 fn handle(request: Request) -> Response {
-    // SAFETY: COM (UI Automation) for this connection's thread.
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(
-            None,
-            windows::Win32::System::Com::COINIT_MULTITHREADED,
-        );
-    }
+    let _com = uia::ComGuard::enter_mta();
     let started = Instant::now();
-    let reply = Args::new(request.args).and_then(|args| dispatch(&request.command, &args));
+    let reply = Args::new(request.args).and_then(|mut args| {
+        // Journaled so that `outcome` can say what became of it.
+        let journaled = request.command != "outcome";
+        let op = match journaled.then(|| args.0.remove("op_id")).flatten() {
+            None | Some(Value::Null) => None,
+            Some(Value::String(op)) if !op.is_empty() && op.len() <= 128 => Some(op),
+            Some(_) => return Err(invalid("op_id must be text of up to 128 characters")),
+        };
+        let scope = op
+            .as_deref()
+            .map(|op| journal::begin(op, &request.command));
+        let reply = dispatch(&request.command, &args);
+        if let Some(scope) = scope {
+            scope.finish(reply.as_ref().err().map(|e| e.to_string()));
+        }
+        reply
+    });
     let ms = started.elapsed().as_millis();
     match reply {
         Ok(result) => {
@@ -228,9 +290,20 @@ fn handle(request: Request) -> Response {
 fn dispatch(command: &str, a: &Args) -> Reply {
     if matches!(
         command,
-        "click" | "move" | "drag" | "scroll" | "type" | "key"
+        "click"
+            | "move"
+            | "drag"
+            | "scroll"
+            | "type"
+            | "key"
+            | "invoke"
+            | "set-value"
+            | "select"
+            | "toggle"
+            | "expand"
+            | "collapse"
     ) {
-        if let Some(recording) = RECORDING.lock().unwrap().as_ref() {
+        if let Some(recording) = RECORDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             recorder::note_activity(&recording.control).map_err(internal)?;
         }
     }
@@ -263,10 +336,28 @@ fn dispatch(command: &str, a: &Args) -> Reply {
         "type" => type_text(a),
         "key" => key(a),
         "focus" => focus(a),
+        "invoke" => pattern_action(a, uia::Action::Invoke, &[], 3000),
+        "set-value" => set_value(a),
+        "select" => select(a),
+        "toggle" => toggle(a),
+        "expand" => pattern_action(a, uia::Action::Expand, &[], 5000),
+        "collapse" => pattern_action(a, uia::Action::Collapse, &[], 5000),
+        "clipboard.set" => clipboard_set(a),
+        "clipboard.get" => clipboard_get(a),
         "ocr" => ocr(a),
         "elements" => elements(a),
+        "focused" => focused(a),
+        "snapshot" => snapshot(a),
         "wait.window" => wait_window(a),
         "wait.text" => wait_text(a),
+        "wait.element" => wait_element(a, false),
+        "wait.focus" => wait_element(a, true),
+        "wait.stable" => wait_stable(a),
+        "ring.start" => ring_start(a),
+        "ring.status" => a.only(&[]).map(|_| ring::status()),
+        "ring.save" => ring_save(a),
+        "ring.stop" => a.only(&[]).and_then(|_| ring::stop()),
+        "outcome" => outcome(a),
         "open" => open(a),
         "quit" => quit(a),
         command if command.starts_with("doc.") => document::dispatch(command, a),
@@ -464,6 +555,7 @@ const TARGET: &[&str] = &[
     "region",
     "window",
     "title",
+    "title_exact",
     "process",
     "class",
     "no_activate",
@@ -476,7 +568,9 @@ struct Target {
 }
 
 fn has_target(a: &Args) -> bool {
-    TARGET.iter().any(|k| *k != "no_activate" && a.has(k))
+    TARGET
+        .iter()
+        .any(|k| !matches!(*k, "no_activate" | "title_exact") && a.has(k))
 }
 
 fn window_query(a: &Args) -> Result<find::Query, Error> {
@@ -505,10 +599,74 @@ fn window_query(a: &Args) -> Result<find::Query, Error> {
     Ok(find::Query {
         hwnd,
         title: a.string("title")?,
+        title_exact: a.bool("title_exact")?,
         process: a.string("process")?,
         class: a.string("class")?,
+        exclude: handles(a, "exclude")?,
         all: false,
     })
+}
+
+/// A list of window handles: `"0x1A2B,0x3C4D"` or a JSON array.
+fn handles(a: &Args, key: &str) -> Result<Vec<isize>, Error> {
+    let parse = |s: &str| {
+        let s = s.trim();
+        match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(hex) => i64::from_str_radix(hex, 16).ok(),
+            None => s.parse().ok(),
+        }
+        .map(|h| h as isize)
+        .ok_or_else(|| invalid(format!("{key} must list window handles, not {s:?}")))
+    };
+    let num = |n: &serde_json::Number| {
+        n.as_i64()
+            .map(|h| h as isize)
+            .ok_or_else(|| invalid(format!("{key} must list integer window handles, not {n}")))
+    };
+    match a.0.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) => s
+            .split(',')
+            .filter(|p| !p.trim().is_empty())
+            .map(parse)
+            .collect(),
+        Some(Value::Number(n)) => Ok(vec![num(n)?]),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::Number(n) => num(n),
+                Value::String(s) => parse(s),
+                _ => Err(invalid(format!("{key} must list window handles"))),
+            })
+            .collect(),
+        Some(_) => Err(invalid(format!("{key} must list window handles"))),
+    }
+}
+
+/// The target window, refused with `app_hung` when it does not answer
+/// within a second, so a lookup or input fails fast instead of timing out.
+fn live_window(a: &Args, activate: bool) -> Result<find::Window, Error> {
+    let window = target_window(a, false)?;
+    hung_check(&window)?;
+    if !activate || a.bool("no_activate")? {
+        return Ok(window);
+    }
+    find::activate(window.hwnd);
+    Ok(find::window(window.hwnd).unwrap_or(window))
+}
+
+fn hung_check(window: &find::Window) -> Result<(), Error> {
+    if uia::responsive(window.hwnd, Duration::from_millis(1000)) {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::AppHung,
+        format!(
+            "window {:?} ({}) is not responding; Windows reports it hung",
+            window.title, window.process
+        ),
+    )
+    .with_details(json!({ "window": window })))
 }
 
 /// The window the target arguments name, brought to the front unless
@@ -533,10 +691,8 @@ fn target_window(a: &Args, activate: bool) -> Result<find::Window, Error> {
         return Ok(window);
     }
     find::activate(window.hwnd);
-    // Its bounds after restoring.
-    let mut q = find::Query::default();
-    q.hwnd = Some(window.hwnd);
-    Ok(find::windows(&q).into_iter().next().unwrap_or(window))
+    // Its bounds after restoring (single-HWND lookup without EnumWindows).
+    Ok(find::window(window.hwnd).unwrap_or(window))
 }
 
 fn monitor(spec: &Value) -> Result<screen::Monitor, Error> {
@@ -574,6 +730,10 @@ fn monitor(spec: &Value) -> Result<screen::Monitor, Error> {
 
 /// What the target arguments pick; `fallback` when there are none.
 fn target(a: &Args, fallback: CaptureKind) -> Result<Target, Error> {
+    target_with_activate(a, fallback, true)
+}
+
+fn target_with_activate(a: &Args, fallback: CaptureKind, activate: bool) -> Result<Target, Error> {
     let desktop = screen::virtual_screen();
     let clip = |r: Rect| {
         r.intersect(desktop)
@@ -597,7 +757,7 @@ fn target(a: &Args, fallback: CaptureKind) -> Result<Target, Error> {
         });
     }
     if !window_query(a)?.is_empty() {
-        let window = target_window(a, true)?;
+        let window = target_window(a, activate)?;
         if window.minimized {
             return Err(Error::new(
                 ErrorCode::Conflict,
@@ -666,7 +826,15 @@ fn monitors() -> Value {
 }
 
 fn list_windows(a: &Args) -> Reply {
-    a.only(&["window", "title", "process", "class", "all"])?;
+    a.only(&[
+        "window",
+        "title",
+        "title_exact",
+        "process",
+        "class",
+        "exclude",
+        "all",
+    ])?;
     let mut query = window_query(a)?;
     query.all = a.bool("all")?;
     Ok(json!({ "windows": find::windows(&query) }))
@@ -675,14 +843,32 @@ fn list_windows(a: &Args) -> Reply {
 // Screenshots --------------------------------------------------------------
 
 fn screenshot(a: &Args) -> Reply {
-    a.only(&with(&[TARGET, &["out", "cursor", "delay_ms"]]))?;
+    a.only(&with(&[
+        TARGET,
+        &["out", "cursor", "delay_ms", "marks", "deadline_ms"],
+    ]))?;
     let out = a.out("out", &["png"])?;
+    let want_marks = a.bool("marks")?;
     std::thread::sleep(a.millis("delay_ms", 0)?);
     let t = target(a, CaptureKind::Monitor)?;
+    if want_marks && t.window.is_none() {
+        return Err(invalid(
+            "marks needs a window target (window, title, process or hwnd)",
+        ));
+    }
     let mut capture = workflow::immediate(t.kind, t.rect, a.bool("cursor")?).map_err(internal)?;
     if let Some(w) = &t.window {
         capture.meta.window_title = Some(w.title.clone());
         capture.meta.process = Some(w.process.clone());
+    }
+    let mut marked = Value::Null;
+    if let (true, Some(w)) = (want_marks, &t.window) {
+        hung_check(w)?;
+        let listing = uia::list(w.hwnd, usize::MAX, uia_deadline(a)?, usize::MAX)?;
+        marked = mark_frame(&mut capture.frame, t.rect, w, &listing.nodes);
+        if let Some(reason) = listing.partial {
+            marked["partial_reason"] = json!(reason);
+        }
     }
     let path = match out {
         Some(path) => {
@@ -699,6 +885,7 @@ fn screenshot(a: &Args) -> Reply {
         "height": capture.frame.height,
         "captured_at": capture.meta.captured_at,
         "target": target_json(&t),
+        "marks": marked,
     }))
 }
 
@@ -1592,10 +1779,215 @@ fn steps_cancel(a: &Args) -> Reply {
 /// One input sequence at a time, so concurrent requests do not interleave.
 static INPUT: Mutex<()> = Mutex::new(());
 
-const POINTER: &[&str] = &["at", "text", "element", "type", "nth", "offset"];
+/// Arguments that pick one UI Automation control.
+const SELECT: &[&str] = &[
+    "element",
+    "automation_id",
+    "type",
+    "nth",
+    "within",
+    "labeled_by",
+    "mark",
+    "marks_id",
+    "unique",
+    "exact",
+    "regex",
+    "word",
+    "include_offscreen",
+    "deadline_ms",
+];
+
+/// Additional pointer arguments beyond `SELECT` (coordinates, OCR text, nudge).
+const POINTER_EXTRA: &[&str] = &[
+    "at",
+    "text",
+    "offset",
+    "within_element",
+    "enhance",
+    "no_enhance",
+];
+
+/// How names and text are matched: `exact`, `regex` or `word`, else the
+/// default (exact matches first, otherwise containing ones).
+fn match_mode(a: &Args) -> Result<Mode, Error> {
+    let mut chosen = None;
+    for (key, mode) in [
+        ("exact", Mode::Exact),
+        ("regex", Mode::Regex),
+        ("word", Mode::Word),
+    ] {
+        if a.bool(key)? {
+            if chosen.is_some() {
+                return Err(invalid("give at most one of exact, regex and word"));
+            }
+            chosen = Some(mode);
+        }
+    }
+    Ok(chosen.unwrap_or(Mode::Default))
+}
+
+fn matcher(a: &Args, key: &str, mode: Mode) -> Result<Option<Matcher>, Error> {
+    match a.string(key)? {
+        None => Ok(None),
+        Some(text) => Matcher::new(&text, mode)
+            .map(Some)
+            .map_err(|e| invalid(format!("{key}: {e}"))),
+    }
+}
+
+/// How long one UI Automation lookup may take.
+fn uia_deadline(a: &Args) -> Result<Duration, Error> {
+    let d = a.millis("deadline_ms", uia::DEFAULT_DEADLINE.as_millis() as u64)?;
+    Ok(d.clamp(Duration::from_millis(200), Duration::from_secs(300)))
+}
+
+/// The window a control is searched in: the marked screenshot's window for
+/// `mark`, else the target window (which must answer).
+fn element_window(a: &Args, activate: bool) -> Result<find::Window, Error> {
+    if a.has("mark") && !window_query(a)?.is_empty() {
+        return Err(invalid(
+            "mark already names its window; leave out the window target",
+        ));
+    }
+    if a.has("mark") {
+        let hwnd = marks::last_hwnd()?;
+        let window = find::window(hwnd).ok_or_else(|| {
+            not_found("the marked window has closed; take a new marked screenshot")
+        })?;
+        hung_check(&window)?;
+        if activate && !a.bool("no_activate")? {
+            find::activate(window.hwnd);
+        }
+        return Ok(window);
+    }
+    live_window(a, activate).map_err(|e| {
+        if e.code == ErrorCode::InvalidRequest {
+            invalid("a control needs a window: give window, title, process or class")
+        } else {
+            e
+        }
+    })
+}
+
+/// The control the selection arguments describe, in `window`.
+fn selector(a: &Args, window: &find::Window) -> Result<uia::Selector, Error> {
+    let mode = match_mode(a)?;
+    let mark = match a.int("mark", 1, 100_000)? {
+        None => None,
+        Some(n) => {
+            let expected_id = a.int("marks_id", 1, i64::MAX)?.map(|v| v as u64);
+            Some(marks::resolve(n as usize, expected_id)?)
+        }
+    };
+    Ok(uia::Selector {
+        hwnd: window.hwnd,
+        name: matcher(a, "element", mode)?,
+        automation_id: a.string("automation_id")?.filter(|s| !s.is_empty()),
+        control_type: a.string("type")?,
+        within: matcher(a, "within", Mode::Default)?,
+        labeled_by: matcher(a, "labeled_by", Mode::Default)?,
+        mark,
+        nth: a.int("nth", 1, 1000)?.map(|n| n as usize),
+        unique: a.bool("unique")?,
+        include_offscreen: a.bool("include_offscreen")?,
+    })
+}
+
+fn names_control(a: &Args) -> bool {
+    a.has("element") || a.has("automation_id") || a.has("labeled_by") || a.has("mark")
+}
+
+/// The screen area OCR reads for a pointer or wait: one control's
+/// rectangle (`within_element`), the target, or the whole desktop.
+fn ocr_area(a: &Args, activate: bool) -> Result<(Rect, Value), Error> {
+    if let Some(name) = a.string("within_element")? {
+        let window = live_window(a, activate)?;
+        let sel = uia::Selector {
+            hwnd: window.hwnd,
+            name: Some(Matcher::new(&name, Mode::Default).map_err(invalid)?),
+            unique: a.bool("unique")?,
+            ..Default::default()
+        };
+        let node = uia::locate(sel, uia_deadline(a)?)?;
+        return Ok((
+            node.rect,
+            json!({ "within_element": node, "window": window }),
+        ));
+    }
+    if has_target(a) {
+        let t = target_with_activate(a, CaptureKind::Monitor, activate)?;
+        let json = target_json(&t);
+        return Ok((t.rect, json));
+    }
+    let desktop = screen::virtual_screen();
+    Ok((
+        desktop,
+        json!({ "rect": desktop, "kind": CaptureKind::Desktop }),
+    ))
+}
+
+/// OCR matches of `m` in `area`: with the plain image first, then (unless
+/// `no_enhance`) a cleaned-up one when nothing matched. Also returns the
+/// lines read and which pass found the matches.
+fn ocr_find(
+    a: &Args,
+    area: Rect,
+    m: &Matcher,
+) -> Result<
+    (
+        Vec<find::Text>,
+        Vec<jiffshot_capture::ocr::Line>,
+        &'static str,
+    ),
+    Error,
+> {
+    let frame = screen::grab(area).map_err(internal)?;
+    let first_enhanced = a.bool("enhance")?;
+    let lines = find::recognize(&frame, area.x, area.y, first_enhanced).map_err(internal)?;
+    let found = matching::find_in_lines(&lines, m);
+    if !found.is_empty() || first_enhanced || a.bool("no_enhance")? {
+        let pass = if first_enhanced { "enhanced" } else { "plain" };
+        return Ok((find::texts(found), lines, pass));
+    }
+    let retry = find::recognize(&frame, area.x, area.y, true).map_err(internal)?;
+    let again = matching::find_in_lines(&retry, m);
+    if again.is_empty() {
+        return Ok((Vec::new(), lines, "plain+enhanced"));
+    }
+    Ok((find::texts(again), retry, "enhanced"))
+}
+
+/// One of `found` by `nth`, refusing several when `unique`.
+fn pick_text(
+    a: &Args,
+    found: &[find::Text],
+    phrase: &str,
+    lines: &[jiffshot_capture::ocr::Line],
+) -> Result<find::Text, Error> {
+    let nth = a.int("nth", 1, 1000)?;
+    if nth.is_none() && a.bool("unique")? && found.len() > 1 {
+        return Err(Error::new(
+            ErrorCode::Ambiguous,
+            format!(
+                "text {phrase:?} appears {} times; narrow it with --word, --exact, --within-element or --nth: {}",
+                found.len(),
+                snippet(found.iter().map(|t| format!("{} at {},{}", t.text, t.center.0, t.center.1)))
+            ),
+        )
+        .with_details(json!({ "count": found.len(), "candidates": found.iter().take(20).collect::<Vec<_>>() })));
+    }
+    let n = nth.unwrap_or(1) as usize;
+    found.get(n - 1).cloned().ok_or_else(|| {
+        not_found(format!(
+            "text {phrase:?} not found ({} matches); on screen: {}",
+            found.len(),
+            snippet(lines.iter().map(|l| l.text.clone()))
+        ))
+    })
+}
 
 fn recording() -> bool {
-    RECORDING.lock().unwrap().is_some()
+    RECORDING.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// Pointer moves glide while recording, so the video shows them.
@@ -1622,7 +2014,6 @@ fn snippet(texts: impl Iterator<Item = String>) -> String {
 /// `element` (in the target window), then `offset`. Returns the point and
 /// what was matched.
 fn locate(a: &Args) -> Result<((i32, i32), Value), Error> {
-    let nth = a.int("nth", 1, 1000)?.unwrap_or(1) as usize;
     let offset = a.point("offset")?.unwrap_or((0, 0));
     let shift = |p: (i32, i32)| match (p.0.checked_add(offset.0), p.1.checked_add(offset.1)) {
         (Some(x), Some(y)) => Ok((x, y)),
@@ -1634,48 +2025,23 @@ fn locate(a: &Args) -> Result<((i32, i32), Value), Error> {
         return Ok((shift(p)?, Value::Null));
     }
     if let Some(phrase) = a.string("text")? {
-        let area = if has_target(a) {
-            target(a, CaptureKind::Monitor)?.rect
-        } else {
-            screen::virtual_screen()
-        };
-        let lines = find::read(area).map_err(internal)?;
-        let found = find::find_text(&lines, &phrase);
-        let hit = found.get(nth - 1).ok_or_else(|| {
-            not_found(format!(
-                "text {phrase:?} not found ({} matches); on screen: {}",
-                found.len(),
-                snippet(lines.iter().map(|l| l.text.clone()))
-            ))
-        })?;
-        return Ok((shift(hit.center)?, json!({ "text": hit })));
+        let m = Matcher::new(&phrase, match_mode(a)?).map_err(|e| invalid(format!("text: {e}")))?;
+        let (area, _) = ocr_area(a, true)?;
+        let (found, lines, pass) = ocr_find(a, area, &m)?;
+        let hit = pick_text(a, &found, &phrase, &lines)?;
+        return Ok((
+            shift(hit.center)?,
+            json!({ "text": hit, "matches": found.len(), "ocr_pass": pass }),
+        ));
     }
-    if let Some(name) = a.string("element")? {
-        let window = target_window(a, true).map_err(|e| {
-            if e.code == ErrorCode::InvalidRequest {
-                invalid("element needs a window: give window, title, process or class")
-            } else {
-                e
-            }
-        })?;
-        let all = find::elements(window.hwnd, 5000).map_err(internal)?;
-        let names = snippet(
-            all.iter()
-                .filter(|e| !e.name.is_empty())
-                .map(|e| format!("{} ({})", e.name, e.control_type)),
-        );
-        let control_type = a.string("type")?;
-        let found = find::find_elements(all, &name, control_type.as_deref());
-        let hit = found.get(nth - 1).ok_or_else(|| {
-            not_found(format!(
-                "element {name:?} not found ({} matches); controls: {names}",
-                found.len()
-            ))
-        })?;
-        return Ok((shift(hit.center)?, json!({ "element": hit })));
+    if names_control(a) {
+        let window = element_window(a, true)?;
+        let sel = selector(a, &window)?;
+        let node = uia::locate_clickable(sel, uia_deadline(a)?)?;
+        return Ok((shift(node.center)?, json!({ "element": node })));
     }
     Err(invalid(
-        "give at (X,Y), text (to find by OCR) or element (a UI Automation name)",
+        "give at (X,Y), text (to find by OCR), element (a UI Automation name), automation_id, labeled_by or mark",
     ))
 }
 
@@ -1711,7 +2077,8 @@ fn on_screen_in(monitors: &[screen::Monitor], p: (i32, i32)) -> Result<(i32, i32
 fn click(a: &Args) -> Reply {
     a.only(&with(&[
         TARGET,
-        POINTER,
+        SELECT,
+        POINTER_EXTRA,
         &[
             "button",
             "right",
@@ -1724,7 +2091,7 @@ fn click(a: &Args) -> Reply {
             "settle_ms",
         ],
     ]))?;
-    let _input = INPUT.lock().unwrap();
+    let _input = INPUT.lock().unwrap_or_else(|e| e.into_inner());
     let (at, matched) = locate(a)?;
     on_screen(at)?;
     let button = button(a)?;
@@ -1762,8 +2129,8 @@ fn click(a: &Args) -> Reply {
 }
 
 fn move_pointer(a: &Args) -> Reply {
-    a.only(&with(&[TARGET, POINTER, &["glide_ms"]]))?;
-    let _input = INPUT.lock().unwrap();
+    a.only(&with(&[TARGET, SELECT, POINTER_EXTRA, &["glide_ms"]]))?;
+    let _input = INPUT.lock().unwrap_or_else(|e| e.into_inner());
     let (at, matched) = locate(a)?;
     on_screen(at)?;
     if !input::move_to(at, glide(a)?) {
@@ -1798,16 +2165,17 @@ fn drag(a: &Args) -> Reply {
 fn scroll(a: &Args) -> Reply {
     a.only(&with(&[
         TARGET,
-        POINTER,
+        SELECT,
+        POINTER_EXTRA,
         &["amount", "horizontal", "glide_ms", "settle_ms"],
     ]))?;
-    let _input = INPUT.lock().unwrap();
+    let _input = INPUT.lock().unwrap_or_else(|e| e.into_inner());
     let amount = a
         .int("amount", -1000, 1000)?
         .ok_or_else(|| invalid("amount is required: notches, positive scrolls down (or right)"))?
         as i32;
     let horizontal = a.bool("horizontal")?;
-    let at = if a.has("at") || a.has("text") || a.has("element") {
+    let at = if a.has("at") || a.has("text") || names_control(a) {
         let (at, _) = locate(a)?;
         on_screen(at)?;
         if !input::move_to(at, glide(a)?) {
@@ -1837,7 +2205,7 @@ fn focus_target(a: &Args) -> Result<Value, Error> {
     if window_query(a)?.is_empty() {
         return Ok(Value::Null);
     }
-    Ok(to_json(target_window(a, true)?))
+    Ok(to_json(live_window(a, true)?))
 }
 
 fn type_text(a: &Args) -> Reply {
@@ -1881,62 +2249,221 @@ fn key(a: &Args) -> Reply {
 }
 
 fn focus(a: &Args) -> Reply {
+    if names_control(a) {
+        return pattern_action(a, uia::Action::Focus, &[], 3000);
+    }
     a.only(TARGET)?;
-    let _input = INPUT.lock().unwrap();
+    let _input = INPUT.lock().unwrap_or_else(|e| e.into_inner());
     let window = target_window(a, false)?;
+    journal::sent();
     let foreground = find::activate(window.hwnd);
-    let mut q = find::Query::default();
-    q.hwnd = Some(window.hwnd);
-    let window = find::windows(&q).into_iter().next().unwrap_or(window);
+    let window = find::window(window.hwnd).unwrap_or(window);
     Ok(json!({ "window": window, "foreground": foreground }))
 }
 
 // Looking ------------------------------------------------------------------
 
 fn ocr(a: &Args) -> Reply {
-    a.only(&with(&[TARGET, &["find"]]))?;
-    let t = target(a, CaptureKind::Desktop)?;
-    let lines = find::read(t.rect).map_err(internal)?;
+    a.only(&with(&[
+        TARGET,
+        &[
+            "find",
+            "exact",
+            "regex",
+            "word",
+            "unique",
+            "enhance",
+            "no_enhance",
+            "within_element",
+            "deadline_ms",
+        ],
+    ]))?;
+    let (area, target) = ocr_area(a, true)?;
     match a.string("find")? {
         Some(phrase) => {
-            Ok(json!({ "target": target_json(&t), "matches": find::find_text(&lines, &phrase) }))
+            let m =
+                Matcher::new(&phrase, match_mode(a)?).map_err(|e| invalid(format!("find: {e}")))?;
+            let (found, lines, pass) = ocr_find(a, area, &m)?;
+            if a.bool("unique")? && found.len() > 1 {
+                pick_text(a, &found, &phrase, &lines)?;
+            }
+            Ok(json!({ "target": target, "matches": found, "ocr_pass": pass }))
         }
-        None => Ok(json!({ "target": target_json(&t), "lines": find::lines(&lines) })),
-    }
-}
-
-/// How many controls `elements` reads: name and type filters apply to every
-/// control, not only to the first `max` of them.
-fn elements_to_read(a: &Args, max: usize) -> usize {
-    if a.has("name") || a.has("type") {
-        5000
-    } else {
-        max
+        None => {
+            let frame = screen::grab(area).map_err(internal)?;
+            let lines =
+                find::recognize(&frame, area.x, area.y, a.bool("enhance")?).map_err(internal)?;
+            Ok(json!({ "target": target, "lines": find::lines(&lines) }))
+        }
     }
 }
 
 fn elements(a: &Args) -> Reply {
-    a.only(&with(&[TARGET, &["name", "type", "max"]]))?;
-    let window = target_window(a, !a.bool("no_activate")?)?;
-    let max = a.int("max", 1, 5000)?.unwrap_or(300) as usize;
-    let mut all = find::elements(window.hwnd, elements_to_read(a, max)).map_err(internal)?;
-    let control_type = a.string("type")?;
-    if let Some(name) = a.string("name")? {
-        all = find::find_elements(all, &name, control_type.as_deref());
-    } else if let Some(t) = &control_type {
-        all.retain(|e| e.control_type.eq_ignore_ascii_case(t));
+    a.only(&with(&[
+        TARGET,
+        &[
+            "name",
+            "automation_id",
+            "type",
+            "max",
+            "max_depth",
+            "deadline_ms",
+            "exact",
+            "regex",
+            "word",
+            "state",
+            "interactive",
+            "include_offscreen",
+            "element",
+            "labeled_by",
+            "within",
+        ],
+    ]))?;
+    if a.has("name") && a.has("element") {
+        return Err(invalid("give name or element (the same thing), not both"));
     }
+    let window = live_window(a, !a.bool("no_activate")?)?;
+    let max = a.int("max", 1, 20_000)?.unwrap_or(300) as usize;
+    let max_depth = a
+        .int("max_depth", 1, 1000)?
+        .map_or(usize::MAX, |d| d as usize);
+    let name_key = if a.has("element") { "element" } else { "name" };
+    let name = matcher(a, name_key, match_mode(a)?)?;
+    let automation_id = a.string("automation_id")?;
+    let control_type = a.string("type")?;
+    let state = a
+        .string("state")?
+        .as_deref()
+        .map(uia::NodeState::parse)
+        .transpose()?;
+    let interactive = a.bool("interactive")?;
+    let include_offscreen = a.bool("include_offscreen")?;
+    let filtered = name.is_some()
+        || automation_id.is_some()
+        || control_type.is_some()
+        || state.is_some()
+        || interactive;
+    // Unfiltered, reading a few times what is shown is enough.
+    let budget = if filtered {
+        usize::MAX
+    } else {
+        max.saturating_mul(4)
+    };
+    // A label, container, exact automation_id, control type, or name filter
+    // (without max_depth) uses the selector's fast UIA lookup instead of
+    // walking the full tree with Detail::Full. Keep `sel.name = None` only when
+    // Default-mode exact-over-substring selection could be skewed by a
+    // post-filter (`state` or `interactive`).
+    let pass_name_to_selector = name.is_some()
+        && (name.as_ref().is_some_and(|m| m.mode != Mode::Default)
+            || (state.is_none() && !interactive));
+    let use_selector = a.has("labeled_by")
+        || a.has("within")
+        || (max_depth == usize::MAX
+            && (pass_name_to_selector
+                || automation_id.as_deref().is_some_and(|id| !id.is_empty())
+                || control_type.as_deref().is_some_and(|t| !t.trim().is_empty())));
+    let listing = if use_selector {
+        let mut sel = selector(a, &window)?;
+        sel.name = if pass_name_to_selector {
+            name.clone()
+        } else {
+            None
+        };
+        sel.include_offscreen = include_offscreen;
+        let (nodes, partial) = uia::find_all(Arc::new(sel), uia_deadline(a)?)?;
+        uia::Listing {
+            nodes,
+            partial,
+            depth_limited: false,
+        }
+    } else {
+        uia::list(window.hwnd, max_depth, uia_deadline(a)?, budget)?
+    };
+    let desktop = screen::virtual_screen();
+    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<uia::Node> = listing
+        .nodes
+        .into_iter()
+        // Virtualized rows can sit thousands of pixels off-screen without being
+        // flagged offscreen; clip to the virtual desktop rather than `window.rect`
+        // so context menus, dropdown popups, and owned dialogs extending past
+        // the window frame remain visible.
+        .filter(|n| include_offscreen || (n.visible() && n.rect.intersect(desktop).is_some()))
+        .filter(|n| {
+            automation_id
+                .as_ref()
+                .is_none_or(|id| n.automation_id.eq_ignore_ascii_case(id))
+        })
+        .filter(|n| {
+            control_type
+                .as_ref()
+                .is_none_or(|t| n.control_type.eq_ignore_ascii_case(t))
+        })
+        .filter(|n| !interactive || marks::interactive(n))
+        // Deduplicate interactive wrappers and inner controls sharing name & bounds
+        // *after* filtering so non-interactive wrappers cannot shadow real controls.
+        .filter(|n| {
+            !interactive
+                || seen.insert((
+                    n.name.clone(),
+                    n.control_type.clone(),
+                    n.rect.x,
+                    n.rect.y,
+                    n.rect.width,
+                    n.rect.height,
+                ))
+        })
+        .filter(|n| state.is_none_or(|s| n.has_state(s)))
+        .collect();
+    if let Some(m) = &name {
+        all = m.select(all, |n| n.name.as_str());
+    }
+    let count = all.len();
+    let truncated = count > max || listing.partial == Some("limit");
     all.truncate(max);
-    Ok(json!({ "window": window, "elements": all }))
+    let partial = listing.partial.filter(|p| *p != "limit" || filtered);
+    Ok(json!({
+        "window": window,
+        "elements": all,
+        "count": count,
+        "truncated": truncated,
+        "partial": partial.is_some(),
+        "partial_reason": partial,
+        "depth_limited": listing.depth_limited,
+    }))
+}
+
+fn focused(a: &Args) -> Reply {
+    a.only(&["deadline_ms"])?;
+    let node = uia::focused(uia_deadline(a)?.min(Duration::from_secs(10)))?;
+    let window = find::window(node.window);
+    Ok(json!({ "element": node, "window": window }))
 }
 
 fn wait_window(a: &Args) -> Reply {
-    a.only(&["window", "title", "process", "class", "gone", "timeout_ms"])?;
-    let query = window_query(a)?;
+    a.only(&[
+        "window",
+        "title",
+        "title_exact",
+        "process",
+        "class",
+        "exclude",
+        "new",
+        "gone",
+        "timeout_ms",
+    ])?;
+    let mut query = window_query(a)?;
     if query.is_empty() {
         return Err(invalid(
             "name a window with window, title, process or class",
         ));
+    }
+    if a.bool("new")? {
+        // Only a window that was not there when the wait began.
+        query
+            .exclude
+            .extend(find::windows(&query).into_iter().map(|w| w.hwnd));
     }
     let gone = a.bool("gone")?;
     let timeout = a.millis("timeout_ms", 10_000)?;
@@ -1963,34 +2490,66 @@ fn wait_window(a: &Args) -> Reply {
                 format!("the window {what} within {} ms", timeout.as_millis()),
             ));
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(150).min(timeout.saturating_sub(started.elapsed())));
     }
 }
 
 fn wait_text(a: &Args) -> Reply {
     a.only(&with(&[
         TARGET,
-        &["text", "gone", "timeout_ms", "interval_ms"],
+        &[
+            "text",
+            "gone",
+            "timeout_ms",
+            "interval_ms",
+            "exact",
+            "regex",
+            "word",
+            "enhance",
+            "no_enhance",
+            "within_element",
+            "deadline_ms",
+        ],
     ]))?;
     let phrase = a
         .string("text")?
         .ok_or_else(|| invalid("text is required"))?;
+    let m = Matcher::new(&phrase, match_mode(a)?).map_err(|e| invalid(format!("text: {e}")))?;
     let gone = a.bool("gone")?;
     let timeout = a.millis("timeout_ms", 10_000)?;
     let interval = a.millis("interval_ms", 400)?;
     let started = Instant::now();
-    // A target window comes forward once; after that it is only looked at.
-    let mut quiet = Args(a.0.clone());
-    quiet.0.insert("no_activate".into(), json!(true));
+    // Resolve the area once (bringing a window forward on the first poll);
+    // static regions/monitors reuse the area directly, and a matched window
+    // refreshes its bounds in O(1) via `find::window(hwnd)` without re-enumerating.
+    let dynamic_element = a.has("within_element");
+    let (mut area, mut target_val) = ocr_area(a, true)?;
+    let pinned_hwnd = (!dynamic_element)
+        .then(|| target_val.get("window").and_then(|w| w.get("hwnd")).and_then(|h| h.as_i64()))
+        .flatten()
+        .map(|h| h as isize);
     let mut first = true;
     loop {
-        let t = target(if first { a } else { &quiet }, CaptureKind::Desktop)?;
+        if !first {
+            if dynamic_element {
+                (area, target_val) = ocr_area(a, false)?;
+            } else if let Some(hwnd) = pinned_hwnd {
+                if let Some(w) = find::window(hwnd) {
+                    if let Some(clipped) = w.rect.intersect(screen::virtual_screen()) {
+                        if !clipped.is_empty() {
+                            area = clipped;
+                            target_val["rect"] = to_json(clipped);
+                            target_val["window"] = to_json(&w);
+                        }
+                    }
+                }
+            }
+        }
         first = false;
-        let lines = find::read(t.rect).map_err(internal)?;
-        let found = find::find_text(&lines, &phrase);
+        let (found, lines, pass) = ocr_find(a, area, &m)?;
         if found.is_empty() == gone {
             return Ok(
-                json!({ "matches": found, "gone": gone, "waited_ms": started.elapsed().as_millis() as u64, "target": target_json(&t) }),
+                json!({ "matches": found, "gone": gone, "waited_ms": started.elapsed().as_millis() as u64, "target": target_val, "ocr_pass": pass }),
             );
         }
         if started.elapsed() >= timeout {
@@ -2004,7 +2563,633 @@ fn wait_text(a: &Args) -> Reply {
                 ),
             ));
         }
+        std::thread::sleep(interval.min(timeout.saturating_sub(started.elapsed())));
+    }
+}
+
+// UI Automation actions -----------------------------------------------------
+
+fn pattern_action(a: &Args, action: uia::Action, extra: &[&'static str], wait_ms: u64) -> Reply {
+    a.only(&with(&[TARGET, SELECT, extra, &["wait_ms"]]))?;
+    let _input = INPUT.lock().unwrap_or_else(|e| e.into_inner());
+    let window = element_window(a, true)?;
+    let sel = selector(a, &window)?;
+    if sel.is_empty() {
+        return Err(invalid(
+            "name the control with element, automation_id, labeled_by, type or mark",
+        ));
+    }
+    let wait = a.millis("wait_ms", wait_ms)?;
+    let mut reply = uia::act(sel, action, uia_deadline(a)?, wait)?;
+    reply["window"] = to_json(&window);
+    Ok(reply)
+}
+
+fn set_value(a: &Args) -> Reply {
+    let text = a
+        .string("value")?
+        .ok_or_else(|| invalid("value is required (use --stdin for secrets)"))?;
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid(
+            "value contains a control character other than newline or tab",
+        ));
+    }
+    let keyboard = a.bool("keyboard")?;
+    let verify = !a.bool("no_verify")?;
+    pattern_action(
+        a,
+        uia::Action::SetValue {
+            text,
+            keyboard,
+            verify,
+        },
+        &["value", "keyboard", "no_verify"],
+        5000,
+    )
+}
+
+fn select(a: &Args) -> Reply {
+    let item = a
+        .string("item")?
+        .ok_or_else(|| invalid("item is required: the name of the entry to select"))?;
+    let mode = if a.bool("item_exact")? {
+        Mode::Exact
+    } else {
+        Mode::Default
+    };
+    let item = Matcher::new(&item, mode).map_err(|e| invalid(format!("item: {e}")))?;
+    pattern_action(
+        a,
+        uia::Action::Select { item },
+        &["item", "item_exact"],
+        30_000,
+    )
+}
+
+fn toggle(a: &Args) -> Reply {
+    let state = match a.string("state")?.as_deref() {
+        None => None,
+        Some("on" | "checked" | "true") => Some(true),
+        Some("off" | "unchecked" | "false") => Some(false),
+        Some(other) => return Err(invalid(format!("state must be on or off, not {other:?}"))),
+    };
+    pattern_action(a, uia::Action::Toggle { state }, &["state"], 5000)
+}
+
+// Clipboard ---------------------------------------------------------------------
+
+/// Runs `f` with a message-only window of this process to own the
+/// clipboard (Windows refuses clipboard data without an owner).
+fn with_clipboard_owner<T>(f: impl FnOnce(isize) -> T) -> Result<T, Error> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+    };
+    const STATIC_CLASS: [u16; 7] = [
+        b'S' as u16,
+        b'T' as u16,
+        b'A' as u16,
+        b'T' as u16,
+        b'I' as u16,
+        b'C' as u16,
+        0,
+    ];
+    struct OwnerWindow(HWND);
+    impl Drop for OwnerWindow {
+        fn drop(&mut self) {
+            // SAFETY: owns the message-only window created below on this thread.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+    // SAFETY: a message-only window of a system class, destroyed on drop.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            STATIC_CLASS.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(internal("cannot create a clipboard owner window"));
+    }
+    let _guard = OwnerWindow(hwnd);
+    Ok(f(hwnd as isize))
+}
+
+fn clipboard_set(a: &Args) -> Reply {
+    a.only(&["text", "private"])?;
+    let text = a
+        .string("text")?
+        .ok_or_else(|| invalid("text is required (use --stdin for secrets)"))?;
+    let private = a.bool("private")?;
+    with_clipboard_owner(|owner| {
+        if private {
+            jiffshot_capture::clipboard::copy_private_text(&text, owner)
+        } else {
+            jiffshot_capture::clipboard::copy_text(&text, owner)
+        }
+    })?
+    .map_err(|e| internal(format!("cannot set the clipboard: {e}")))?;
+    Ok(json!({ "length": text.chars().count(), "private": private }))
+}
+
+fn clipboard_get(a: &Args) -> Reply {
+    a.only(&[])?;
+    let pasted = with_clipboard_owner(jiffshot_capture::clipboard::read)?
+        .map_err(|e| internal(format!("cannot read the clipboard: {e}")))?;
+    match pasted {
+        Some(jiffshot_capture::clipboard::Pasted::Text(text)) => {
+            Ok(json!({ "text": text, "length": text.chars().count() }))
+        }
+        Some(jiffshot_capture::clipboard::Pasted::Files(files)) => Ok(json!({ "files": files })),
+        Some(_) => Err(not_found("the clipboard holds an image, not text")),
+        None => Err(not_found("the clipboard holds no text")),
+    }
+}
+
+// Waiting on controls -------------------------------------------------------------
+
+fn wait_element(a: &Args, focus: bool) -> Reply {
+    a.only(&with(&[
+        TARGET,
+        SELECT,
+        &["gone", "state", "timeout_ms", "interval_ms"],
+    ]))?;
+    let timeout = a.millis("timeout_ms", 10_000)?;
+    let interval = a.millis("interval_ms", 250)?.max(Duration::from_millis(50));
+    let gone = a.bool("gone")?;
+    let state = if focus {
+        Some(uia::NodeState::Focused)
+    } else {
+        a.string("state")?
+            .as_deref()
+            .map(uia::NodeState::parse)
+            .transpose()?
+    };
+    if gone && state.is_some() {
+        return Err(invalid("give gone or state, not both"));
+    }
+    let window = element_window(a, !a.bool("no_activate")?)?;
+    let sel = Arc::new(selector(a, &window)?);
+    if sel.is_empty() && !focus {
+        return Err(invalid(
+            "name the control with element, automation_id, labeled_by, type or mark",
+        ));
+    }
+    let desc = sel.describe();
+    let per_call = uia_deadline(a)?;
+    let started = Instant::now();
+    let mut last = String::from("nothing was read yet");
+    let mut transient = 0u32;
+    loop {
+        // The window itself closed: nothing of it is left to wait for.
+        if gone && !find::alive(window.hwnd) {
+            let waited = started.elapsed().as_millis() as u64;
+            return Ok(json!({ "gone": true, "window_closed": true, "waited_ms": waited }));
+        }
+        let left = timeout.saturating_sub(started.elapsed());
+        let limit = per_call.min(left).max(Duration::from_millis(500));
+        // Focus can be checked without reading the tree.
+        let outcome = if focus && sel.simple() {
+            uia::focused(limit).map(|n| {
+                if sel.fits_focus(&n) {
+                    (vec![n], None)
+                } else {
+                    last = format!("focus is on {:?} ({})", n.name, n.control_type);
+                    (Vec::new(), None)
+                }
+            })
+        } else {
+            uia::find_all(Arc::clone(&sel), limit)
+        };
+        match outcome {
+            Ok((found, partial)) => {
+                let waited = started.elapsed().as_millis() as u64;
+                if gone {
+                    if found.is_empty() && partial.is_none() {
+                        return Ok(json!({ "gone": true, "waited_ms": waited }));
+                    }
+                    last = format!("{} match(es)", found.len());
+                } else if !found.is_empty() {
+                    let count = found.len();
+                    let node = uia::pick(found, sel.nth, sel.unique, &desc)?;
+                    match state {
+                        None => {
+                            return Ok(
+                                json!({ "element": node, "matches": count, "waited_ms": waited }),
+                            )
+                        }
+                        Some(s) if node.has_state(s) => {
+                            return Ok(
+                                json!({ "element": node, "matches": count, "state": s.name(), "waited_ms": waited }),
+                            )
+                        }
+                        Some(s) => {
+                            last = format!(
+                                "{:?} ({}) is not {}: enabled={}, focused={}, selected={:?}, toggle={:?}",
+                                node.name, node.control_type, s.name(), node.enabled, node.focused, node.selected, node.toggle_state
+                            );
+                        }
+                    }
+                } else if !(focus && sel.simple()) {
+                    last = if partial.is_some() {
+                        "no match yet (the search stopped early)".into()
+                    } else {
+                        "no match yet".into()
+                    };
+                }
+            }
+            Err(e) if e.code == ErrorCode::Timeout => {
+                hung_check(&window)?;
+                last = e.message;
+            }
+            // UI Automation fails now and then while the app rebuilds the
+            // part of its tree being read: keep polling until the timeout.
+            Err(e) if e.code == ErrorCode::Internal => {
+                transient += 1;
+                last = e.message;
+            }
+            Err(e) => return Err(e),
+        }
+        if started.elapsed() >= timeout {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                format!(
+                    "{desc} {} within {} ms; last: {last}{}",
+                    if gone {
+                        "did not go away".to_string()
+                    } else {
+                        match state {
+                            Some(s) => format!("did not become {}", s.name()),
+                            None => "did not appear".to_string(),
+                        }
+                    },
+                    timeout.as_millis(),
+                    if transient > 0 {
+                        format!(" ({transient} transient UI Automation errors were retried)")
+                    } else {
+                        String::new()
+                    }
+                ),
+            ));
+        }
+        std::thread::sleep(interval.min(timeout.saturating_sub(started.elapsed())));
+    }
+}
+
+fn wait_stable(a: &Args) -> Reply {
+    a.only(&with(&[
+        TARGET,
+        &[
+            "quiet_ms",
+            "timeout_ms",
+            "interval_ms",
+            "max_changed_pixels",
+        ],
+    ]))?;
+    let quiet = a.millis("quiet_ms", 1000)?;
+    let timeout = a.millis("timeout_ms", 15_000)?;
+    let interval = a.millis("interval_ms", 100)?.max(Duration::from_millis(30));
+    let t = target(a, CaptureKind::Monitor)?;
+    // A blinking caret or a spinner's last pixels are not change.
+    let area = (t.rect.width.max(0) as usize) * (t.rect.height.max(0) as usize);
+    let tolerance = match a.int("max_changed_pixels", 0, i64::MAX)? {
+        Some(n) => n as usize,
+        None => (area / 2000).max(64),
+    };
+    let started = Instant::now();
+    let mut previous = screen::grab(t.rect).map_err(internal)?;
+    let mut still_since = Instant::now();
+    let mut last_change = 0usize;
+    loop {
         std::thread::sleep(interval);
+        let current = screen::grab(t.rect).map_err(internal)?;
+        let changed = count_changed_pixels(&current.pixels, &previous.pixels, tolerance);
+        if changed > tolerance {
+            still_since = Instant::now();
+            last_change = changed;
+        }
+        previous = current;
+        if still_since.elapsed() >= quiet {
+            return Ok(json!({
+                "waited_ms": started.elapsed().as_millis() as u64,
+                "quiet_ms": quiet.as_millis() as u64,
+                "target": target_json(&t),
+            }));
+        }
+        if started.elapsed() >= timeout {
+            return Err(Error::new(
+                ErrorCode::Timeout,
+                format!(
+                    "the screen was still changing after {} ms (at least {last_change} pixels changed in one interval; tolerance {tolerance})",
+                    timeout.as_millis()
+                ),
+            ));
+        }
+    }
+}
+
+/// Counts pixels whose RGB differs between two BGRX buffers, returning early
+/// once more than `tolerance` pixels differ.
+fn count_changed_pixels(a: &[u8], b: &[u8], tolerance: usize) -> usize {
+    if a.len() != b.len() {
+        return usize::MAX;
+    }
+    // Fast SIMD memcmp path for identical frames.
+    if a == b {
+        return 0;
+    }
+    let mut changed = 0usize;
+    for (x, y) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        let px = u32::from_ne_bytes([x[0], x[1], x[2], 0]);
+        let py = u32::from_ne_bytes([y[0], y[1], y[2], 0]);
+        if px != py {
+            changed += 1;
+            if changed > tolerance {
+                return changed;
+            }
+        }
+    }
+    changed
+}
+
+// Evidence --------------------------------------------------------------------
+
+/// Marks interactive controls of `window` on `frame` (captured from `rect`)
+/// and remembers them for `--mark N`.
+fn mark_frame(
+    frame: &mut jiffshot_capture::Frame,
+    rect: Rect,
+    window: &find::Window,
+    nodes: &[uia::Node],
+) -> Value {
+    let items = marks::choose(nodes, rect);
+    // The frame may be scaled from screen pixels.
+    let (sx, sy) = (
+        frame.width as f64 / rect.width.max(1) as f64,
+        frame.height as f64 / rect.height.max(1) as f64,
+    );
+    let boxes: Vec<Rect> = items
+        .iter()
+        .map(|n| {
+            Rect::new(
+                ((n.rect.x - rect.x) as f64 * sx) as i32,
+                ((n.rect.y - rect.y) as f64 * sy) as i32,
+                (n.rect.width as f64 * sx) as i32,
+                (n.rect.height as f64 * sy) as i32,
+            )
+        })
+        .collect();
+    marks::draw(frame, &boxes);
+    let list: Vec<Value> = items
+        .iter()
+        .enumerate()
+        .map(|(i, n)| json!({ "mark": i + 1, "name": n.name, "control_type": n.control_type, "automation_id": n.automation_id, "center": n.center, "rect": n.rect }))
+        .collect();
+    let count = items.len();
+    let id = marks::store(window.hwnd, items);
+    json!({ "marks_id": id, "count": count, "marks": list })
+}
+
+/// Runs OCR on `frame` and maps line/word rectangles from frame pixels into
+/// screen coordinates covering `rect`.
+fn recognize_for_rect(
+    frame: &jiffshot_capture::Frame,
+    rect: Rect,
+) -> Result<Vec<jiffshot_capture::ocr::Line>, String> {
+    let mut lines = find::recognize(frame, 0, 0, false)?;
+    let sx = rect.width as f64 / frame.width.max(1) as f64;
+    let sy = rect.height as f64 / frame.height.max(1) as f64;
+    let map = |r: &mut Rect| {
+        *r = Rect::new(
+            (r.x as f64 * sx).round() as i32 + rect.x,
+            (r.y as f64 * sy).round() as i32 + rect.y,
+            (r.width as f64 * sx).round() as i32,
+            (r.height as f64 * sy).round() as i32,
+        );
+    };
+    for line in &mut lines {
+        map(&mut line.rect);
+        line.words.iter_mut().for_each(|w| map(&mut w.rect));
+    }
+    Ok(lines)
+}
+
+/// A folder for a snapshot: `out`, or a new one in the library.
+fn snapshot_dir(a: &Args) -> Result<PathBuf, Error> {
+    let dir = match a.string("out")? {
+        Some(out) => {
+            let path = PathBuf::from(&out);
+            if !path.is_absolute() {
+                return Err(invalid(format!(
+                    "out must be an absolute folder, not {out:?}"
+                )));
+            }
+            path
+        }
+        None => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            jiffshot_capture::config::library_root()
+                .join("snapshots")
+                .join(format!("snapshot-{stamp}"))
+        }
+    };
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| invalid(format!("cannot create {}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+fn snapshot(a: &Args) -> Reply {
+    a.only(&with(&[
+        TARGET,
+        &[
+            "out",
+            "marks",
+            "deadline_ms",
+            "no_ocr",
+            "no_elements",
+            "cursor",
+        ],
+    ]))?;
+    let dir = snapshot_dir(a)?;
+    let no_elements = a.bool("no_elements")?;
+    let no_ocr = a.bool("no_ocr")?;
+    let want_marks = a.bool("marks")?;
+    let deadline = uia_deadline(a)?;
+    let t = target(a, CaptureKind::Monitor)?;
+    // The picture first: everything else describes this moment.
+    let mut capture = workflow::immediate(t.kind, t.rect, a.bool("cursor")?).map_err(internal)?;
+    let hung = t
+        .window
+        .as_ref()
+        .is_some_and(|w| !uia::responsive(w.hwnd, Duration::from_millis(1000)));
+    let screenshot = dir.join("screenshot.png");
+
+    // Run independent work in parallel: PNG encoding, OCR, UIA tree walk,
+    // focused control lookup, and window enumeration.
+    let mut notes = Vec::new();
+    let (save_res, ocr_res, focused, windows, listing_res) = std::thread::scope(|s| {
+        let frame_ref = &capture.frame;
+        let screenshot_ref = &screenshot;
+        let save_task = s.spawn(move || frame_ref.save_png(screenshot_ref).map_err(internal));
+        let ocr_task = (!no_ocr).then(|| s.spawn(move || recognize_for_rect(frame_ref, t.rect)));
+        let focus_task = (!hung).then(|| s.spawn(|| uia::focused(Duration::from_millis(3000))));
+        let list_task = match (&t.window, no_elements) {
+            (Some(w), false) if !hung => {
+                let hwnd = w.hwnd;
+                Some(s.spawn(move || uia::list(hwnd, usize::MAX, deadline, usize::MAX)))
+            }
+            _ => None,
+        };
+        let windows = find::windows(&find::Query::default());
+        let save_res = save_task
+            .join()
+            .unwrap_or_else(|_| Err(internal("screenshot save panicked")));
+        let ocr_res = ocr_task.map(|h| {
+            h.join()
+                .unwrap_or_else(|_| Err("ocr thread panicked".into()))
+        });
+        let focused = match focus_task {
+            Some(h) => h
+                .join()
+                .unwrap_or_else(|_| Err(internal("focused lookup panicked"))),
+            None => Err(Error::new(
+                ErrorCode::AppHung,
+                "the target window is not responding",
+            )),
+        };
+        let listing_res = list_task.map(|h| {
+            h.join()
+                .unwrap_or_else(|_| Err(internal("elements lookup panicked")))
+        });
+        (save_res, ocr_res, focused, windows, listing_res)
+    });
+
+    save_res?;
+    let lines = match ocr_res {
+        Some(Ok(lines)) => lines,
+        Some(Err(e)) => {
+            notes.push(format!("ocr: {e}"));
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let listing = match (listing_res, &t.window, no_elements) {
+        (Some(Ok(l)), _, _) => Some(l),
+        (Some(Err(e)), _, _) => {
+            notes.push(format!("elements: {e}"));
+            None
+        }
+        (None, Some(w), false) => {
+            notes.push(format!("elements: window {:?} is not responding", w.title));
+            None
+        }
+        _ => None,
+    };
+
+    // Draw marks directly onto `capture.frame` in-place (screenshot.png is
+    // already saved and OCR has finished, so no multi-MB clone is needed).
+    let mut marked = Value::Null;
+    if let (true, Some(l), Some(w)) = (want_marks, &listing, &t.window) {
+        let map = mark_frame(&mut capture.frame, t.rect, w, &l.nodes);
+        let path = dir.join("marks.png");
+        capture.frame.save_png(&path).map_err(internal)?;
+        marked = json!({ "path": path, "marks": map });
+    }
+    let elements: Vec<&uia::Node> = listing
+        .iter()
+        .flat_map(|l| l.nodes.iter())
+        .filter(|n| n.visible())
+        .collect();
+    let focused_json = match &focused {
+        Ok(n) => to_json(n),
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    let partial = match (&listing, hung && !no_elements) {
+        (_, true) => Some("app_hung"),
+        (Some(l), _) => l.partial,
+        (None, _) => None,
+    };
+    let report = json!({
+        "captured_at": capture.meta.captured_at,
+        "target": target_json(&t),
+        "focused": focused_json,
+        "windows": windows,
+        "elements": elements,
+        "elements_partial": partial,
+        "ocr": find::lines(&lines),
+        "marks": marked,
+        "notes": notes,
+    });
+    let json_path = dir.join("snapshot.json");
+    let json_file = std::fs::File::create(&json_path).map_err(internal)?;
+    let mut writer = std::io::BufWriter::new(json_file);
+    serde_json::to_writer_pretty(&mut writer, &report).map_err(internal)?;
+    std::io::Write::flush(&mut writer).map_err(internal)?;
+    Ok(json!({
+        "dir": dir,
+        "screenshot": screenshot,
+        "json": json_path,
+        "marks_image": marked.get("path"),
+        "target": target_json(&t),
+        "focused": focused_json,
+        "windows": windows.len(),
+        "elements": elements.len(),
+        "elements_partial": partial,
+        "ocr_lines": lines.len(),
+        "notes": notes,
+    }))
+}
+
+fn ring_start(a: &Args) -> Reply {
+    a.only(&with(&[TARGET, &["seconds", "fps", "scale"]]))?;
+    let t = target(a, CaptureKind::Monitor)?;
+    let seconds = a.int("seconds", 2, 600)?.unwrap_or(60) as u32;
+    let fps = a.int("fps", 1, 15)?.unwrap_or(4) as u32;
+    let scale = a.number("scale")?.unwrap_or(0.5);
+    if !(0.1..=1.0).contains(&scale) {
+        return Err(invalid("scale must be from 0.1 to 1"));
+    }
+    ring::start(t.rect, seconds, fps, scale).map(|mut v| {
+        v["target"] = target_json(&t);
+        v
+    })
+}
+
+fn ring_save(a: &Args) -> Reply {
+    a.only(&["out", "seconds", "force"])?;
+    let out = a
+        .out("out", &["mp4"])?
+        .ok_or_else(|| invalid("out is required: an .mp4 path"))?;
+    let seconds = a.int("seconds", 1, 600)?.map(|s| s as u32);
+    ring::save(&out, seconds, a.bool("force")?)
+}
+
+fn outcome(a: &Args) -> Reply {
+    a.only(&["op_id"])?;
+    let op = a
+        .string("op_id")?
+        .ok_or_else(|| invalid("op_id is required"))?;
+    match journal::lookup(&op) {
+        Some(entry) => Ok(to_json(entry)),
+        None => Err(not_found(format!(
+            "Jiffshot has no record of {op:?}: the request never reached it (safe to retry), or it is older than the last 256 journaled requests"
+        ))),
     }
 }
 
@@ -2705,13 +3890,45 @@ mod tests {
     }
 
     #[test]
-    fn element_filters_search_every_control() {
-        assert_eq!(elements_to_read(&args(json!({ "max": 10 })), 10), 10);
+    fn match_modes_are_exclusive() {
+        assert_eq!(match_mode(&args(json!({}))).unwrap(), Mode::Default);
         assert_eq!(
-            elements_to_read(&args(json!({ "type": "button" })), 10),
-            5000
+            match_mode(&args(json!({ "exact": true }))).unwrap(),
+            Mode::Exact
         );
-        assert_eq!(elements_to_read(&args(json!({ "name": "Save" })), 10), 5000);
+        assert_eq!(
+            match_mode(&args(json!({ "word": true }))).unwrap(),
+            Mode::Word
+        );
+        assert_eq!(
+            match_mode(&args(json!({ "exact": true, "regex": true })))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert!(matcher(&args(json!({ "element": "(" })), "element", Mode::Regex).is_err());
+    }
+
+    #[test]
+    fn changed_pixel_counter_ignores_alpha_and_stops_past_tolerance() {
+        let a = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0];
+        let alpha_only = [1, 2, 3, 255, 4, 5, 6, 128, 7, 8, 9, 64];
+        assert_eq!(count_changed_pixels(&a, &a, 0), 0);
+        assert_eq!(count_changed_pixels(&a, &alpha_only, 0), 0);
+        let all_diff = [9, 9, 9, 0, 9, 9, 9, 0, 9, 9, 9, 0];
+        // Stops as soon as changed > tolerance (returns tolerance + 1).
+        assert_eq!(count_changed_pixels(&a, &all_diff, 1), 2);
+        assert_eq!(count_changed_pixels(&a, &[0, 0, 0, 0], 1), usize::MAX);
+    }
+
+    #[test]
+    fn handles_rejects_non_integer_numbers() {
+        assert_eq!(
+            handles(&args(json!({ "exclude": "0x10, 32" })), "exclude").unwrap(),
+            vec![16, 32]
+        );
+        assert!(handles(&args(json!({ "exclude": 1.5 })), "exclude").is_err());
+        assert!(handles(&args(json!({ "exclude": [10, 2.5] })), "exclude").is_err());
     }
 
     #[test]

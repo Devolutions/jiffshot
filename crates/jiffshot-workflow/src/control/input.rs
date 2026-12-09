@@ -42,6 +42,12 @@ fn send(inputs: &[INPUT]) -> bool {
     if inputs.is_empty() {
         return true;
     }
+    super::journal::sent();
+    send_quietly(inputs)
+}
+
+/// Sends input without noting it in the journal.
+fn send_quietly(inputs: &[INPUT]) -> bool {
     // SAFETY: well-formed inputs, count and size passed alongside.
     let sent = unsafe {
         SendInput(
@@ -87,7 +93,7 @@ fn key(vk: u16, scan: u16, flags: u32) -> INPUT {
 /// An input event of our own: Windows lets only the process that sent the
 /// last input bring a window to the front.
 pub fn nudge() {
-    send(&[mouse(MOUSEEVENTF_MOVE, 0)]);
+    send_quietly(&[mouse(MOUSEEVENTF_MOVE, 0)]);
 }
 
 pub fn cursor() -> (i32, i32) {
@@ -100,6 +106,7 @@ pub fn cursor() -> (i32, i32) {
 /// Moves the pointer to `to`, gliding (eased) over `glide` when non-zero.
 /// Returns false when Windows rejects any cursor-position update.
 pub fn move_to(to: (i32, i32), glide: Duration) -> bool {
+    super::journal::sent();
     move_to_with(to, glide, |x, y| {
         // SAFETY: plain call.
         unsafe { SetCursorPos(x, y) != 0 }
