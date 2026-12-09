@@ -31,6 +31,55 @@ where
     }
 }
 
+/// What a left-click on the tray icon does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrayClick {
+    /// Opens the Capture window.
+    #[default]
+    CaptureWindow,
+    /// Opens the editor.
+    Editor,
+    /// Starts a capture, as the menu's Capture command.
+    Capture,
+}
+
+impl TrayClick {
+    /// Every choice, in the order Preferences lists them.
+    pub const ALL: [TrayClick; 3] = [TrayClick::CaptureWindow, TrayClick::Editor, TrayClick::Capture];
+
+    /// The Preferences label's translation key.
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            TrayClick::CaptureWindow => "prefs.tray_click.capture_window",
+            TrayClick::Editor => "prefs.tray_click.editor",
+            TrayClick::Capture => "prefs.tray_click.capture",
+        }
+    }
+
+    /// Its position in [`TrayClick::ALL`].
+    pub fn index(self) -> usize {
+        TrayClick::ALL.iter().position(|&c| c == self).unwrap_or(0)
+    }
+
+    /// The choice at `index` in [`TrayClick::ALL`]; the default when out of range.
+    pub fn from_index(index: usize) -> TrayClick {
+        TrayClick::ALL.get(index).copied().unwrap_or_default()
+    }
+}
+
+/// An unknown or malformed value (from a newer or hand-edited settings
+/// file) falls back to the default instead of losing every capture setting.
+impl<'de> Deserialize<'de> for TrayClick {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)?.as_str() {
+            Some("editor") => TrayClick::Editor,
+            Some("capture") => TrayClick::Capture,
+            _ => TrayClick::CaptureWindow,
+        })
+    }
+}
+
 fn deserialize_fixed_confirmation<'de, D>(deserializer: D) -> Result<Option<SavedAreaConfirmation>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -97,6 +146,8 @@ pub struct Settings {
     pub screen_hotkey: Option<String>,
     pub repeat_hotkey: Option<String>,
     pub show_widget: bool,
+    /// What a left-click on the tray icon does.
+    pub tray_click: TrayClick,
     /// Daily capture time, "HH:MM", when on.
     pub schedule: Option<String>,
     /// The time the Scheduled capture menu item turns on.
@@ -234,6 +285,7 @@ impl Default for Settings {
             screen_hotkey: None,
             repeat_hotkey: None,
             show_widget: false,
+            tray_click: TrayClick::default(),
             schedule: None,
             schedule_default: None,
             schedule_area: None,
@@ -305,6 +357,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_click_defaults_to_the_capture_window_and_round_trips() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({ "delay_seconds": 7 })).unwrap();
+        assert_eq!(settings.tray_click, TrayClick::CaptureWindow, "older settings files keep today's behavior");
+        for click in TrayClick::ALL {
+            let saved = serde_json::to_value(Settings { tray_click: click, ..Settings::default() }).unwrap();
+            let loaded: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(loaded.tray_click, click);
+            assert_eq!(TrayClick::from_index(click.index()), click);
+        }
+        assert_eq!(
+            serde_json::to_value(Settings { tray_click: TrayClick::Editor, ..Settings::default() }).unwrap()["tray_click"],
+            "editor"
+        );
+    }
+
+    #[test]
+    fn an_unknown_tray_click_falls_back_without_losing_other_settings() {
+        for value in [serde_json::json!("menu"), serde_json::json!(3), serde_json::Value::Null] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({ "delay_seconds": 7, "tray_click": value })).unwrap();
+            assert_eq!(settings.tray_click, TrayClick::CaptureWindow);
+            assert_eq!(settings.delay_seconds, 7);
+        }
+    }
 
     #[test]
     fn legacy_capture_settings_and_optional_coordinate_metadata_round_trip() {

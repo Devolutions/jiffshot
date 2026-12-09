@@ -374,6 +374,8 @@ pub struct TrayState {
     pub can_repeat: bool,
     /// The capture hotkey, as the menu shows it ("PrtScn" or a fallback).
     pub capture_key: String,
+    /// What a left-click on the tray icon does.
+    pub tray_click: crate::settings::TrayClick,
 }
 
 #[cfg(windows)]
@@ -425,6 +427,7 @@ pub(crate) fn publish_state() {
                 schedule_paused: false,
                 can_repeat: app.last_region.is_some(),
                 capture_key: app.capture_key.clone(),
+                tray_click: app.settings.tray_click,
             },
             app.settings.clone(),
         )

@@ -1,10 +1,11 @@
 //! The notification-area icon and its menu, on Rustolonia's Rust-built tray
 //! ([`rustolonia::ShellTray`]). The switches show the [`TrayViewModelSink`]
 //! values and the menu is rebuilt when Recent captures changes; left-click
-//! opens the Capture window.
+//! does what Preferences chose ([`TrayClick`]): by default it opens the
+//! Capture window.
 
 use crate::vm::{TrayBinding, TrayViewModel, TrayViewModelSink};
-use jiffshot_workflow::StartupNotice;
+use jiffshot_workflow::{StartupNotice, TrayClick};
 use rustolonia::{AppScope, Effect, Result, ShellTray, TrayEvent, TrayMenuItem};
 
 // Menu item ids. Recent captures are RECENT + their index.
@@ -162,11 +163,21 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
     items
 }
 
+/// A left-click on the icon itself: what Preferences chose.
+fn activate(model: &mut dyn TrayViewModel, click: TrayClick) -> Result<()> {
+    match click {
+        TrayClick::CaptureWindow => model.show_capture_window(),
+        TrayClick::Editor => model.show_editor(),
+        TrayClick::Capture => model.capture(),
+    }
+}
+
 fn clicked(binding: &TrayBinding, event: TrayEvent) {
     let sink = binding.sink;
     let id = match event {
         TrayEvent::Activate => {
-            binding.model.run(|m| m.show_capture_window());
+            let click = sink.tray_click.get_untracked();
+            binding.model.run(|m: &mut dyn TrayViewModel| activate(m, click));
             return;
         }
         TrayEvent::MenuItem(id) => id,
@@ -261,6 +272,43 @@ mod tests {
         assert!(!schedule_header(false).contains("paused"));
         assert!(schedule_header(true).contains("paused"));
         assert!(schedule_header(true).contains("Time delay"));
+    }
+
+    #[test]
+    fn a_left_click_does_what_preferences_chose() {
+        #[derive(Default)]
+        struct Recorder(Vec<&'static str>);
+        macro_rules! record {
+            ($($name:ident $(($ty:ty))?),* $(,)?) => {
+                $(fn $name(&mut self $(, _: $ty)?) -> Result<()> {
+                    self.0.push(stringify!($name));
+                    Ok(())
+                })*
+            };
+        }
+        impl TrayViewModel for Recorder {
+            fn attach(&mut self, _: TrayViewModelSink) -> Result<()> {
+                Ok(())
+            }
+            record!(
+                detach, set_copy_to_clipboard(bool), set_open_in_editor(bool), set_include_cursor(bool),
+                set_show_widget(bool), set_run_at_startup(bool), set_time_lapse(bool), set_schedule(bool), capture,
+                capture_delayed, capture_screen, repeat_last, capture_window, show_capture_window, show_editor,
+                scrolling, scrolling_horizontal, scrolling_both, panoramic, freehand, multiple_areas, fixed_size,
+                menu_capture, grab_text, step_capture, from_clipboard, from_file, record_video, open_library_folder,
+                exit, preferences, open_recent_capture(String),
+            );
+        }
+        for (click, expected) in [
+            (TrayClick::CaptureWindow, "show_capture_window"),
+            (TrayClick::Editor, "show_editor"),
+            (TrayClick::Capture, "capture"),
+        ] {
+            let mut model = Recorder::default();
+            activate(&mut model, click).unwrap();
+            assert_eq!(model.0, [expected]);
+        }
+        assert_eq!(TrayClick::default(), TrayClick::CaptureWindow, "the default keeps the old behavior");
     }
 
     #[test]
