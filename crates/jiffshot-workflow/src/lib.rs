@@ -654,6 +654,7 @@ pub use tray::{
     StartupNotice, StartupStatus, TrayAction, TrayState, MODE_IMAGE, MODE_SCROLLING, MODE_TEXT,
     MODE_VIDEO, OPEN_CAPTURE_WINDOW,
 };
+pub use settings::TrayClick;
 
 /// The app's hooks; `None` for command-line modes, which run without an app.
 pub(crate) fn hooks() -> Option<&'static Hooks> {
