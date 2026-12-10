@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -50,6 +51,107 @@ impl Bounds {
             height,
         }
     }
+
+    /// Fits the frame people see into `work`: the invisible resize `borders` may stay
+    /// outside it, as they do on a window snapped to an edge or maximized by Windows.
+    fn fit_visible(self, work: Rect, borders: Borders) -> Self {
+        let visible = Self {
+            x: self.x + borders.left,
+            y: self.y + borders.top,
+            width: self.width - borders.left - borders.right,
+            height: self.height - borders.top - borders.bottom,
+        };
+        if !visible.valid() {
+            return self.fit(work);
+        }
+        let fitted = visible.fit(work);
+        Self {
+            x: fitted.x - borders.left,
+            y: fitted.y - borders.top,
+            width: fitted.width + borders.left + borders.right,
+            height: fitted.height + borders.top + borders.bottom,
+        }
+    }
+}
+
+/// The invisible resize borders between a window's `GetWindowRect` and the frame
+/// Windows 10 and 11 draw. Snapping puts them outside the work area, so fitting the
+/// whole rectangle moved a snapped editor off its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Borders {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl Borders {
+    /// A standard frame's borders at `dpi`: its sizing frame less the one visible
+    /// pixel, on every side but the top, whose resize area is inside the title bar.
+    fn standard(dpi: u32) -> Self {
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: frame is a valid writable RECT; the editor has the standard overlapped frame.
+        if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
+            return Self::default();
+        }
+        Self {
+            left: (-frame.left - 1).max(0),
+            top: 0,
+            right: (frame.right - 1).max(0),
+            bottom: (frame.bottom - 1).max(0),
+        }
+    }
+
+    /// The borders of a live window: measured while Windows draws it, otherwise
+    /// the standard ones for its DPI.
+    fn of(hwnd: HWND) -> Self {
+        // SAFETY: the DPI query does not retain hwnd.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let standard = Self::standard(if dpi == 0 { 96 } else { dpi });
+        // SAFETY: the visibility query does not retain hwnd.
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return standard;
+        }
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: hwnd is live and frame is a writable RECT of the size passed.
+        let status = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut frame as *mut RECT).cast(),
+                std::mem::size_of::<RECT>() as u32,
+            )
+        };
+        let Ok(window) = window_bounds(hwnd) else {
+            return standard;
+        };
+        let measured = Self {
+            left: frame.left - window.x,
+            top: frame.top - window.y,
+            right: window.x + window.width - frame.right,
+            bottom: window.y + window.height - frame.bottom,
+        };
+        let plausible = |inset: i32, limit: i32| (0..=limit.max(0) * 2 + 2).contains(&inset);
+        if status < 0
+            || !plausible(measured.left, standard.left)
+            || !plausible(measured.top, standard.top)
+            || !plausible(measured.right, standard.right)
+            || !plausible(measured.bottom, standard.bottom)
+        {
+            return standard;
+        }
+        measured
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,18 +192,21 @@ fn initial(work: Rect, dpi: u32) -> Bounds {
     .fit(work)
 }
 
-fn restored(saved: Placement, work: Rect, dpi: u32) -> Bounds {
+fn restored(saved: Placement, work: Rect, dpi: u32, borders: Borders) -> Bounds {
     let scale = f64::from(dpi) / f64::from(saved.dpi);
+    // A frame snapped to the work area's edges is that large plus its invisible borders.
+    let width = work.width + borders.left + borders.right;
+    let height = work.height + borders.top + borders.bottom;
     Bounds {
         width: (f64::from(saved.normal.width) * scale)
             .round()
-            .clamp(1.0, f64::from(work.width)) as i32,
+            .clamp(1.0, f64::from(width)) as i32,
         height: (f64::from(saved.normal.height) * scale)
             .round()
-            .clamp(1.0, f64::from(work.height)) as i32,
+            .clamp(1.0, f64::from(height)) as i32,
         ..saved.normal
     }
-    .fit(work)
+    .fit_visible(work, borders)
 }
 
 fn monitor_for(bounds: Bounds, monitors: &[screen::Monitor]) -> Option<&screen::Monitor> {
@@ -207,7 +312,7 @@ pub(super) fn startup() -> Option<Startup> {
 }
 
 fn startup_for(saved: Placement, work: Rect, dpi: u32) -> Startup {
-    let normal = restored(saved, work, dpi);
+    let normal = restored(saved, work, dpi, Borders::standard(dpi));
     let (width, height) = client_dips(normal, dpi);
     Startup {
         x: normal.x,
@@ -399,7 +504,12 @@ pub(super) fn install(hwnd: HWND) -> io::Result<()> {
     }
     .ok_or_else(|| io::Error::other("no usable monitor is available for the editor"))?;
     let normal = match saved {
-        Some(saved) => restored(saved, monitor.work, monitor.dpi),
+        Some(saved) => restored(
+            saved,
+            monitor.work,
+            monitor.dpi,
+            Borders::standard(monitor.dpi),
+        ),
         None => initial(monitor.work, monitor.dpi),
     };
     let placement = Placement {
@@ -551,9 +661,14 @@ fn reconcile(hwnd: HWND) -> io::Result<()> {
     let monitor = monitor_for(bounds, &monitors)
         .ok_or_else(|| io::Error::other("no usable monitor is available for the editor"))?;
     let normal = if maximized {
-        restored(previous.placement, monitor.work, monitor.dpi)
+        restored(
+            previous.placement,
+            monitor.work,
+            monitor.dpi,
+            Borders::standard(monitor.dpi),
+        )
     } else {
-        bounds.fit(monitor.work)
+        bounds.fit_visible(monitor.work, Borders::of(hwnd))
     };
     if !maximized && normal != bounds {
         place(hwnd, normal)?;
@@ -736,7 +851,12 @@ mod tests {
             serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
         assert_eq!(decoded, saved);
         assert_eq!(
-            restored(decoded, Rect::new(1920, 0, 1920, 1040), 120),
+            restored(
+                decoded,
+                Rect::new(1920, 0, 1920, 1040),
+                120,
+                Borders::default()
+            ),
             saved.normal
         );
     }
@@ -764,7 +884,8 @@ mod tests {
                 maximized: true
             }
         );
-        // A frame saved partly off a smaller work area opens fully inside it.
+        // A frame saved partly off a smaller work area opens with its visible frame
+        // fully inside it; the invisible 7-pixel borders may stay outside.
         assert_eq!(
             startup_for(
                 Placement {
@@ -775,8 +896,8 @@ mod tests {
                 96
             ),
             Startup {
-                x: 404,
-                y: 41,
+                x: 411,
+                y: 48,
                 width: 1500.5,
                 height: 960.5,
                 maximized: false
@@ -800,7 +921,7 @@ mod tests {
                 96
             ),
             Startup {
-                x: 2560,
+                x: 2567,
                 y: 0,
                 width: 1264.5,
                 height: 641.5,
@@ -841,6 +962,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Regression: an editor snapped to the left half was moved right and up by its
+    /// invisible borders, leaving gaps at the screen edge and above the taskbar.
+    #[test]
+    fn snapped_frames_keep_their_invisible_borders_outside_the_work_area() {
+        let work = Rect::new(0, 0, 2560, 1392);
+        let borders = Borders {
+            left: 8,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        };
+        for snapped in [
+            // Left half, right half, then the bottom-right quarter.
+            Bounds {
+                x: -8,
+                y: 0,
+                width: 1296,
+                height: 1400,
+            },
+            Bounds {
+                x: 1272,
+                y: 0,
+                width: 1296,
+                height: 1400,
+            },
+            Bounds {
+                x: 1272,
+                y: 696,
+                width: 1296,
+                height: 704,
+            },
+        ] {
+            assert_eq!(snapped.fit_visible(work, borders), snapped);
+            assert_ne!(
+                snapped.fit(work),
+                snapped,
+                "the outer frame alone would be moved"
+            );
+        }
+        // A visible frame past the work area is still pulled inside it.
+        assert_eq!(
+            Bounds {
+                x: -50,
+                y: -20,
+                width: 1296,
+                height: 1500
+            }
+            .fit_visible(work, borders),
+            Bounds {
+                x: -8,
+                y: 0,
+                width: 1296,
+                height: 1400
+            }
+        );
+    }
+
+    #[test]
+    fn standard_borders_are_the_sizing_frame_less_one_visible_pixel_and_none_on_top() {
+        let borders = Borders::standard(96);
+        assert_eq!((borders.top, borders.left), (0, borders.right));
+        assert_eq!(borders.bottom, borders.left);
+        assert!((4..=12).contains(&borders.left), "{borders:?}");
+        assert!(Borders::standard(192).left > borders.left);
     }
 
     #[test]
@@ -916,7 +1103,7 @@ mod tests {
         ];
         let target = monitor_for(saved.normal, &monitors).unwrap();
         assert_eq!(
-            restored(saved, target.work, target.dpi),
+            restored(saved, target.work, target.dpi, Borders::default()),
             Bounds {
                 x: -1280,
                 y: 40,
@@ -926,7 +1113,7 @@ mod tests {
         );
         let work = Rect::new(0, 0, 3840, 2080);
         assert_eq!(
-            restored(saved, work, 144),
+            restored(saved, work, 144, Borders::default()),
             Bounds {
                 x: 1590,
                 y: 0,
@@ -1052,7 +1239,7 @@ mod tests {
         let monitors = screen::monitors();
         let target = monitor_for(first, &monitors).unwrap();
         assert_eq!(
-            first.fit(target.work),
+            first.fit_visible(target.work, Borders::of(window.0)),
             first,
             "the initial outer frame must fit one work area"
         );
@@ -1085,7 +1272,7 @@ mod tests {
         let stale = window_bounds(window.0).unwrap();
         let target = monitor_for(stale, &monitors).unwrap();
         assert_ne!(
-            stale.fit(target.work),
+            stale.fit_visible(target.work, Borders::of(window.0)),
             stale,
             "the fixture must initially cross a work-area boundary"
         );
@@ -1109,7 +1296,7 @@ mod tests {
         let fitted = window_bounds(window.0).unwrap();
         assert_eq!(
             fitted,
-            stale.fit(target.work),
+            stale.fit_visible(target.work, Borders::of(window.0)),
             "monitor changes must refit the complete outer frame"
         );
         let saved = load().unwrap();
