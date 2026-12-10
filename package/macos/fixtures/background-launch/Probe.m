@@ -15,17 +15,57 @@ static BOOL widgetVisible;
 static BOOL noticeVisible;
 static NSString *violation;
 static NSString *phase = @"launch";
+static NSMutableArray<NSString *> *trace;
+static NSMutableDictionary<NSNumber *, NSString *> *traced;
+static NSDate *started;
+
+// Records what the probe saw, printed only when it fails.
+static void note(NSString *text) {
+    if (!trace) trace = [NSMutableArray array];
+    if (trace.count >= 400) [trace removeObjectAtIndex:0];
+    [trace addObject:[NSString stringWithFormat:@"+%.3f [%@] %@", -started.timeIntervalSinceNow, phase, text]];
+}
+
+static BOOL processExists(pid_t pid) {
+    return kill(pid, 0) == 0 || errno == EPERM;
+}
+
+static void traceInstances(void) {
+    if (!traced) traced = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (![app.executableURL.path isEqualToString:binary]) continue;
+        NSNumber *key = @(app.processIdentifier);
+        [seen addObject:key];
+        NSString *state = [NSString stringWithFormat:@"policy=%ld terminated=%d finished=%d active=%d process=%@",
+                           (long)app.activationPolicy, app.terminated, app.finishedLaunching, app.active,
+                           processExists(app.processIdentifier) ? @"alive" : @"gone"];
+        if (![traced[key] isEqualToString:state]) {
+            note([NSString stringWithFormat:@"pid %d listed: %@", app.processIdentifier, state]);
+            traced[key] = state;
+        }
+    }
+    for (NSNumber *key in traced.allKeys) {
+        if ([seen containsObject:key]) continue;
+        note([NSString stringWithFormat:@"pid %d no longer listed", key.intValue]);
+        [traced removeObjectForKey:key];
+    }
+}
 
 static void sample(void) {
+    traceInstances();
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (![app.executableURL.path isEqualToString:binary]) continue;
         if (observed && observed.processIdentifier != app.processIdentifier) {
-            violation = @"A second Jiffshot instance appeared";
+            violation = [NSString stringWithFormat:@"A second Jiffshot instance appeared: pid %d while pid %d was observed, during %@",
+                         app.processIdentifier, observed.processIdentifier, phase];
+            note(violation);
         }
         observed = app;
         if (quiet && app.activationPolicy != NSApplicationActivationPolicyAccessory) {
-            violation = [NSString stringWithFormat:@"Background activation policy was %ld",
-                         (long)app.activationPolicy];
+            violation = [NSString stringWithFormat:@"Background activation policy was %ld for pid %d during %@",
+                         (long)app.activationPolicy, app.processIdentifier, phase];
+            note(violation);
         }
         if (quiet && app.active) violation = @"Background Jiffshot became active";
     }
@@ -177,6 +217,7 @@ int main(int argc, const char **argv) {
         binary = @(argv[1]);
         cli = @(argv[2]);
         NSString *root = @(argv[3]);
+        started = [NSDate date];
         reference = NSWorkspace.sharedWorkspace.frontmostApplication;
         id observer = [NSWorkspace.sharedWorkspace.notificationCenter
             addObserverForName:NSWorkspaceDidActivateApplicationNotification
@@ -249,6 +290,7 @@ int main(int argc, const char **argv) {
             require(observed != nil && !observed.terminated, @"Reopen fixture did not start in the background");
             pid = observed.processIdentifier;
             quiet = NO;
+            phase = @"LaunchServices reopen";
             NSRunningApplication *reopened = workspaceLaunch(environment, NO);
             require(reopened.processIdentifier == pid, @"LaunchServices did not reuse the background process");
             deadline = [NSDate dateWithTimeIntervalSinceNow:15];
@@ -266,6 +308,7 @@ int main(int argc, const char **argv) {
             printf("PASS: LaunchServices reopened and promoted the existing background process\n");
 
             observed = nil;
+            phase = @"ordinary launch";
             foreground = [NSTask new];
             foreground.executableURL = [NSURL fileURLWithPath:binary];
             foreground.environment = environment;
@@ -298,6 +341,7 @@ int main(int argc, const char **argv) {
             printf("PASS: ordinary launch activated as a Regular app and quit cleanly\n");
 
             observed = nil;
+            phase = @"LaunchServices launch";
             NSRunningApplication *workspaceApp = workspaceLaunch(environment, YES);
             observed = workspaceApp;
             deadline = [NSDate dateWithTimeIntervalSinceNow:15];
@@ -366,6 +410,8 @@ int main(int argc, const char **argv) {
             }
         } @catch (NSException *exception) {
             fprintf(stderr, "FAIL: %s\n", exception.reason.UTF8String);
+            fprintf(stderr, "Probe trace (Jiffshot processes as NSWorkspace listed them):\n");
+            for (NSString *line in trace) fprintf(stderr, "  %s\n", line.UTF8String);
             result = 1;
         } @finally {
             quiet = NO;

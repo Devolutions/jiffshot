@@ -1,0 +1,75 @@
+# TEMPORARY: repeats the macOS background-launch self-test to measure its
+# flakiness. Remove before merging.
+name: Background self-test stress
+
+on:
+  push:
+    branches: [claude/adoring-diffie-f220bb]
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: macOS arm64 stress ${{ matrix.shard }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustup target add aarch64-apple-darwin
+
+      - name: Cache Cargo and the Rustolonia host
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/Library/Caches/rustolonia/host
+            target
+          key: macos-arm64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos-arm64-
+
+      - uses: ./.github/actions/use-rustolonia
+        with:
+          rid: osx-arm64
+
+      - name: Build
+        env:
+          RUSTOLONIA_HOST_DIR: ${{ env.RUSTOLONIA_STATIC_HOST_DIR }}
+        run: cargo build --release --locked -p jiffshot -p jiffshot-cli --features jiffshot/static-host --target aarch64-apple-darwin
+
+      - name: Repeat macOS background CLI launch
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          $iterations = 15
+          $failures = 0
+          foreach ($i in 1..$iterations) {
+            Write-Host "::group::iteration $i"
+            try {
+              & ./package/macos/background_selftest.ps1 `
+                -BinaryDirectory 'target/aarch64-apple-darwin/release' `
+                -Output (Join-Path $env:RUNNER_TEMP "jiffshot-background-launch-$i")
+              Write-Host "::endgroup::"
+              Write-Host "iteration $i passed"
+            } catch {
+              Write-Host "::endgroup::"
+              $failures++
+              Write-Host "::warning::iteration $i failed: $_"
+            } finally {
+              & pkill -9 -f 'jiffshot-background-launch' 2>$null
+            }
+          }
+          Write-Host "$failures of $iterations iterations failed"
+          if ($failures) { exit 1 }
