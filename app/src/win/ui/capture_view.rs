@@ -41,6 +41,7 @@ use rustolonia::{Brush, Path, TemplatedControl, WindowDecorations, WindowState};
 use rustolonia::ScrollBarVisibility;
 use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The window's colors.
@@ -160,7 +161,7 @@ struct View {
 }
 
 /// An icon toggle (`panel::Toggle`).
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Toggle {
     id: String,
     #[serde(default)]
@@ -186,7 +187,7 @@ struct Action {
     hint: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct FieldRow {
     id: String,
     #[serde(default)]
@@ -245,6 +246,38 @@ struct MenuButton {
     width: Signal<f64>,
 }
 
+/// The rebuilt rows' subscriptions and buttons, so a rebuild can put
+/// keyboard focus back on the button that had it.
+#[derive(Clone, Default)]
+struct RowControls {
+    subs: Subscriptions,
+    buttons: Rc<RefCell<BTreeMap<String, Button>>>,
+}
+
+impl RowControls {
+    /// Remembers `button` under `key` once it is built.
+    fn register(&self, key: String, button: El<Button>) -> El<Button> {
+        let buttons = self.buttons.clone();
+        button.with_op(move |_, button| {
+            buttons.borrow_mut().insert(key.clone(), button.clone());
+            Ok(())
+        })
+    }
+
+    fn focused(&self) -> Option<String> {
+        self.buttons.borrow().iter().find_map(|(key, button)| button.is_focused().unwrap_or(false).then(|| key.clone()))
+    }
+
+    fn button(&self, key: &str) -> Option<Button> {
+        self.buttons.borrow().get(key).cloned()
+    }
+
+    fn clear(&self) {
+        self.subs.clear();
+        self.buttons.borrow_mut().clear();
+    }
+}
+
 /// The window and what its callbacks need. UI thread only.
 struct Ui {
     open_in_editor: Signal<bool>,
@@ -269,8 +302,10 @@ struct Ui {
     fields: NodeRef<StackPanel>,
     /// The static controls' subscriptions, for the window's life.
     _controls: Subscriptions,
-    /// The rows' subscriptions, ended when the rows are rebuilt.
-    rows: Subscriptions,
+    /// The rows' subscriptions and buttons, ended when the rows are rebuilt.
+    rows: RowControls,
+    /// What the rows show now; none once they are cleared.
+    rendered: Option<(Vec<FieldRow>, Vec<Toggle>)>,
     /// The last menu's or panel's.
     popup: Subscriptions,
     /// The control the next menu, panel or note opens under.
@@ -555,12 +590,13 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
 
     let capture_button = {
         let hover = scope.signal(false);
+        let verb_text = move || match (tab.get(), action.get().0.as_str()) {
+            (1, "Start") | (0, "Start") => "Start images".to_owned(),
+            (1, "Stop") | (0, "Stop") => "Stop images".to_owned(),
+            (_, verb) => verb.to_owned(),
+        };
         let verb = TextBlock::el()
-            .text(move || match (tab.get(), action.get().0.as_str()) {
-                (1, "Start") | (0, "Start") => "Start images".to_owned(),
-                (1, "Stop") | (0, "Stop") => "Stop images".to_owned(),
-                (_, verb) => verb.to_owned(),
-            })
+            .text(verb_text)
             .text_alignment(TextAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Center)
             .text_wrapping(TextWrapping::Wrap)
@@ -586,6 +622,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             .background(move || if hover.get() { CAPTURE_RED_HOVER } else { CAPTURE_RED })
             .on_pointer_entered(move |_| hover.set(true))
             .on_pointer_exited(move |_| hover.set(false))
+            .automation_properties_name(verb_text)
             .tool_tip_tip(move || {
                 let (verb, detail, _) = action.get();
                 if detail.is_empty() { verb } else { format!("{verb}: {}", detail.replace('\n', " · ")) }
@@ -715,7 +752,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
         );
 
     let editor = on_click(
-        flat(dark).grid_column(2).vertical_alignment(VerticalAlignment::Center).content(
+        flat(dark).grid_column(2).vertical_alignment(VerticalAlignment::Center).automation_properties_name(crate::i18n::text("topbar.editor")).content(
             StackPanel::el()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
@@ -726,7 +763,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
         |_| run("editor".into()),
     );
     let presets = on_click(
-        flat(dark).tool_tip_tip(crate::i18n::text("capture.menu.presets")).content(
+        flat(dark).automation_properties_name(crate::i18n::text("capture.menu.presets")).tool_tip_tip(crate::i18n::text("capture.menu.presets")).content(
             StackPanel::el()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
@@ -738,6 +775,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
     );
     let new_preset = on_click(
         flat(dark)
+            .automation_properties_name("New preset from these settings")
             .tool_tip_tip("New preset from these settings")
             .content(StackPanel::el().orientation(Orientation::Horizontal).spacing(4.0).child(glyph("\u{E710}", 14.0)).child(glyph("\u{E70D}", 9.0))),
         &subs,
@@ -920,7 +958,8 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             action,
             fields,
             _controls: subs,
-            rows: Subscriptions::default(),
+            rows: RowControls::default(),
+            rendered: None,
             popup: Subscriptions::default(),
             anchor: None,
             menu_bar,
@@ -1090,9 +1129,11 @@ fn apply_view(json: &str) -> Result<()> {
     with_ui(|ui| ui.open_in_editor.set_if_changed(view.open_in_editor));
     #[cfg(target_os = "macos")]
     with_ui(|ui| ui.native_menu.update(&view.menus)).transpose()?;
-    let Some((scope, dark, fields, rows, (tab, recording, timing, interval_running, active_schedule, action))) =
-        with_ui(|ui| Some((ui.scope.clone(), ui.dark, ui.fields.get()?, ui.rows.clone(), (ui.tab, ui.recording, ui.timing, ui.interval_running, ui.active_schedule, ui.action))))
-            .flatten()
+    let Some((scope, dark, fields, rows, unchanged, (tab, recording, timing, interval_running, active_schedule, action))) = with_ui(|ui| {
+        let unchanged = ui.rendered.as_ref().is_some_and(|(fields, toggles)| *fields == view.fields && *toggles == view.toggles);
+        Some((ui.scope.clone(), ui.dark, ui.fields.get()?, ui.rows.clone(), unchanged, (ui.tab, ui.recording, ui.timing, ui.interval_running, ui.active_schedule, ui.action)))
+    })
+    .flatten()
     else {
         return Ok(());
     };
@@ -1103,6 +1144,12 @@ fn apply_view(json: &str) -> Result<()> {
     active_schedule.set_if_changed(view.active_schedule);
     let Action { verb, detail, hint } = view.capture;
     action.set_if_changed((verb, detail, hint));
+    // Rebuilding destroys the focused button, so skip it when nothing changed
+    // and otherwise move focus to the new button for the same choice.
+    if unchanged {
+        return Ok(());
+    }
+    let focused = rows.focused();
     rows.clear();
 
     let list = fields.children()?;
@@ -1113,22 +1160,27 @@ fn apply_view(json: &str) -> Result<()> {
     if !view.toggles.is_empty() {
         list.add(toggle_row(dark, &rows, &view.toggles).build(&scope)?)?;
     }
+    with_ui(|ui| ui.rendered = Some((view.fields, view.toggles)));
+    if let Some(button) = focused.and_then(|key| rows.button(&key)) {
+        let _ = button.focus_with_navigation_method_and_key_modifiers(rustolonia::NavigationMethod::Unspecified, rustolonia::KeyModifiers::NONE);
+    }
     Ok(())
 }
 
 /// The quick switches (cursor, copy and editor preview for images; microphone,
 /// system audio, webcam and editor preview for video) and the more-options menu.
-fn toggle_row(dark: Signal<bool>, subs: &Subscriptions, toggles: &[Toggle]) -> El<Grid> {
+fn toggle_row(dark: Signal<bool>, rows: &RowControls, toggles: &[Toggle]) -> El<Grid> {
     let chips = StackPanel::el()
         .orientation(Orientation::Horizontal)
         .spacing(6.0)
-        .children_iter(toggles.iter().map(|toggle| toggle_chip(dark, subs, toggle)));
+        .children_iter(toggles.iter().map(|toggle| toggle_chip(dark, rows, toggle)));
     Grid::el()
         .column_definitions("*,Auto")
         .height(34.0)
         .margin((64.0, 2.0, 0.0, 0.0))
         .child(chips)
-        .child(
+        .child(rows.register(
+            "more".into(),
             on_click(
                 flat(dark)
                     .grid_column(1)
@@ -1138,15 +1190,16 @@ fn toggle_row(dark: Signal<bool>, subs: &Subscriptions, toggles: &[Toggle]) -> E
                     .font_size(20.0)
                     .horizontal_content_alignment(HorizontalAlignment::Center)
                     .vertical_content_alignment(VerticalAlignment::Center)
+                    .automation_properties_name("More options")
                     .tool_tip_tip("More options: preview, timing, Screen Draw and recording settings")
                     .content("\u{22EF}"),
-                subs,
+                &rows.subs,
                 move |button: &Button| request("menu", "more", button.upcast()),
             ),
-        )
+        ))
 }
 
-fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<Button> {
+fn toggle_chip(dark: Signal<bool>, rows: &RowControls, toggle: &Toggle) -> El<Button> {
     let icon = match toggle.id.as_str() {
         "cursor-both" | "image:switch:cursor" | "video:switch:record-cursor" => "\u{E962}",
         "image:switch:clipboard" => "\u{E8C8}",
@@ -1159,6 +1212,7 @@ fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<
     let on = toggle.on;
     let id = toggle.id.clone();
     let state = if on { "on" } else { "off" };
+    let name = format!("{}: {state}", toggle.label);
     let button = Button::el()
         .width(34.0)
         .height(32.0)
@@ -1171,14 +1225,11 @@ fn toggle_chip(dark: Signal<bool>, subs: &Subscriptions, toggle: &Toggle) -> El<
         .background(move || if on { palette(dark).accent } else { parts::TRANSPARENT })
         .border_brush(move || if on { palette(dark).accent } else { palette(dark).frame })
         .border_thickness(1.0)
-        .tool_tip_tip(format!("{}: {state}", toggle.label))
+        .automation_properties_name(name.clone())
+        .tool_tip_tip(name)
         .content(glyph(icon, 16.0).foreground(move || if on { WHITE } else { palette(dark).text }));
     let button = if id == "switch:preview" { button.name("capture-auto-editor") } else { button };
-    on_click(
-        button,
-        subs,
-        move |_| run(format!("pick:{id}")),
-    )
+    rows.register(id.clone(), on_click(button, &rows.subs, move |_| run(format!("pick:{id}"))))
 }
 
 /// One segment of the icon capsule mode switch.
@@ -1201,6 +1252,10 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .vertical_content_alignment(VerticalAlignment::Stretch)
             .background(move || if on() { selected_background() } else { parts::TRANSPARENT })
+            .automation_properties_name(move || {
+                let label = crate::i18n::t(label_key);
+                if on() { crate::i18n::tf("capture.mode.selected", &[("mode", &label)]) } else { label }
+            })
             .tool_tip_tip(crate::i18n::tip_with_shortcut(tip_key, raw_shortcut))
             .content(
                 Grid::el()
@@ -1239,7 +1294,7 @@ fn mode_button(dark: Signal<bool>, tab: Signal<usize>, subs: &Subscriptions, i: 
 }
 
 /// A dropdown row: label, the dropdown (a menu) and maybe a gear (a panel).
-fn field_row(dark: Signal<bool>, subs: &Subscriptions, field: &FieldRow) -> El<Grid> {
+fn field_row(dark: Signal<bool>, rows: &RowControls, field: &FieldRow) -> El<Grid> {
     let id = field.id.clone();
     let drop = Button::el()
         .grid_column(1)
@@ -1252,6 +1307,7 @@ fn field_row(dark: Signal<bool>, subs: &Subscriptions, field: &FieldRow) -> El<G
         .padding((9.0, 0.0, 7.0, 0.0))
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .vertical_content_alignment(VerticalAlignment::Center)
+        .automation_properties_name(format!("{}: {}", field.label.trim_end_matches(':'), field.text))
         .tool_tip_tip(field.text.clone())
         .content(
             DockPanel::el()
@@ -1262,12 +1318,21 @@ fn field_row(dark: Signal<bool>, subs: &Subscriptions, field: &FieldRow) -> El<G
         .column_definitions("86,*,34")
         .height(30.0)
         .child(TextBlock::el().text(field.label.clone()).vertical_alignment(VerticalAlignment::Center).font_size(13.5))
-        .child(on_click(drop, subs, move |button: &Button| request("menu", &id, button.upcast())));
+        .child(rows.register(field.id.clone(), on_click(drop, &rows.subs, move |button: &Button| request("menu", &id, button.upcast()))));
     match field.gear.clone() {
-        Some(panel) => grid.child(on_click(
-            flat(dark).grid_column(2).padding((6.0, 4.0)).horizontal_alignment(HorizontalAlignment::Right).tool_tip_tip("Region size and position").content(glyph("\u{E713}", 14.0)),
-            subs,
-            move |button: &Button| request("panel", &panel, button.upcast()),
+        Some(panel) => grid.child(rows.register(
+            format!("gear:{}", field.id),
+            on_click(
+                flat(dark)
+                    .grid_column(2)
+                    .padding((6.0, 4.0))
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .automation_properties_name("Region size and position")
+                    .tool_tip_tip("Region size and position")
+                    .content(glyph("\u{E713}", 14.0)),
+                &rows.subs,
+                move |button: &Button| request("panel", &panel, button.upcast()),
+            ),
         )),
         None => grid,
     }
@@ -1298,6 +1363,7 @@ fn close_to_tray() {
     }
     let cleared = with_ui(|ui| {
         ui.anchor = None;
+        ui.rendered = None;
         (ui.window.get(), ui.fields.get(), ui.rows.clone(), ui.popup.clone())
     });
     if let Some((window, fields, rows, popup)) = cleared {

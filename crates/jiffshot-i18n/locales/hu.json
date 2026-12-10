@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Kijelölés:",
   "capture.field.effects_colon": "Effektek:",
   "capture.field.share_colon": "Megosztás:",
+  "capture.mode.selected": "{mode}, kijelölve",
   "capture.sel.region": "Terület",
   "capture.sel.region_fixed": "Terület ({w} × {h})",
   "capture.sel.window": "Ablak",
