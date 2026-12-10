@@ -18,6 +18,7 @@ static NSString *phase = @"launch";
 static NSMutableArray<NSString *> *trace;
 static NSMutableDictionary<NSNumber *, NSString *> *traced;
 static NSDate *started;
+static NSUInteger exitedEntries;
 
 // Records what the probe saw, printed only when it fails.
 static void note(NSString *text) {
@@ -27,7 +28,14 @@ static void note(NSString *text) {
 }
 
 static BOOL processExists(pid_t pid) {
-    return kill(pid, 0) == 0 || errno == EPERM;
+    return pid > 0 && (kill(pid, 0) == 0 || errno == EPERM);
+}
+
+// While an app quits, NSWorkspace can briefly list a leftover entry for it:
+// terminated, with process identifier -1 and activation policy -1. That is
+// not a running instance, so the checks below skip it.
+static BOOL hasExited(NSRunningApplication *app) {
+    return app.terminated || app.processIdentifier <= 0;
 }
 
 static void traceInstances(void) {
@@ -56,6 +64,10 @@ static void sample(void) {
     traceInstances();
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (![app.executableURL.path isEqualToString:binary]) continue;
+        if (hasExited(app)) {
+            exitedEntries++;
+            continue;
+        }
         if (observed && observed.processIdentifier != app.processIdentifier) {
             violation = [NSString stringWithFormat:@"A second Jiffshot instance appeared: pid %d while pid %d was observed, during %@",
                          app.processIdentifier, observed.processIdentifier, phase];
@@ -435,6 +447,10 @@ int main(int argc, const char **argv) {
                 result = 1;
             }
             [reference activateWithOptions:0];
+        }
+        if (exitedEntries) {
+            printf("NOTE: skipped %lu samples of exited Jiffshot entries that NSWorkspace still listed\n",
+                   (unsigned long)exitedEntries);
         }
         return result;
     }

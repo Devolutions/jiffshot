@@ -53,7 +53,7 @@ jobs:
         timeout-minutes: 60
         shell: pwsh
         run: |
-          $iterations = 15
+          $iterations = 25
           $failures = 0
           foreach ($i in 1..$iterations) {
             Write-Host "::group::iteration $i"
@@ -68,8 +68,8 @@ jobs:
               $failures++
               Write-Host "::warning::iteration $i failed: $_"
             } finally {
-              & pkill -9 -f 'jiffshot-background-launch' 2>$null
+              & pkill -9 -f 'jiffshot-background-launch' 2>$null; $global:LASTEXITCODE = 0
             }
           }
           Write-Host "$failures of $iterations iterations failed"
-          if ($failures) { exit 1 }
+          exit [int]($failures -ne 0)
