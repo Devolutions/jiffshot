@@ -293,14 +293,44 @@ fn payload_with_png(frame: &Frame, png: Option<&[u8]>) -> io::Result<(Vec<u8>, V
     })
 }
 
+fn utf16_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((text.len() + 1) * 2);
+    for unit in text.encode_utf16().chain(Some(0)) {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
 /// Replaces the clipboard contents with text.
 pub fn copy_text(text: &str, owner: isize) -> io::Result<()> {
-    let units: Vec<u8> = text
-        .encode_utf16()
-        .chain(Some(0))
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
+    let units = utf16_bytes(text);
     put(owner, &[(CF_UNICODETEXT, &units)])
+}
+
+/// Replaces the clipboard contents with text that Windows clipboard history,
+/// cloud clipboard sync and clipboard monitors are asked to skip (for
+/// secrets).
+pub fn copy_private_text(text: &str, owner: isize) -> io::Result<()> {
+    static FORMATS: std::sync::OnceLock<[u32; 3]> = std::sync::OnceLock::new();
+    let formats = FORMATS.get_or_init(|| {
+        // SAFETY: plain Win32 calls with NUL-terminated names.
+        let reg = |name: &str| unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+        [
+            reg("ExcludeClipboardContentFromMonitorProcessing"),
+            reg("CanIncludeInClipboardHistory"),
+            reg("CanUploadToCloudClipboard"),
+        ]
+    });
+    let units = utf16_bytes(text);
+    let zero = 0u32.to_le_bytes();
+    let mut items: Vec<(u32, &[u8])> = Vec::with_capacity(4);
+    items.push((CF_UNICODETEXT, &units));
+    for &fmt in formats {
+        if fmt != 0 {
+            items.push((fmt, &zero));
+        }
+    }
+    put(owner, &items)
 }
 
 /// The `CF_HDROP` payload for `files`: a `DROPFILES` header followed by a

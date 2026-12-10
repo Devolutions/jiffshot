@@ -11,9 +11,9 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
     PostMessageW, SetWindowPlacement, SetWindowPos, ShowWindow, MINMAXINFO, SIZE_MINIMIZED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WM_APP,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_MOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WS_OVERLAPPEDWINDOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WM_APP,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE,
+    WM_NCDESTROY, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WS_OVERLAPPEDWINDOW,
 };
 
 const SECTION: &str = "editor_window";
@@ -241,8 +241,11 @@ fn client_dips(frame: Bounds, dpi: u32) -> (f64, f64) {
 
 /// Call before Avalonia shows a hidden editor again (opening it from the tray,
 /// or restoring it after a capture): Avalonia re-shows a hidden window in the
-/// state it last applied itself, which is not a maximize done in the window's
-/// title bar, so the editor came back restored and its saved state was lost.
+/// state it last applied itself, not the one the person last chose in the title
+/// bar, with the mouse or with snapping. A maximize done there came back restored;
+/// and once Avalonia had maximized the editor (a maximized startup, or a reopen
+/// here), un-maximizing or snapping it afterward came back maximized after every
+/// capture. So hand Avalonia the state the window really had each time.
 pub(super) fn before_show(scope: &rustolonia::AppScope, window: &rustolonia::Window) {
     use rustolonia::WindowState;
     let Ok(handle) = scope.platform_handle(window) else { return };
@@ -262,19 +265,28 @@ pub(super) fn before_show(scope: &rustolonia::AppScope, window: &rustolonia::Win
         // SAFETY: the query does not retain hwnd.
         unsafe { IsZoomed(hwnd) } != 0
     ));
-    if !maximized {
-        return;
-    }
-    // Setting the state Avalonia already reports is ignored, so step through Normal:
-    // while the window is hidden, Avalonia only records the state for its next Show.
+    let (wanted, other) = if maximized {
+        (WindowState::Maximized, WindowState::Normal)
+    } else {
+        // SAFETY: the query does not retain hwnd.
+        if unsafe { IsIconic(hwnd) } == 0 {
+            if let Err(error) = keep_current_bounds(hwnd) {
+                eprintln!("Editor placement: could not keep the editor where it was: {error}");
+            }
+        }
+        (WindowState::Normal, WindowState::Maximized)
+    };
+    // Setting the state Avalonia already reports is ignored, though the state it
+    // shows with may differ, so step through the other one: while the window is
+    // hidden, Avalonia only records the state for its next Show.
     let result = match avalonia {
-        Ok(WindowState::Maximized) => window
-            .set_window_state(WindowState::Normal)
-            .and_then(|()| window.set_window_state(WindowState::Maximized)),
-        _ => window.set_window_state(WindowState::Maximized),
+        Ok(state) if state == wanted => window
+            .set_window_state(other)
+            .and_then(|()| window.set_window_state(wanted)),
+        _ => window.set_window_state(wanted),
     };
     if let Err(error) = result {
-        eprintln!("Editor placement: could not keep the editor maximized: {error}");
+        eprintln!("Editor placement: could not keep the editor's window state: {error}");
     }
     crate::trace::line(&format!(
         "editor placement: before show applied visible={} zoomed={}",
@@ -284,8 +296,7 @@ pub(super) fn before_show(scope: &rustolonia::AppScope, window: &rustolonia::Win
     ));
 }
 
-/// Sets the bounds a maximized window restores to, without changing its state.
-fn set_restore_bounds(hwnd: HWND, normal: Bounds, monitor: &screen::Monitor) -> io::Result<()> {
+fn window_placement(hwnd: HWND) -> io::Result<WINDOWPLACEMENT> {
     // SAFETY: WINDOWPLACEMENT is plain data; zero is a valid starting value.
     let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
@@ -293,25 +304,71 @@ fn set_restore_bounds(hwnd: HWND, normal: Bounds, monitor: &screen::Monitor) -> 
     if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // rcNormalPosition is in workspace coordinates: relative to the work area,
-    // not the monitor, when a taskbar sits on the top or left edge.
+    Ok(placement)
+}
+
+/// `bounds` in the workspace coordinates of `rcNormalPosition`: relative to the
+/// work area, not the monitor, when a taskbar sits on the top or left edge.
+fn workspace_rect(bounds: Bounds, monitor: &screen::Monitor) -> RECT {
     let (dx, dy) = (
         monitor.work.x - monitor.rect.x,
         monitor.work.y - monitor.rect.y,
     );
-    placement.flags = 0;
-    placement.showCmd = SW_SHOWMAXIMIZED as u32;
-    placement.rcNormalPosition = RECT {
-        left: normal.x - dx,
-        top: normal.y - dy,
-        right: normal.x - dx + normal.width,
-        bottom: normal.y - dy + normal.height,
-    };
+    RECT {
+        left: bounds.x - dx,
+        top: bounds.y - dy,
+        right: bounds.x - dx + bounds.width,
+        bottom: bounds.y - dy + bounds.height,
+    }
+}
+
+fn set_placement(hwnd: HWND, placement: &WINDOWPLACEMENT) -> io::Result<()> {
     // SAFETY: hwnd is live and placement is fully initialized.
-    if unsafe { SetWindowPlacement(hwnd, &placement) } == 0 {
+    if unsafe { SetWindowPlacement(hwnd, placement) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Sets the bounds a maximized window restores to, without changing its state.
+fn set_restore_bounds(hwnd: HWND, normal: Bounds, monitor: &screen::Monitor) -> io::Result<()> {
+    let mut placement = window_placement(hwnd)?;
+    placement.flags = 0;
+    placement.showCmd = SW_SHOWMAXIMIZED as u32;
+    placement.rcNormalPosition = workspace_rect(normal, monitor);
+    set_placement(hwnd, &placement)
+}
+
+/// Makes where a hidden, restored editor is now the place it is shown again.
+///
+/// A window snapped to half the screen (or a corner) keeps the size it had before
+/// snapping as its restored bounds, and Windows puts it back there whenever it is
+/// shown restored, which is how Avalonia shows it: after every capture the editor
+/// left its half of the screen. Its current bounds become its restored ones instead.
+fn keep_current_bounds(hwnd: HWND) -> io::Result<()> {
+    let bounds = window_bounds(hwnd)?;
+    let monitors = screen::monitors();
+    let monitor = monitor_for(bounds, &monitors)
+        .ok_or_else(|| io::Error::other("no usable monitor is available for the editor"))?;
+    let mut placement = window_placement(hwnd)?;
+    let current = workspace_rect(bounds, monitor);
+    let normal = placement.rcNormalPosition;
+    if (normal.left, normal.top, normal.right, normal.bottom)
+        == (current.left, current.top, current.right, current.bottom)
+    {
+        return Ok(());
+    }
+    crate::trace::line(&format!(
+        "editor placement: keep snapped bounds {bounds:?} instead of {},{} {}x{}",
+        normal.left,
+        normal.top,
+        normal.right - normal.left,
+        normal.bottom - normal.top
+    ));
+    placement.flags = 0;
+    placement.showCmd = SW_HIDE as u32;
+    placement.rcNormalPosition = current;
+    set_placement(hwnd, &placement)
 }
 
 /// Installs on the UI thread after Rustolonia has created the native editor window.

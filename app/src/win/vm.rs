@@ -13,7 +13,7 @@
 use crate::vm_support::{publish, publish_update, watch, Element, ElementSink, ModelCell, Published as Signal};
 use rustolonia::Result;
 
-/// Linux has no workflow crate; this stands in for the one name used from it.
+/// Linux has no workflow crate; this stands in for the names used from it.
 #[cfg(target_os = "linux")]
 mod jiffshot_workflow {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,12 @@ mod jiffshot_workflow {
         Legacy,
         StatusUnknown,
         Unavailable,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum TrayClick {
+        #[default]
+        CaptureWindow,
     }
 }
 
@@ -1397,6 +1403,8 @@ pub struct TrayViewModelSink {
     pub schedule: Signal<bool>,
     pub schedule_paused: Signal<bool>,
     pub can_repeat: Signal<bool>,
+    /// What a left-click on the icon does.
+    pub tray_click: Signal<jiffshot_workflow::TrayClick>,
     pub recent_captures: Signal<Vec<String>>,
 }
 
@@ -1414,6 +1422,7 @@ impl TrayViewModelSink {
             schedule: Signal::new(false),
             schedule_paused: Signal::new(false),
             can_repeat: Signal::new(false),
+            tray_click: Signal::new(jiffshot_workflow::TrayClick::default()),
             recent_captures: Signal::new(Vec::new()),
         }
     }
@@ -1447,6 +1456,9 @@ impl TrayViewModelSink {
     }
     pub fn set_can_repeat(&self, value: bool) -> Result<()> {
         publish(self.can_repeat, value)
+    }
+    pub fn set_tray_click(&self, value: jiffshot_workflow::TrayClick) -> Result<()> {
+        publish(self.tray_click, value)
     }
     pub fn add_recent_captures(&self, value: impl AsRef<str>) -> Result<()> {
         let value = value.as_ref().to_owned();

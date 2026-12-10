@@ -25,6 +25,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -49,7 +58,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -484,7 +493,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -562,7 +571,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -855,7 +864,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1305,7 +1314,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jiffshot"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -1351,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-capture"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "block2",
@@ -1386,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-control",
  "serde_json",
@@ -1395,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-control"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-capture",
  "libc",
@@ -1406,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-doc"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ab_glyph",
  "fontdb",
@@ -1420,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-i18n"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -1428,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-video"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-capture",
  "jiffshot-control",
@@ -1440,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-web"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiffshot-doc",
  "serde_json",
@@ -1450,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "jiffshot-workflow"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1464,6 +1473,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
+ "regex",
  "resvg",
  "serde",
  "serde_json",
@@ -2040,7 +2050,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2300,6 +2310,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
 name = "resvg"
 version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2352,7 +2391,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2682,7 +2721,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -3,8 +3,12 @@
 //! the values the dialog sends back change the settings.
 
 use crate::panel::{check_row, choice, hotkey, int, note, number, on, string, Row, FPS};
-use crate::settings::Settings;
+use crate::settings::{Settings, TrayClick};
 use serde_json::Value;
+
+/// The Capture tab's tray-click row (Windows), after the twelve rows every
+/// platform has.
+const TRAY_CLICK_ROW: usize = 12;
 
 const AUDIO: [(&str, &str); 4] = [
     ("system", "prefs.audio.system"),
@@ -23,7 +27,8 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
         .position(|(v, _)| *v == s.record_audio)
         .unwrap_or(0);
     let audio_labels: Vec<&str> = AUDIO.iter().map(|(_, key)| jiffshot_i18n::t(key)).collect();
-    vec![
+    #[allow(unused_mut)]
+    let mut rows = vec![
         check_row(
             if cfg!(target_os = "macos") {
                 jiffshot_i18n::t("prefs.row.startup_mac")
@@ -77,7 +82,18 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
             60,
         )
         .with_id("draw_fade"),
-    ]
+    ];
+    // Windows only: its notification-area icon is where Jiffshot handles a
+    // left-click on the icon itself.
+    #[cfg(windows)]
+    {
+        let labels: Vec<&str> = TrayClick::ALL.iter().map(|c| jiffshot_i18n::t(c.label_key())).collect();
+        rows.push(
+            choice(jiffshot_i18n::t("prefs.row.tray_click"), &labels, s.tray_click.index())
+                .with_id("tray_click"),
+        );
+    }
+    rows
 }
 
 /// Applies the Capture tab; returns the Run-at-startup choice when it changed.
@@ -94,6 +110,10 @@ pub fn apply_capture(s: &mut Settings, values: &[Value], runs_at_startup: bool) 
     s.record_cursor = on(values, 9);
     s.screen_draw = on(values, 10);
     s.draw_fade_seconds = clamp(11, 0, 60) as u32;
+    // Absent (macOS, or a dialog built before this row existed): unchanged.
+    if let Some(index) = values.get(TRAY_CLICK_ROW).and_then(Value::as_u64) {
+        s.tray_click = TrayClick::from_index(index as usize);
+    }
     (on(values, 0) != runs_at_startup).then(|| on(values, 0))
 }
 
@@ -262,6 +282,35 @@ mod tests {
             .collect();
         apply_capture(&mut s, &values, false);
         assert_eq!(s.delay_seconds, 120);
+    }
+
+    #[test]
+    fn the_tray_click_choice_is_applied_and_kept_when_absent() {
+        let mut s = Settings::default();
+        let mut values = vec![Value::Null; TRAY_CLICK_ROW + 1];
+        values[TRAY_CLICK_ROW] = json!(TrayClick::Editor.index());
+        apply_capture(&mut s, &values, false);
+        assert_eq!(s.tray_click, TrayClick::Editor);
+        apply_capture(&mut s, &values[..TRAY_CLICK_ROW], false);
+        assert_eq!(s.tray_click, TrayClick::Editor, "a dialog without the row leaves it alone");
+        values[TRAY_CLICK_ROW] = json!(99);
+        apply_capture(&mut s, &values, false);
+        assert_eq!(s.tray_click, TrayClick::CaptureWindow, "an out-of-range choice is the default");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_capture_tab_offers_the_tray_click_choice_on_windows() {
+        let s = Settings { tray_click: TrayClick::Capture, ..Settings::default() };
+        let rows = capture(&s, false);
+        match &rows[TRAY_CLICK_ROW] {
+            Row::Choice { id, choices, value, .. } => {
+                assert_eq!(id.as_deref(), Some("tray_click"));
+                assert_eq!(choices.len(), TrayClick::ALL.len());
+                assert_eq!(*value, TrayClick::Capture.index());
+            }
+            _ => panic!("the tray click row is not a choice"),
+        }
     }
 
     #[test]

@@ -913,17 +913,51 @@ impl Editor {
     }
 
     /// Returns whether the active region intersects any editable annotation.
+    /// Moved image pieces don't count: a lift merges them into the image.
     pub fn region_overlaps_annotations(&self) -> bool {
         self.region
-            .is_some_and(|region| self.intersects_annotation(region))
+            .is_some_and(|region| self.region_pieces(region).is_none())
     }
 
-    fn intersects_annotation(&self, region: IRect) -> bool {
+    /// The image objects a lift of `region` first merges into the background,
+    /// so a region drawn over an earlier moved piece moves what shows there.
+    /// `None` when the region touches an annotation that must stay editable,
+    /// or when merging an image would lift it above something beneath it.
+    fn region_pieces(&self, region: IRect) -> Option<Vec<u64>> {
         let region = region.to_box();
-        self.doc
+        let mut merge = Vec::new();
+        let mut kept: Vec<Box2> = Vec::new();
+        // Objects run bottom to top.
+        for object in &self.doc.objects {
+            let bounds = object.bounds();
+            if !bounds.intersects(&region) {
+                kept.push(bounds);
+                continue;
+            }
+            let piece = object.zone.is_none()
+                && matches!(&object.kind, Kind::Image { image, .. } if image.pixmap.is_some());
+            if !piece || kept.iter().any(|below| below.intersects(&bounds)) {
+                return None;
+            }
+            merge.push(object.id);
+        }
+        Some(merge)
+    }
+
+    /// The background with the `merge` objects drawn into it.
+    fn merged_background(&self, merge: &[u64]) -> std::borrow::Cow<'_, Pixmap> {
+        if merge.is_empty() {
+            return std::borrow::Cow::Borrowed(self.doc.background());
+        }
+        let mut flat = Document::new(self.doc.background().clone());
+        flat.objects = self
+            .doc
             .objects
             .iter()
-            .any(|object| object.bounds().intersects(&region))
+            .filter(|o| merge.contains(&o.id))
+            .cloned()
+            .collect();
+        std::borrow::Cow::Owned(flat.flatten())
     }
 
     /// Renders selected annotations into a transparent image in document order.
@@ -2904,12 +2938,12 @@ impl Editor {
         let Some(r) = r.intersect(&self.doc.bounds()) else {
             return;
         };
-        if self.intersects_annotation(r) {
+        let Some(merge) = self.region_pieces(r) else {
             self.events |= EVENT_REGION_OVERLAP;
             return;
-        }
+        };
         let lifted = if smart {
-            crate::smart::lift_mask(self.doc.background(), r)
+            crate::smart::lift_mask(&self.merged_background(&merge), r)
         } else {
             None
         };
@@ -2922,6 +2956,7 @@ impl Editor {
             } else {
                 "Move selection"
             },
+            &merge,
         );
     }
 
@@ -2929,10 +2964,10 @@ impl Editor {
         let Some(r) = r.intersect(&self.doc.bounds()) else {
             return;
         };
-        if self.intersects_annotation(r) {
+        let Some(merge) = self.region_pieces(r) else {
             self.events |= EVENT_REGION_OVERLAP;
             return;
-        }
+        };
         let (cx, cy, rx, ry) = (
             r.w as f32 / 2.0,
             r.h as f32 / 2.0,
@@ -2947,7 +2982,7 @@ impl Editor {
                 })
             })
             .collect::<Vec<_>>();
-        self.lift_mask(r, &mask, "Move selection");
+        self.lift_mask(r, &mask, "Move selection", &merge);
     }
 
     fn lift_polygon(&mut self, points: &[Pt]) {
@@ -2957,10 +2992,10 @@ impl Editor {
         let Some(r) = b.to_irect().intersect(&self.doc.bounds()) else {
             return;
         };
-        if self.intersects_annotation(r) {
+        let Some(merge) = self.region_pieces(r) else {
             self.events |= EVENT_REGION_OVERLAP;
             return;
-        }
+        };
         // Even-odd point-in-polygon per pixel center.
         let inside = |x: f32, y: f32| {
             let mut c = false;
@@ -2977,7 +3012,7 @@ impl Editor {
             .flat_map(|y| (0..r.w).map(move |x| (x, y)))
             .map(|(x, y)| inside((r.x + x) as f32 + 0.5, (r.y + y) as f32 + 0.5))
             .collect();
-        self.lift_mask(r, &mask, "Move selection");
+        self.lift_mask(r, &mask, "Move selection", &merge);
     }
 
     /// Selects the area of similar color around `p` and lifts it.
@@ -2989,7 +3024,7 @@ impl Editor {
             raster::flood_mask(self.doc.background(), p.x as i32, p.y as i32, tolerance)
         };
         let Some((area, mask)) = found else { return };
-        self.lift_mask(area, &mask, "Magic Wand");
+        self.lift_mask(area, &mask, "Magic Wand", &[]);
     }
 
     /// Clears the image along a stroke from `a` to `b`.
@@ -3025,9 +3060,11 @@ impl Editor {
     }
 
     /// Lifts the masked pixels of `area` into an image object and fills the
-    /// hole as `background_fill` says.
-    fn lift_mask(&mut self, area: IRect, mask: &[bool], label: &str) {
-        let bg = self.doc.background();
+    /// hole as `background_fill` says. The `merge` objects are drawn into the
+    /// background first, in the same undo step.
+    fn lift_mask(&mut self, area: IRect, mask: &[bool], label: &str, merge: &[u64]) {
+        let merged = self.merged_background(merge);
+        let bg: &Pixmap = &merged;
         let (aw, ah) = (area.w as usize, area.h as usize);
         let (mut x0, mut y0, mut x1, mut y1) = (aw, ah, 0, 0);
         for y in 0..ah {
@@ -3105,6 +3142,7 @@ impl Editor {
         let mut new_id = 0;
         let below_annotations = self.tool == Tool::Select;
         self.edit_document(label, |d| {
+            d.objects.retain(|o| !merge.contains(&o.id));
             d.set_background(filled);
             new_id = d.add(
                 Kind::Image {
@@ -5710,6 +5748,73 @@ mod tests {
         assert_eq!(fills, [Rgba::RED, Rgba::BLACK, Rgba::RED, Rgba::BLACK]);
         assert_eq!(e.doc.get(first).unwrap().style.fill, Rgba::BLACK);
         assert_eq!(e.selected_ids().len(), 2);
+    }
+
+    #[test]
+    fn a_region_over_a_moved_piece_moves_what_shows_there() {
+        let mut background = raster::solid(400, 300, Rgba::WHITE).unwrap();
+        for y in 20..40 {
+            for x in 20..40 {
+                raster::set_pixel(&mut background, x, y, Rgba::RED);
+            }
+        }
+        let mut e = Editor::new(Document::new(background));
+        e.set_tool(Tool::Select);
+        e.background_fill = BackgroundFill::Color;
+        drag(&mut e, (10.0, 10.0), (50.0, 50.0));
+        drag(&mut e, (30.0, 30.0), (130.0, 130.0));
+        assert_eq!(e.document().objects.len(), 1);
+        assert_eq!(raster::pixel(&e.document().flatten(), 130, 130), Rgba::RED);
+
+        // A second region over the moved piece moves it, not the first selection.
+        drag(&mut e, (100.0, 100.0), (160.0, 160.0));
+        assert_eq!(e.selected_region(), Some(IRect::new(100, 100, 60, 60)));
+        assert!(!e.region_overlaps_annotations());
+        e.take_events();
+        drag(&mut e, (130.0, 130.0), (230.0, 130.0));
+        assert_eq!(e.take_events() & EVENT_REGION_OVERLAP, 0);
+        assert_eq!(e.document().objects.len(), 1, "the earlier piece is merged");
+        let flat = e.document().flatten();
+        assert_eq!(raster::pixel(&flat, 230, 130), Rgba::RED);
+        assert_eq!(raster::pixel(&flat, 130, 130), Rgba::WHITE);
+        assert!(matches!(
+            e.selected().map(|o| &o.kind),
+            Some(Kind::Image { .. })
+        ));
+
+        // Merging and moving is one undo step back to the separate piece.
+        assert!(e.undo());
+        assert_eq!(e.document().objects.len(), 1);
+        assert_eq!(
+            raster::pixel(e.document().background(), 130, 130),
+            Rgba::WHITE
+        );
+        assert_eq!(raster::pixel(&e.document().flatten(), 130, 130), Rgba::RED);
+    }
+
+    #[test]
+    fn a_region_over_an_image_is_refused_when_merging_would_reorder_it() {
+        let piece = raster::solid(50, 30, Rgba::BLUE).unwrap();
+        for (x, refused) in [(120.0, true), (140.0, false)] {
+            let mut e = editor();
+            let (kind, style) = square(100.0, Rgba::RED);
+            e.add_object("Add", kind, style);
+            // The image sits above the square and covers part of it at x = 120.
+            e.add_object(
+                "Add",
+                Kind::Image {
+                    rect: Box2::from_xywh(x, 10.0, 50.0, 30.0),
+                    image: ImageRef::new("piece", piece.clone()),
+                },
+                Style {
+                    width: 0.0,
+                    ..Style::default()
+                },
+            );
+            e.set_tool(Tool::Select);
+            drag(&mut e, (175.0, 5.0), (150.0, 45.0));
+            assert_eq!(e.region_overlaps_annotations(), refused, "image at {x}");
+        }
     }
 
     #[test]

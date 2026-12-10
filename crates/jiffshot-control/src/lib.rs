@@ -114,6 +114,10 @@ impl Response {
 pub struct Error {
     pub code: ErrorCode,
     pub message: String,
+    /// Structured context for programs, such as the candidates of an
+    /// `ambiguous` match. Absent from most errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
 }
 
 impl Error {
@@ -121,7 +125,13 @@ impl Error {
         Error {
             code,
             message: message.into(),
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Error {
+        self.details = Some(details);
+        self
     }
 }
 
@@ -153,6 +163,11 @@ pub enum ErrorCode {
     Transport,
     /// Anything else that went wrong while doing the work.
     Internal,
+    /// More than one control or text matched where exactly one was required;
+    /// `details.candidates` lists them.
+    Ambiguous,
+    /// Windows reports the target window as not responding.
+    AppHung,
 }
 
 impl ErrorCode {
@@ -166,16 +181,20 @@ impl ErrorCode {
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::Transport => "transport",
             ErrorCode::Internal => "internal",
+            ErrorCode::Ambiguous => "ambiguous",
+            ErrorCode::AppHung => "app_hung",
         }
     }
 
     /// The CLI's exit code for a failure of this kind: 2 for bad usage, 3
-    /// when Jiffshot cannot be reached, 4 for timeouts and 1 otherwise.
+    /// when Jiffshot cannot be reached, 4 for timeouts, 5 when the target app
+    /// is not responding and 1 otherwise.
     pub fn exit_code(self) -> i32 {
         match self {
             ErrorCode::InvalidRequest => 2,
             ErrorCode::Unavailable | ErrorCode::Transport | ErrorCode::Unsupported => 3,
             ErrorCode::Timeout => 4,
+            ErrorCode::AppHung => 5,
             _ => 1,
         }
     }
@@ -699,8 +718,8 @@ mod windows {
                 return Err(Error::new(
                     ErrorCode::Timeout,
                     format!(
-                        "no response within {:.0} s (the command may still complete)",
-                        timeout.as_secs_f64()
+                        "no response within {} (the command may still complete)",
+                        crate::span(timeout)
                     ),
                 ))
             }
@@ -719,6 +738,15 @@ pub use windows::{call, connect, pipe_name, send, serve, session_id, user_sid, P
 
 #[cfg(all(windows, feature = "test-util"))]
 pub use windows::{serve_with_test_suffix, TEST_PIPE_SUFFIX_ENV};
+
+/// A duration as people say it: "250 ms" below a second, else whole seconds.
+pub(crate) fn span(d: std::time::Duration) -> String {
+    if d < std::time::Duration::from_secs(1) {
+        format!("{} ms", d.as_millis())
+    } else {
+        format!("{:.0} s", d.as_secs_f64())
+    }
+}
 
 #[cfg(test)]
 mod tests {

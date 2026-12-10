@@ -1,22 +1,23 @@
 //! Finding things on screen for the control server: top-level windows (and
 //! bringing one to the front), text by OCR, and controls by UI Automation.
 
-use jiffshot_capture::{ocr, screen, targets, Rect};
+use super::matching::{contains_ascii_icase, normalize};
+use jiffshot_capture::{ocr, targets, Rect};
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
-};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_RESTORE,
+    WS_EX_TOOLWINDOW,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -32,17 +33,28 @@ pub struct Window {
     pub rect: Rect,
     pub minimized: bool,
     pub foreground: bool,
+    /// The window that owns this one (a dialog's parent), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<isize>,
+    /// Whether it blocks its owner: an owned window whose owner is disabled.
+    pub modal: bool,
+    /// False while a modal window of its own blocks it.
+    pub enabled: bool,
 }
 
 /// What to look for among top-level windows.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Query {
     pub hwnd: Option<isize>,
     /// Substring of the title, any case.
     pub title: Option<String>,
+    /// The whole title must match (any case).
+    pub title_exact: bool,
     /// Executable name, any case, `.exe` optional.
     pub process: Option<String>,
     pub class: Option<String>,
+    /// Windows to leave out (those already there before an action).
+    pub exclude: Vec<isize>,
     /// Untitled, tool and our own windows too.
     pub all: bool,
 }
@@ -55,22 +67,73 @@ impl Query {
             && self.class.is_none()
     }
 
+    #[cfg(test)]
     fn matches(&self, w: &Window) -> bool {
-        let process = |p: &str| {
-            let p = p.to_ascii_lowercase();
-            let name = w.process.to_ascii_lowercase();
-            name == p || name.strip_suffix(".exe") == Some(p.as_str())
+        CompiledQuery::new(self).matches_window(w)
+    }
+}
+
+struct CompiledQuery<'a> {
+    query: &'a Query,
+    title_needle: Option<String>,
+    process_needle: Option<String>,
+}
+
+impl<'a> CompiledQuery<'a> {
+    fn new(query: &'a Query) -> Self {
+        let title_needle = query.title.as_deref().map(|t| {
+            if query.title_exact {
+                normalize(t)
+            } else {
+                t.to_lowercase()
+            }
+        });
+        let process_needle = query.process.as_deref().map(str::to_ascii_lowercase);
+        Self {
+            query,
+            title_needle,
+            process_needle,
+        }
+    }
+
+    fn matches_title(&self, title: &str) -> bool {
+        let Some(needle) = &self.title_needle else {
+            return true;
         };
-        self.hwnd.is_none_or(|h| h == w.hwnd)
-            && self
-                .title
-                .as_deref()
-                .is_none_or(|t| w.title.to_lowercase().contains(&t.to_lowercase()))
-            && self.process.as_deref().is_none_or(process)
-            && self
-                .class
-                .as_deref()
-                .is_none_or(|c| w.class.eq_ignore_ascii_case(c))
+        if self.query.title_exact {
+            normalize(title) == *needle
+        } else if needle.is_ascii() && title.is_ascii() {
+            contains_ascii_icase(title, needle)
+        } else {
+            title.to_lowercase().contains(needle.as_str())
+        }
+    }
+
+    fn matches_class(&self, class: &str) -> bool {
+        self.query
+            .class
+            .as_deref()
+            .is_none_or(|c| class.eq_ignore_ascii_case(c))
+    }
+
+    fn matches_process(&self, process: &str) -> bool {
+        let Some(needle) = &self.process_needle else {
+            return true;
+        };
+        process.eq_ignore_ascii_case(needle)
+            || (process.len() >= 4
+                && process.is_char_boundary(process.len() - 4)
+                && process[process.len() - 4..].eq_ignore_ascii_case(".exe")
+                && process[..process.len() - 4].eq_ignore_ascii_case(needle))
+    }
+
+    #[cfg(test)]
+    fn matches_window(&self, w: &Window) -> bool {
+        self.query.hwnd.is_none_or(|h| h == w.hwnd)
+            && !self.query.exclude.contains(&w.hwnd)
+            && self.matches_title(&w.title)
+            && self.matches_process(&w.process)
+            && self.matches_class(&w.class)
     }
 }
 
@@ -96,33 +159,156 @@ pub fn bounds(hwnd: HWND) -> Rect {
     Rect::from_ltrb(r.left, r.top, r.right, r.bottom)
 }
 
-fn describe(hwnd: HWND, foreground: HWND) -> Window {
+fn is_visible_uncloaked(hwnd: HWND) -> bool {
+    // SAFETY: plain reads of a window that may since have closed.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            &mut cloaked as *mut u32 as *mut _,
+            4,
+        );
+        cloaked == 0
+    }
+}
+
+fn read_title(hwnd: HWND) -> String {
     let mut title = [0u16; 512];
+    // SAFETY: buffer with its size.
+    let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+    String::from_utf16_lossy(&title[..len.max(0) as usize])
+}
+
+fn read_class(hwnd: HWND) -> String {
     let mut class = [0u16; 256];
-    let mut pid = 0;
-    // SAFETY: buffers with their sizes; out-parameter.
-    let (tlen, clen, minimized) = unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid);
+    // SAFETY: buffer with its size.
+    let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..len.max(0) as usize])
+}
+
+fn finish_describe(
+    hwnd: HWND,
+    foreground: HWND,
+    pid: u32,
+    title: String,
+    class: String,
+    process: String,
+    rect: Rect,
+) -> Window {
+    // SAFETY: plain reads on a window handle.
+    let (minimized, owner, enabled) = unsafe {
         (
-            GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32),
-            GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32),
             IsIconic(hwnd) != 0,
+            GetWindow(hwnd, GW_OWNER),
+            IsWindowEnabled(hwnd) != 0,
         )
     };
+    let owner = (!owner.is_null()).then_some(owner);
+    // SAFETY: plain read of a window that may since have closed.
+    let modal = owner.is_some_and(|o| unsafe { IsWindowEnabled(o) } == 0);
     Window {
         hwnd: hwnd as isize,
-        title: String::from_utf16_lossy(&title[..tlen.max(0) as usize]),
-        class: String::from_utf16_lossy(&class[..clen.max(0) as usize]),
+        title,
+        class,
         pid,
-        process: targets::process_name(pid).unwrap_or_default(),
-        rect: bounds(hwnd),
+        process,
+        rect,
         minimized,
         foreground: hwnd == foreground,
+        owner: owner.map(|o| o as isize),
+        modal,
+        enabled,
     }
+}
+
+/// Describes one visible, uncloaked top-level window without enumerating
+/// the desktop.
+pub fn window(hwnd: isize) -> Option<Window> {
+    let h = hwnd as HWND;
+    // SAFETY: plain Win32 calls on a window handle.
+    if unsafe { IsWindow(h) } == 0 || !is_visible_uncloaked(h) {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: plain Win32 calls.
+    let foreground = unsafe {
+        GetWindowThreadProcessId(h, &mut pid);
+        GetForegroundWindow()
+    };
+    Some(finish_describe(
+        h,
+        foreground,
+        pid,
+        read_title(h),
+        read_class(h),
+        targets::process_name(pid).unwrap_or_default(),
+        bounds(h),
+    ))
+}
+
+/// Visible top-level popup windows of `pid` (untitled or owned by `owner`),
+/// without querying process names, class names or DWM bounds.
+pub fn popup_windows(pid: u32, owner: isize) -> Vec<isize> {
+    struct State {
+        pid: u32,
+        owner: HWND,
+        out: Vec<isize>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+        let state = &mut *(data as *mut State);
+        if hwnd == state.owner {
+            return 1;
+        }
+        let mut wpid = 0;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if wpid != state.pid || !is_visible_uncloaked(hwnd) {
+            return 1;
+        }
+        let owned = GetWindow(hwnd, GW_OWNER) == state.owner;
+        if owned || GetWindowTextLengthW(hwnd) == 0 || read_title(hwnd).trim().is_empty() {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut r) != 0 && r.right > r.left && r.bottom > r.top {
+                state.out.push(hwnd as isize);
+            }
+        }
+        1
+    }
+    let mut state = State {
+        pid,
+        owner: owner as HWND,
+        out: Vec::new(),
+    };
+    // SAFETY: `state` outlives `EnumWindows`.
+    unsafe { EnumWindows(Some(each), &mut state as *mut _ as LPARAM) };
+    state.out
 }
 
 /// Visible top-level windows matching `query`, front to back.
 pub fn windows(query: &Query) -> Vec<Window> {
+    let compiled = CompiledQuery::new(query);
+    // Single-HWND fast path: avoid enumerating the whole desktop.
+    if let Some(h) = query.hwnd {
+        if query.exclude.contains(&h) {
+            return Vec::new();
+        }
+        return window(h)
+            .filter(|w| {
+                compiled.matches_title(&w.title)
+                    && compiled.matches_class(&w.class)
+                    && compiled.matches_process(&w.process)
+            })
+            .into_iter()
+            .collect();
+    }
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> BOOL {
         (*(list as *mut Vec<HWND>)).push(hwnd);
         1
@@ -132,37 +318,51 @@ pub fn windows(query: &Query) -> Vec<Window> {
     unsafe { EnumWindows(Some(each), &mut handles as *mut _ as LPARAM) };
     // SAFETY: plain calls.
     let (own, foreground) = unsafe { (GetCurrentProcessId(), GetForegroundWindow()) };
-    handles
-        .into_iter()
-        .filter(|&hwnd| {
-            // SAFETY: plain reads of a window that may since have closed.
-            unsafe {
-                if IsWindowVisible(hwnd) == 0 {
-                    return false;
-                }
-                let mut cloaked = 0u32;
-                DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_CLOAKED as u32,
-                    &mut cloaked as *mut u32 as *mut _,
-                    4,
-                );
-                cloaked == 0
-            }
-        })
-        .map(|hwnd| describe(hwnd, foreground))
-        .filter(|w| {
-            if query.all || query.hwnd.is_some() {
-                return true;
+    let mut out = Vec::new();
+    for hwnd in handles {
+        let hwnd_id = hwnd as isize;
+        if query.exclude.contains(&hwnd_id) || !is_visible_uncloaked(hwnd) {
+            continue;
+        }
+        let mut pid = 0;
+        // SAFETY: out-parameter.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if !query.all {
+            if pid == own {
+                continue;
             }
             // SAFETY: plain read.
-            let tool = unsafe { GetWindowLongW(w.hwnd as HWND, GWL_EXSTYLE) } as u32
-                & WS_EX_TOOLWINDOW
-                != 0;
-            !w.title.is_empty() && !tool && w.pid != own && w.rect.width > 0 && w.rect.height > 0
-        })
-        .filter(|w| query.matches(w))
-        .collect()
+            let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW != 0;
+            if tool {
+                continue;
+            }
+            // Skip untitled windows without allocating a title String.
+            // SAFETY: plain read.
+            if unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+                continue;
+            }
+        }
+        let title = read_title(hwnd);
+        if (!query.all && title.is_empty()) || !compiled.matches_title(&title) {
+            continue;
+        }
+        let class = read_class(hwnd);
+        if !compiled.matches_class(&class) {
+            continue;
+        }
+        let rect = bounds(hwnd);
+        if !query.all && (rect.width <= 0 || rect.height <= 0) {
+            continue;
+        }
+        let process = targets::process_name(pid).unwrap_or_default();
+        if !compiled.matches_process(&process) {
+            continue;
+        }
+        out.push(finish_describe(
+            hwnd, foreground, pid, title, class, process, rect,
+        ));
+    }
+    out
 }
 
 pub fn alive(hwnd: isize) -> bool {
@@ -218,20 +418,23 @@ fn text(text: String, rect: Rect) -> Text {
     }
 }
 
-fn normalize(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
-/// Lines of text recognized in `area` (screen coordinates).
-pub fn read(area: Rect) -> Result<Vec<ocr::Line>, String> {
-    let frame = screen::grab(area).map_err(|e| e.to_string())?;
-    let mut lines = ocr::recognize(frame.width, frame.height, &frame.pixels)?;
+/// Lines of text in a captured `frame` whose top-left is at `(x, y)` on
+/// screen. `enhance` cleans up contrast and polarity first (see [`enhanced`]).
+pub fn recognize(
+    frame: &jiffshot_capture::Frame,
+    x: i32,
+    y: i32,
+    enhance: bool,
+) -> Result<Vec<ocr::Line>, String> {
+    let mut lines = if enhance {
+        let pixels = enhanced(frame.width, frame.height, &frame.pixels);
+        ocr::recognize(frame.width, frame.height, &pixels)?
+    } else {
+        ocr::recognize(frame.width, frame.height, &frame.pixels)?
+    };
     let shift = |r: &mut Rect| {
-        r.x += area.x;
-        r.y += area.y;
+        r.x += x;
+        r.y += y;
     };
     for line in &mut lines {
         shift(&mut line.rect);
@@ -240,12 +443,67 @@ pub fn read(area: Rect) -> Result<Vec<ocr::Line>, String> {
     Ok(lines)
 }
 
+/// Builds a 256-entry contrast-stretching lookup table using 0.2% / 99.8%
+/// percentiles so sparse text never collapses into solid background noise.
+fn contrast_lut(histogram: &[usize; 256], count: usize, invert: bool) -> [u8; 256] {
+    let margin = count / 500;
+    let find_level = |target: usize, fallback: i32| {
+        let mut seen = 0usize;
+        (0..256)
+            .find(|&i| {
+                seen += histogram[i];
+                seen > target
+            })
+            .map_or(fallback, |i| i as i32)
+    };
+    let lo = find_level(margin, 0);
+    let hi = find_level(count.saturating_sub(margin + 1), 255);
+    let (lo, hi) = if hi - lo >= 32 { (lo, hi) } else { (0, 255) };
+    let span = hi - lo;
+    let mut lut = [0u8; 256];
+    for (g, slot) in lut.iter_mut().enumerate() {
+        let v = ((g as i32 - lo) * 255 / span).clamp(0, 255) as u8;
+        *slot = if invert { 255 - v } else { v };
+    }
+    lut
+}
+
+/// A copy of a BGRA image cleaned up for recognition: gray, dark text on a
+/// light background (light-on-dark themes are inverted), and gently contrast
+/// stretched. Scaling and tiling are owned by `ocr::recognize`.
+pub fn enhanced(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+    let n = (width as usize).saturating_mul(height as usize);
+    let mut gray = Vec::with_capacity(n);
+    let mut histogram = [0usize; 256];
+    let mut sum = 0u64;
+    for p in bgra.as_chunks::<4>().0.iter().take(n) {
+        let g = ((p[2] as u32 * 299 + p[1] as u32 * 587 + p[0] as u32 * 114) / 1000) as u8;
+        gray.push(g);
+        histogram[g as usize] += 1;
+        sum += g as u64;
+    }
+    let invert = sum / (gray.len().max(1) as u64) < 128;
+    let lut = contrast_lut(&histogram, gray.len(), invert);
+    let mut out = vec![0u8; n * 4];
+    for (&g, dst) in gray.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
+        let v = lut[g as usize];
+        *dst = [v, v, v, 255];
+    }
+    out
+}
+
+/// Matches as reported to clients.
+pub fn texts(found: Vec<(String, Rect)>) -> Vec<Text> {
+    found.into_iter().map(|(t, r)| text(t, r)).collect()
+}
+
 pub fn lines(lines: &[ocr::Line]) -> Vec<Text> {
     lines.iter().map(|l| text(l.text.clone(), l.rect)).collect()
 }
 
 /// Where `phrase` appears (any case and spacing): the smallest run of words
 /// on a line that contains it, in reading order.
+#[cfg(test)]
 pub fn find_text(lines: &[ocr::Line], phrase: &str) -> Vec<Text> {
     ocr::find_text(lines, phrase)
         .into_iter()
@@ -253,103 +511,10 @@ pub fn find_text(lines: &[ocr::Line], phrase: &str) -> Vec<Text> {
         .collect()
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Element {
-    pub name: String,
-    /// Localized control type, e.g. `button`.
-    pub control_type: String,
-    pub automation_id: String,
-    pub rect: Rect,
-    pub center: (i32, i32),
-    pub enabled: bool,
-}
-
 fn automation() -> Result<IUIAutomation, String> {
     // SAFETY: COM is initialized on the calling (connection) thread.
     unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| format!("UI Automation is unavailable: {e}"))
-}
-
-fn element(e: &IUIAutomationElement) -> Option<Element> {
-    // SAFETY: plain property reads on a live element.
-    unsafe {
-        if e.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
-            return None;
-        }
-        let r = e.CurrentBoundingRectangle().ok()?;
-        let rect = Rect::from_ltrb(r.left, r.top, r.right, r.bottom);
-        if rect.is_empty() {
-            return None;
-        }
-        Some(Element {
-            name: e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
-            control_type: e
-                .CurrentLocalizedControlType()
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
-            automation_id: e
-                .CurrentAutomationId()
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
-            center: (rect.x + rect.width / 2, rect.y + rect.height / 2),
-            rect,
-            enabled: e.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true),
-        })
-    }
-}
-
-/// The on-screen controls inside window `hwnd` (at most `max`).
-pub fn elements(hwnd: isize, max: usize) -> Result<Vec<Element>, String> {
-    let automation = automation()?;
-    // SAFETY: COM calls on objects we hold.
-    unsafe {
-        let root = automation
-            .ElementFromHandle(windows::Win32::Foundation::HWND(hwnd as *mut _))
-            .map_err(|e| e.to_string())?;
-        let all = automation
-            .CreateTrueCondition()
-            .map_err(|e| e.to_string())?;
-        let found = root
-            .FindAll(TreeScope_Descendants, &all)
-            .map_err(|e| e.to_string())?;
-        let n = found.Length().unwrap_or(0).max(0) as usize;
-        let mut out = Vec::new();
-        for i in 0..n {
-            if out.len() >= max {
-                break;
-            }
-            if let Some(e) = found.GetElement(i as i32).ok().as_ref().and_then(element) {
-                out.push(e);
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// Controls named `name` (exactly, any case; else containing it), of
-/// `control_type` if given.
-pub fn find_elements(all: Vec<Element>, name: &str, control_type: Option<&str>) -> Vec<Element> {
-    let name = normalize(name);
-    // A blank name would otherwise match every unnamed control.
-    if name.is_empty() {
-        return Vec::new();
-    }
-    let typed: Vec<Element> = all
-        .into_iter()
-        .filter(|e| control_type.is_none_or(|t| e.control_type.eq_ignore_ascii_case(t)))
-        .collect();
-    let exact: Vec<Element> = typed
-        .iter()
-        .filter(|e| normalize(&e.name) == name)
-        .cloned()
-        .collect();
-    if !exact.is_empty() {
-        return exact;
-    }
-    typed
-        .into_iter()
-        .filter(|e| normalize(&e.name).contains(&name))
-        .collect()
 }
 
 /// UI Automation's "Click the Save button" for the control at `p`.
@@ -404,33 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn elements_match_exact_names_before_partial_ones() {
-        let e = |name: &str, t: &str| Element {
-            name: name.into(),
-            control_type: t.into(),
-            automation_id: String::new(),
-            rect: Rect::new(0, 0, 10, 10),
-            center: (5, 5),
-            enabled: true,
-        };
-        let all = vec![
-            e("Save as", "button"),
-            e("Save", "button"),
-            e("Save", "menu item"),
-        ];
-        assert_eq!(find_elements(all.clone(), "save", None).len(), 2);
-        assert_eq!(find_elements(all.clone(), "save", Some("Button")).len(), 1);
-        assert_eq!(
-            find_elements(all.clone(), "save a", None)[0].name,
-            "Save as"
-        );
-        let mut unnamed = all;
-        unnamed.push(e("", "pane"));
-        assert!(find_elements(unnamed.clone(), "", None).is_empty());
-        assert!(find_elements(unnamed, "  ", Some("pane")).is_empty());
-    }
-
-    #[test]
     fn window_queries_match_title_process_and_class() {
         let w = Window {
             hwnd: 1,
@@ -441,7 +579,28 @@ mod tests {
             rect: Rect::new(0, 0, 1, 1),
             minimized: false,
             foreground: false,
+            owner: None,
+            modal: false,
+            enabled: true,
         };
+        assert!(Query {
+            title: Some("untitled - notepad".into()),
+            title_exact: true,
+            ..Query::default()
+        }
+        .matches(&w));
+        assert!(!Query {
+            title: Some("notepad".into()),
+            title_exact: true,
+            ..Query::default()
+        }
+        .matches(&w));
+        assert!(!Query {
+            title: Some("notepad".into()),
+            exclude: vec![1],
+            ..Query::default()
+        }
+        .matches(&w));
         assert!(Query {
             title: Some("notepad".into()),
             ..Query::default()
@@ -468,5 +627,22 @@ mod tests {
             ..Query::default()
         }
         .matches(&w));
+    }
+
+    #[test]
+    fn enhanced_inverts_dark_themes_and_preserves_sparse_text() {
+        // 2x1 dark frame: dark background (20) with lighter text pixel (200).
+        let bgra = [20, 20, 20, 255, 200, 200, 200, 255];
+        let pixels = enhanced(2, 1, &bgra);
+        // Dark theme is inverted: background becomes light (255), text dark (0).
+        assert_eq!(&pixels[0..4], &[255, 255, 255, 255]);
+        assert_eq!(&pixels[4..8], &[0, 0, 0, 255]);
+
+        // Sparse-text white frame (1% dark text, 99% white) must not collapse span.
+        let mut sparse = vec![255u8; 100 * 4];
+        sparse[0..4].copy_from_slice(&[20, 20, 20, 255]);
+        let out = enhanced(100, 1, &sparse);
+        assert_eq!(out[0], 0);
+        assert_eq!(out[4], 255);
     }
 }

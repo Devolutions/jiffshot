@@ -136,6 +136,12 @@ restoration, including nested captures, failures, and capture-worker dispatch.
 On macOS, also set `JIFFSHOT_UITEST_CAPTURE_VISIBILITY_SCREEN=1` to verify actual
 screenshot pixels against a visible test window; this requires Screen Recording permission.
 
+On Windows, the editor comes back exactly as it was after a capture or when
+reopened from the tray: maximized, snapped to half the screen or a corner, or at
+its own size and position; it is never maximized unless it was. The
+`JIFFSHOT_UITEST_EDITOR_PLACEMENT=1` UI self-test checks this, snapping the
+editor with Win+Left and Win+Right (it needs an interactive desktop).
+
 New screenshots appear in **Recent Captures** even when **Preview in Editor** is
 disabled. With that option off on Windows and macOS, an editor that is already
 showing selects each new screenshot and keeps the open image's edits (if they

@@ -201,8 +201,8 @@ fn timeout_error(timeout: Duration) -> Error {
     Error::new(
         ErrorCode::Timeout,
         format!(
-            "no response within {:.0} s (the command may still complete)",
-            timeout.as_secs_f64()
+            "no response within {} (the command may still complete)",
+            crate::span(timeout)
         ),
     )
 }

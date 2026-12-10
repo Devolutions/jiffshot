@@ -52,8 +52,12 @@ impl Frame {
 
     /// Reads a PNG (any bit depth or color type) as an opaque frame.
     pub fn load_png(path: &Path) -> io::Result<Frame> {
-        let file = std::io::BufReader::new(std::fs::File::open(path)?);
-        let mut decoder = png::Decoder::new(file);
+        Frame::decode_png(std::io::BufReader::new(std::fs::File::open(path)?))
+    }
+
+    /// Decodes a PNG from memory or any buffered reader.
+    pub fn decode_png(source: impl std::io::BufRead + std::io::Seek) -> io::Result<Frame> {
+        let mut decoder = png::Decoder::new(source);
         decoder.set_transformations(
             png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
         );
@@ -62,17 +66,16 @@ impl Frame {
         let info = reader.next_frame(&mut buf).map_err(io::Error::other)?;
         let mut frame = Frame::new(info.width, info.height);
         let channels = info.color_type.samples();
-        for (dst, src) in frame
-            .pixels
-            .chunks_exact_mut(4)
-            .zip(buf.chunks_exact(channels))
-        {
-            let (r, g, b) = if channels >= 3 {
-                (src[0], src[1], src[2])
-            } else {
-                (src[0], src[0], src[0])
-            };
-            dst.copy_from_slice(&[b, g, r, 255]);
+        let dst_pixels = frame.pixels.as_chunks_mut::<4>().0;
+        if channels >= 3 {
+            for (dst, src) in dst_pixels.iter_mut().zip(buf.chunks_exact(channels)) {
+                *dst = [src[2], src[1], src[0], 255];
+            }
+        } else {
+            for (dst, src) in dst_pixels.iter_mut().zip(buf.chunks_exact(channels)) {
+                let g = src[0];
+                *dst = [g, g, g, 255];
+            }
         }
         Ok(frame)
     }
