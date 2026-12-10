@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Выбор:",
   "capture.field.effects_colon": "Эффекты:",
   "capture.field.share_colon": "Экспорт:",
+  "capture.mode.selected": "{mode}, выбрано",
   "capture.sel.region": "Область",
   "capture.sel.region_fixed": "Область ({w} × {h})",
   "capture.sel.window": "Окно",

@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Selectie:",
   "capture.field.effects_colon": "Effecten:",
   "capture.field.share_colon": "Delen:",
+  "capture.mode.selected": "{mode}, geselecteerd",
   "capture.sel.region": "Gebied",
   "capture.sel.region_fixed": "Gebied ({w} × {h})",
   "capture.sel.window": "Venster",

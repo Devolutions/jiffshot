@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Auswahl:",
   "capture.field.effects_colon": "Effekte:",
   "capture.field.share_colon": "Teilen:",
+  "capture.mode.selected": "{mode}, ausgewählt",
   "capture.sel.region": "Bereich",
   "capture.sel.region_fixed": "Bereich ({w} × {h})",
   "capture.sel.window": "Fenster",

@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Seleção:",
   "capture.field.effects_colon": "Efeitos:",
   "capture.field.share_colon": "Compartilhar:",
+  "capture.mode.selected": "{mode}, opção selecionada",
   "capture.sel.region": "Região",
   "capture.sel.region_fixed": "Região ({w} × {h})",
   "capture.sel.window": "Janela",

@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Utvalg:",
   "capture.field.effects_colon": "Effekter:",
   "capture.field.share_colon": "Del:",
+  "capture.mode.selected": "{mode}, valgt",
   "capture.sel.region": "Område",
   "capture.sel.region_fixed": "Område ({w} × {h})",
   "capture.sel.window": "Vindu",

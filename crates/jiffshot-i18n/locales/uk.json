@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Область:",
   "capture.field.effects_colon": "Ефекти:",
   "capture.field.share_colon": "Поділитися:",
+  "capture.mode.selected": "{mode}, вибрано",
   "capture.sel.region": "Область",
   "capture.sel.region_fixed": "Область ({w} × {h})",
   "capture.sel.window": "Вікно",

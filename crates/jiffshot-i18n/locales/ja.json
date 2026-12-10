@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "選択：",
   "capture.field.effects_colon": "効果：",
   "capture.field.share_colon": "共有：",
+  "capture.mode.selected": "{mode}、選択済み",
   "capture.sel.region": "領域",
   "capture.sel.region_fixed": "領域 ({w} × {h})",
   "capture.sel.window": "ウィンドウ",

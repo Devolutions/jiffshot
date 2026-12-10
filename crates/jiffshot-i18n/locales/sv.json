@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Urval:",
   "capture.field.effects_colon": "Effekter:",
   "capture.field.share_colon": "Dela:",
+  "capture.mode.selected": "{mode}, valt",
   "capture.sel.region": "Område",
   "capture.sel.region_fixed": "Område ({w} × {h})",
   "capture.sel.window": "Fönster",

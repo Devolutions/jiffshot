@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "选区：",
   "capture.field.effects_colon": "效果：",
   "capture.field.share_colon": "共享：",
+  "capture.mode.selected": "{mode}，已选中",
   "capture.sel.region": "区域",
   "capture.sel.region_fixed": "区域 ({w} × {h})",
   "capture.sel.window": "窗口",

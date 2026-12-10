@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Seçim:",
   "capture.field.effects_colon": "Efektler:",
   "capture.field.share_colon": "Paylaş:",
+  "capture.mode.selected": "{mode}, seçili",
   "capture.sel.region": "Bölge",
   "capture.sel.region_fixed": "Bölge ({w} × {h})",
   "capture.sel.window": "Pencere",

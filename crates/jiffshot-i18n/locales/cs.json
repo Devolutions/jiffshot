@@ -698,6 +698,7 @@
   "capture.field.selection_colon": "Výběr:",
   "capture.field.effects_colon": "Efekty:",
   "capture.field.share_colon": "Sdílet:",
+  "capture.mode.selected": "{mode}, vybráno",
   "capture.sel.region": "Oblast",
   "capture.sel.region_fixed": "Oblast ({w} × {h})",
   "capture.sel.window": "Okno",
