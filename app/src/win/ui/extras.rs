@@ -595,7 +595,7 @@ fn widget_command(command: &str) {
         "preferences" => model.preferences(),
         _ => unreachable!("unknown Capture Widget command: {command}"),
     };
-    match super::TRAY.with(|tray| tray.borrow().clone()) {
+    match super::tray_binding() {
         Some(binding) => binding.model.run(run),
         // Windows shows the widget even when the tray icon could not be made;
         // the tray's model works without its icon.

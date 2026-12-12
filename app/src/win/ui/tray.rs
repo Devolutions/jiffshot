@@ -1,12 +1,15 @@
-//! The notification-area icon and its menu, on Rustolonia's Rust-built tray
-//! ([`rustolonia::ShellTray`]). The switches show the [`TrayViewModelSink`]
-//! values and the menu is rebuilt when Recent captures changes; left-click
-//! does what Preferences chose ([`TrayClick`]): by default it opens the
-//! Capture window.
+//! The notification-area icon and its menu. Both platforms use the same
+//! menu entries and commands. Windows chooses the menu button in Preferences.
 
 use crate::vm::{TrayBinding, TrayViewModel, TrayViewModelSink};
 use jiffshot_workflow::{StartupNotice, TrayClick};
-use rustolonia::{AppScope, Effect, Result, ShellTray, TrayEvent, TrayMenuItem};
+use rustolonia::{AppScope, Result, TrayEvent, TrayMenuItem};
+#[cfg(target_os = "macos")]
+use rustolonia::{Effect, ShellTray};
+
+#[cfg(windows)]
+#[path = "tray_windows.rs"]
+mod native_windows;
 
 // Menu item ids. Recent captures are RECENT + their index.
 const CAPTURE: u32 = 1;
@@ -88,12 +91,12 @@ fn recent_header(uri: &str) -> String {
     crate::ui::recent_file_name(uri)
 }
 
-fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
+fn menu(sink: &TrayViewModelSink, recent: &[String]) -> Vec<TrayMenuItem> {
+    let switches = switches(sink);
     let check = |id: u32| {
-        let (_, header, signal) = switches(sink).into_iter().find(|(i, ..)| *i == id).expect("switch id");
+        let (_, header, signal) = switches.iter().copied().find(|(i, ..)| *i == id).expect("switch id");
         TrayMenuItem::check(id, header, signal.get_untracked())
     };
-    let recent = sink.recent_captures.get_untracked();
     let recent_items = if recent.is_empty() {
         vec![TrayMenuItem::Command {
             id: RECENT + 99,
@@ -163,7 +166,7 @@ fn menu(sink: &TrayViewModelSink) -> Vec<TrayMenuItem> {
     items
 }
 
-/// A left-click on the icon itself: what Preferences chose.
+/// The tray icon's action selected in Preferences.
 fn activate(model: &mut dyn TrayViewModel, click: TrayClick) -> Result<()> {
     match click {
         TrayClick::CaptureWindow => model.show_capture_window(),
@@ -235,9 +238,28 @@ pub(super) fn select_recent_for_selftest(binding: &TrayBinding, index: u32) {
     clicked(binding, TrayEvent::MenuItem(RECENT + index));
 }
 
+pub(super) struct MountedTray {
+    pub(super) binding: TrayBinding,
+    #[cfg(windows)]
+    pub(super) native: native_windows::Tray,
+}
+
 /// Shows the tray icon for `model`; it stays until the application exits.
-pub fn mount(scope: &AppScope, model: impl TrayViewModel) -> Result<TrayBinding> {
+pub(super) fn mount(scope: &AppScope, model: impl TrayViewModel) -> Result<MountedTray> {
+    #[cfg(windows)]
+    let native = native_windows::Tray::new(scope.clone())?;
     let binding = TrayBinding::new(model)?;
+    #[cfg(target_os = "macos")]
+    mount_shell_tray(scope, &binding)?;
+    Ok(MountedTray {
+        binding,
+        #[cfg(windows)]
+        native,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn mount_shell_tray(scope: &AppScope, binding: &TrayBinding) -> Result<()> {
     let handler_binding = binding.clone();
     // The handler runs on the UI thread; the binding never leaves it.
     let handler_binding = crate::ui::UiOnly::new(handler_binding);
@@ -251,16 +273,17 @@ pub fn mount(scope: &AppScope, model: impl TrayViewModel) -> Result<TrayBinding>
     // Every value the menu shows: a change (including UI language) rebuilds it.
     Effect::new(move || {
         let _ = crate::i18n::current();
-        sink.recent_captures.with(|_| ());
+        let recent = sink.recent_captures.get();
         sink.can_repeat.get();
         sink.schedule_paused.get();
         sink.startup_notice.get();
         for (_, _, signal) in switches(&sink) {
             signal.get();
         }
-        tray.set_menu(&menu(&sink)).inspect_err(|error| eprintln!("could not update the tray menu: {error}"))
+        tray.set_menu(&menu(&sink, &recent))
+            .inspect_err(|error| eprintln!("could not update the tray menu: {error}"))
     })?;
-    Ok(binding)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -275,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_left_click_does_what_preferences_chose() {
+    fn tray_activation_does_what_preferences_chose() {
         #[derive(Default)]
         struct Recorder(Vec<&'static str>);
         macro_rules! record {

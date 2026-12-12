@@ -53,6 +53,8 @@ pub fn publish(state: TrayState) {
         let _ = sink.set_schedule(state.schedule);
         let _ = sink.set_can_repeat(state.can_repeat);
         let _ = sink.set_tray_click(state.tray_click);
+        #[cfg(windows)]
+        let _ = sink.set_swap_tray_buttons(state.swap_tray_buttons);
     });
 }
 

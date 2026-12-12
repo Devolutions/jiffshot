@@ -72,18 +72,6 @@ fn report_forward_failure(detail: &str) {
 }
 
 #[cfg(windows)]
-fn windows_taskbar_present() -> bool {
-    // SAFETY: this reads the existence of the system taskbar window.
-    unsafe {
-        !windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(
-            jiffshot_capture::wide("Shell_TrayWnd").as_ptr(),
-            std::ptr::null(),
-        )
-        .is_null()
-    }
-}
-
-#[cfg(windows)]
 fn report_tray_unavailable(detail: String, quiet_background: bool) {
     jiffshot_workflow::log(&format!("Windows tray unavailable: {detail}"));
     if quiet_background {
@@ -103,29 +91,29 @@ fn report_tray_unavailable(detail: String, quiet_background: bool) {
 }
 
 #[cfg(windows)]
-fn watch_windows_taskbar(
-    scope: rustolonia::AppScope,
-    quiet_background: bool,
-) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .name("jiffshot-taskbar".into())
-        .spawn(move || {
-            for _ in 0..120 {
-                if windows_taskbar_present() {
-                    return;
+fn register_tray_icon(scope: &rustolonia::AppScope, quiet_background: bool) {
+    if ui::ensure_tray_icon().is_ok() {
+        return;
+    }
+    // Explorer can create the taskbar before it accepts notification icons.
+    // Keep the listener alive and retry for the existing 30-second startup grace period.
+    let timer = scope.clone();
+    if let Err(error) = scope.spawn(async move {
+        let retry = async {
+            for _ in 0..30 {
+                timer.delay(std::time::Duration::from_secs(1))?.await?;
+                if ui::ensure_tray_icon().is_ok() {
+                    return Ok(());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            if let Err(error) = scope.post(move || {
-                report_tray_unavailable(
-                    "Windows did not provide a taskbar. Try again after Explorer starts.".into(),
-                    quiet_background,
-                )
-            }) {
-                jiffshot_workflow::log(&format!("Could not report the missing Windows taskbar: {error}"));
-            }
-        })?;
-    Ok(())
+            Err(rustolonia::Error::Load("Explorer did not accept the tray icon.".into()))
+        };
+        if let Err(error) = retry.await {
+            report_tray_unavailable(error.to_string(), quiet_background);
+        }
+    }) {
+        report_tray_unavailable(error.to_string(), quiet_background);
+    }
 }
 
 /// The window's view model; every call is forwarded to [`app::App`].
@@ -1195,17 +1183,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
                     format!("Jiffshot could not create its notification-area icon: {error}."),
                     explicit_background,
                 ),
-                Ok(()) if defer_startup_ui && !windows_taskbar_present() => {
-                    jiffshot_workflow::log("Waiting for the Windows taskbar to become available.");
-                    if let Err(error) =
-                        watch_windows_taskbar(scope.clone(), explicit_background)
-                    {
-                        report_tray_unavailable(format!(
-                            "Jiffshot could not watch for the Windows taskbar: {error}."
-                        ), explicit_background);
-                    }
-                }
-                Ok(()) => {}
+                Ok(()) => register_tray_icon(scope, explicit_background),
             }
             #[cfg(windows)]
             if tray_available && !test_capture_engine {
