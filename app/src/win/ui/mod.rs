@@ -48,7 +48,7 @@ pub use crate::ui_only::UiOnly;
 use crate::vm::TrayViewModel;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use crate::vm::CaptureViewModel;
-use crate::vm::{CaptureBinding, MainBinding, MainViewModel, TrayBinding};
+use crate::vm::{CaptureBinding, MainBinding, MainViewModel};
 use rustolonia::{AppScope, Result, Window};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -88,7 +88,8 @@ pub(crate) const COMMAND_MODIFIER: rustolonia::KeyModifiers = rustolonia::KeyMod
 thread_local! {
     static MAIN: RefCell<Option<MainBinding>> = const { RefCell::new(None) };
     static CAPTURE: RefCell<Option<CaptureBinding>> = const { RefCell::new(None) };
-    static TRAY: RefCell<Option<TrayBinding>> = const { RefCell::new(None) };
+    #[cfg(any(windows, target_os = "macos"))]
+    static TRAY: RefCell<Option<std::rc::Rc<tray::MountedTray>>> = const { RefCell::new(None) };
     static MAIN_SCOPE: RefCell<Option<AppScope>> = const { RefCell::new(None) };
     static MAIN_WINDOW: RefCell<Option<(AppScope, Window)>> = const { RefCell::new(None) };
     static CANVAS: RefCell<Option<canvas_view::CanvasView>> = const { RefCell::new(None) };
@@ -323,9 +324,22 @@ pub fn mount_capture_window(scope: &AppScope, model: impl CaptureViewModel) -> R
 /// Shows the tray icon.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn mount_tray(scope: &AppScope, model: impl TrayViewModel) -> Result<()> {
-    let binding = tray::mount(scope, model)?;
-    TRAY.with(|t| *t.borrow_mut() = Some(binding));
+    let tray = tray::mount(scope, model)?;
+    TRAY.set(Some(std::rc::Rc::new(tray)));
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn ensure_tray_icon() -> Result<()> {
+    if let Some(tray) = TRAY.with_borrow(Clone::clone) {
+        tray.native.ensure_icon()?;
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn tray_binding() -> Option<crate::vm::TrayBinding> {
+    TRAY.with(|slot| slot.borrow().as_ref().map(|tray| tray.binding.clone()))
 }
 
 #[cfg(target_os = "macos")]
@@ -339,7 +353,7 @@ pub fn detach_all() {
     #[cfg(target_os = "macos")]
     // The editor's final autosave can refresh the tray after the runtime stops.
     if let Some(tray) = TRAY.with(|t| t.borrow_mut().take()) {
-        tray.model.run(|m| m.detach());
+        tray.binding.model.run(|m| m.detach());
     }
     if let Some(main) = MAIN.with(|m| m.borrow_mut().take()) {
         main.model.run(|m| m.detach());
@@ -348,9 +362,9 @@ pub fn detach_all() {
     if let Some(capture) = CAPTURE.with(|c| c.borrow_mut().take()) {
         capture.model.run(|m| m.detach());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     if let Some(tray) = TRAY.with(|t| t.borrow_mut().take()) {
-        tray.model.run(|m| m.detach());
+        tray.binding.model.run(|m| m.detach());
     }
     #[cfg(target_os = "macos")]
     {
