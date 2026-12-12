@@ -146,9 +146,11 @@ pub struct Settings {
     pub screen_hotkey: Option<String>,
     pub repeat_hotkey: Option<String>,
     pub show_widget: bool,
-    /// What a left-click on the tray icon does.
+    /// The action on the tray button that does not open the menu.
     pub tray_click: TrayClick,
     pub dark_tray_icon: bool,
+    /// Windows: use left-click for the menu and right-click for the action.
+    pub swap_tray_buttons: bool,
     /// Daily capture time, "HH:MM", when on.
     pub schedule: Option<String>,
     /// The time the Scheduled capture menu item turns on.
@@ -288,6 +290,7 @@ impl Default for Settings {
             show_widget: false,
             tray_click: TrayClick::default(),
             dark_tray_icon: false,
+            swap_tray_buttons: false,
             schedule: None,
             schedule_default: None,
             schedule_area: None,
@@ -364,6 +367,7 @@ mod tests {
     fn the_tray_click_defaults_to_the_capture_window_and_round_trips() {
         let settings: Settings = serde_json::from_value(serde_json::json!({ "delay_seconds": 7 })).unwrap();
         assert_eq!(settings.tray_click, TrayClick::CaptureWindow, "older settings files keep today's behavior");
+        assert!(!settings.swap_tray_buttons);
         for click in TrayClick::ALL {
             let saved = serde_json::to_value(Settings { tray_click: click, ..Settings::default() }).unwrap();
             let loaded: Settings = serde_json::from_value(saved).unwrap();
@@ -374,6 +378,18 @@ mod tests {
             serde_json::to_value(Settings { tray_click: TrayClick::Editor, ..Settings::default() }).unwrap()["tray_click"],
             "editor"
         );
+    }
+
+    #[test]
+    fn swapped_tray_buttons_round_trip_with_the_selected_action() {
+        let saved = serde_json::to_vec(&Settings {
+            tray_click: TrayClick::Editor,
+            swap_tray_buttons: true,
+            ..Settings::default()
+        }).unwrap();
+        let settings: Settings = serde_json::from_slice(&saved).unwrap();
+        assert!(settings.swap_tray_buttons);
+        assert_eq!(settings.tray_click, TrayClick::Editor);
     }
 
     #[test]

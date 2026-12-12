@@ -5753,7 +5753,7 @@ fn capture_widget_script() -> Script {
         assert!(super::TRAY.with(|tray| tray.borrow().is_none()), "the widget fixture must not use the real capture engine");
         super::mount_tray(&super::scope().expect("the editor scope"), WidgetTray { sink: None }).expect("mount the isolated widget tray");
         test.remember_windows();
-        super::TRAY.with(|tray| tray.borrow().as_ref().expect("the test tray").model.run(|model| model.set_show_widget(true)));
+        super::tray_binding().expect("the test tray").model.run(|model| model.set_show_widget(true));
         500
     }).step(|_| {
         assert!(super::extras::widget_visible_for_selftest().expect("inspect the widget"), "the widget did not appear");
@@ -5815,7 +5815,7 @@ fn capture_widget_script() -> Script {
         if env("JIFFSHOT_UITEST_KEEP").is_none() {
             assert!(!saved_widget(), "repeated Hide re-enabled the widget");
             test.line("capture_widget_script: repeated Hide stays disabled");
-            super::TRAY.with(|tray| tray.borrow().as_ref().expect("the test tray").model.run(|model| model.set_show_widget(true)));
+            super::tray_binding().expect("the test tray").model.run(|model| model.set_show_widget(true));
         }
         500
     }).step(|test| {
@@ -5838,7 +5838,7 @@ fn capture_widget_script() -> Script {
 
 #[cfg(target_os = "macos")]
 fn saved_area_tray() -> crate::vm::TrayBinding {
-    super::TRAY.with(|slot| slot.borrow().as_ref().cloned().expect("the test tray is unavailable"))
+    super::tray_binding().expect("the test tray is unavailable")
 }
 
 #[cfg(target_os = "macos")]

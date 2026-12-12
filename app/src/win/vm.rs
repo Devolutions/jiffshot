@@ -1403,9 +1403,11 @@ pub struct TrayViewModelSink {
     pub schedule: Signal<bool>,
     pub schedule_paused: Signal<bool>,
     pub can_repeat: Signal<bool>,
-    /// What a left-click on the icon does.
+    /// The action on the tray button that does not open the menu.
     pub tray_click: Signal<jiffshot_workflow::TrayClick>,
     pub dark_tray_icon: Signal<bool>,
+    #[cfg(windows)]
+    pub swap_tray_buttons: Signal<bool>,
     pub recent_captures: Signal<Vec<String>>,
 }
 
@@ -1425,6 +1427,8 @@ impl TrayViewModelSink {
             can_repeat: Signal::new(false),
             tray_click: Signal::new(jiffshot_workflow::TrayClick::default()),
             dark_tray_icon: Signal::new(false),
+            #[cfg(windows)]
+            swap_tray_buttons: Signal::new(false),
             recent_captures: Signal::new(Vec::new()),
         }
     }
@@ -1464,6 +1468,10 @@ impl TrayViewModelSink {
     }
     pub fn set_dark_tray_icon(&self, value: bool) -> Result<()> {
         publish(self.dark_tray_icon, value)
+    }
+    #[cfg(windows)]
+    pub fn set_swap_tray_buttons(&self, value: bool) -> Result<()> {
+        publish(self.swap_tray_buttons, value)
     }
     pub fn add_recent_captures(&self, value: impl AsRef<str>) -> Result<()> {
         let value = value.as_ref().to_owned();
