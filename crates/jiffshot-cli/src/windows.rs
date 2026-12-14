@@ -50,6 +50,8 @@ CAPTURE
                    [--timeout-ms N] [--settle-ms N] [--notches N]
     record start [TARGET] [--out FILE.mp4] [--fps N] [--audio none|system|mic|both]
                  [--clicks] [--highlight] [--no-cursor] [--max-seconds N] [--key ID]
+    record clip [TARGET] --seconds N [--out FILE.mp4] [record start options]
+                                            record N seconds, stop, return the saved clip
     record status | pause | resume
     record stop [--id ID]                   waits until the MP4 is final; returns its metadata
     record cancel [--id ID]                 stops and deletes the recording
@@ -124,6 +126,11 @@ EDIT VIDEO
     video info PATH [--exact]             metadata; optionally decode to count frames and check CFR
     video verify PATH                     decode every frame and report verified metadata
     video frame PATH --at N --out FILE.png
+    video frames PATH [--out FOLDER] [--sheet FILE.png] [--max N] [--max-width W] [--force]
+                 [--scenes [SHARE]] | [--at S[,S...]] | [--fps N] | [--count N]  [--from S --to S]
+                 stills where the picture changed (default), at times, or sampled;
+                 frames.json lists each still's time; --sheet makes a numbered contact sheet
+    video audio PATH [--threshold-db DB]  audio track present? where is there sound?
     video export PATH --out FILE.mp4|gif [--from N] [--to N] [--duration N]
                  [--keep-marked] [--drop-discarded] [--captions-from-recording] [--mute]
                  [--idle-after N --idle-mode speed|cut] [--idle-speed N] [--min-pause N]
@@ -336,6 +343,25 @@ EDITING AND LIVE ANNOTATIONS
   --webcam-circle and --noise-gate as needed.
 - `video info`, `video frame`, `video export` and `video join` edit saved
   recordings without operating the editor GUI. Seconds select trim boundaries.
+
+READING A RECORDING (no ffmpeg needed)
+    jiffshot-cli video frames C:\demo\demo.mp4 --sheet C:\demo\sheet.png --out C:\demo\frames
+    jiffshot-cli video frames C:\demo\demo.mp4 --from 10 --to 14 --fps 4 --out C:\demo\zoom --force
+    jiffshot-cli video audio C:\demo\demo.mp4
+- `video frames` keeps the first frame and each frame where the picture
+  changed and then settled (`--scenes`, the default; `--scenes 0.02` asks for
+  2% of the picture to change instead of 0.5%). Look at the contact sheet
+  first: its numbers match `frame-NNNN-<seconds>s.png` and `frames.json`.
+  Then zoom in with `--from/--to --fps`, `--at 12.5,13` or `--count N`.
+  `brief_changes` lists changes that came and went (flicker, tooltips).
+  `--max-width 1280` keeps stills small; `--max` caps the count (100); a
+  truncated scene run reports `next_from` to continue from.
+- `video audio` says whether there is an audio track and where it has sound
+  (`ranges`), so you know when someone narrates. It measures loudness; it
+  does not tell speech from music.
+- `record clip --window HWND --seconds 5 --out C:\demo\clip.mp4` records a
+  short clip of one window and returns it once saved: useful to catch a
+  freeze or flicker that single screenshots miss.
 - Script steps may use `"save_as":"shot"` to retain a successful result;
   an argument `{"$ref":"shot.path"}` reuses its path with the original JSON
   type. References also work in cleanup. See docs/cli.md for full examples
@@ -362,6 +388,7 @@ AVAILABLE ON LINUX
     record annotate --kind JSON [--style JSON] [--duration-ms N]
     record clear
     record mark --label NAME | --discard
+    record clip --seconds N [record start options]   record N seconds, then stop
     record status | pause | resume | stop | cancel
     steps start [TITLE] [--restart]     begin a manual guide
     steps add X,Y --description TEXT [--right]
@@ -369,6 +396,11 @@ AVAILABLE ON LINUX
     steps finish [--out FILE.png] [--title T] [--open]
     video info PATH [--exact] | verify PATH
     video frame PATH --at SECONDS --out FILE.png
+    video frames PATH [--out FOLDER] [--sheet FILE.png] [--max N] [--max-width W] [--force]
+                 [--scenes [SHARE]] | [--at S[,S...]] | [--fps N] | [--count N]  [--from S --to S]
+                 stills where the picture changed (default), at times, or sampled;
+                 frames.json lists each still's time; --sheet makes a numbered contact sheet
+    video audio PATH [--threshold-db DB]  audio track present? where is there sound?
     video export PATH --out FILE.mp4|gif [--duration N] [--keep-marked] [--drop-discarded]
                  [--captions-from-recording] [--idle-after N --idle-mode speed|cut] [--overlays JSON]
     video join --segments JSON --out FILE.mp4 [--duration N] [--transition S] [--captions-from-recording]
@@ -421,6 +453,7 @@ AVAILABLE ON MACOS
     wait window | text ...              wait for a window or text
     record start [TARGET] [--out FILE.mp4] [--fps N] [--audio none|system|mic|both]
                  [--clicks] [--highlight] [--no-cursor] [--max-seconds N] [--key ID]
+    record clip [TARGET] --seconds N [--out FILE.mp4] [record start options]
     record status | pause | resume
     record stop | cancel [--id ID]
     record options [--id ID] [--args JSON]
@@ -435,6 +468,11 @@ AVAILABLE ON MACOS
     type TEXT [TARGET] [--delay-ms N]  type Unicode text
     key COMBO [TARGET] [--repeat N]    e.g. cmd+s, ctrl+shift+a, enter
     video info PATH [--exact] | verify | frame | export | join | edit ...
+    video frames PATH [--out FOLDER] [--sheet FILE.png] [--max N] [--max-width W] [--force]
+                 [--scenes [SHARE]] | [--at S[,S...]] | [--fps N] | [--count N]  [--from S --to S]
+                 stills where the picture changed (default), at times, or sampled;
+                 frames.json lists each still's time; --sheet makes a numbered contact sheet
+    video audio PATH [--threshold-db DB]  audio track present? where is there sound?
     open [PATH]                         open a file, or show the editor
     quit                                request a graceful exit
     doc tools | list                    discover tools or list document sessions
@@ -559,7 +597,11 @@ const FLAGS: &[&str] = &[
 
 /// Options holding paths, made absolute against the caller's directory
 /// (Jiffshot runs elsewhere).
-const PATHS: &[&str] = &["out", "path", "plan"];
+const PATHS: &[&str] = &["out", "path", "plan", "sheet"];
+
+/// Options that are flags alone but take a number when one follows
+/// (`--scenes` or `--scenes 0.02`).
+const OPTIONAL_NUMBERS: &[&str] = &["scenes"];
 const JSON_OPTIONS: &[&str] = &[
     "kind",
     "style",
@@ -577,6 +619,7 @@ const POSITIONALS: &[(&str, &[&str])] = &[
     ("windows", &["title"]),
     ("screenshot", &[]),
     ("record.start", &[]),
+    ("record.clip", &[]),
     ("steps.start", &["title*"]),
     ("steps.add", &["at"]),
     ("click", &["at"]),
@@ -601,6 +644,8 @@ const POSITIONALS: &[(&str, &[&str])] = &[
     ("video.info", &["path"]),
     ("video.verify", &["path"]),
     ("video.frame", &["path"]),
+    ("video.frames", &["path"]),
+    ("video.audio", &["path"]),
     ("video.export", &["path"]),
     ("video.edit", &["plan"]),
     ("invoke", &[]),
@@ -843,6 +888,15 @@ fn parse(words: &[String], cwd: &Path) -> Result<Action, Error> {
         let value = match inline {
             Some(v) => json!(v),
             None if FLAGS.contains(&name) => json!(true),
+            None if OPTIONAL_NUMBERS.contains(&name) => {
+                match rest.get(i).filter(|v| v.parse::<f64>().is_ok()) {
+                    Some(v) => {
+                        i += 1;
+                        json!(v)
+                    }
+                    None => json!(true),
+                }
+            }
             None => {
                 let v = rest
                     .get(i)
@@ -935,7 +989,9 @@ fn default_timeout(command: &str, args: &Map<String, Value>) -> Duration {
             Duration::from_secs(300)
         }
         "record.stop" | "record.cancel" | "steps.finish" | "video.export" | "video.join"
-        | "video.edit" | "video.verify" => Duration::from_secs(300),
+        | "video.edit" | "video.verify" | "video.frames" | "video.audio" => {
+            Duration::from_secs(300)
+        }
         _ => Duration::from_secs(60),
     }
 }
@@ -1231,6 +1287,9 @@ fn launch() -> Result<(), Error> {
 
 /// Sends one command, starting Jiffshot first when it is not running.
 fn call(command: &str, mut args: Map<String, Value>, g: &Globals) -> Result<Value, Error> {
+    if command == "record.clip" {
+        return record_clip(args, g);
+    }
     absolute_paths(
         &mut args,
         &std::env::current_dir().map_err(|e| usage(format!("current directory: {e}")))?,
@@ -1242,6 +1301,43 @@ fn call(command: &str, mut args: Map<String, Value>, g: &Globals) -> Result<Valu
     #[cfg(windows)]
     let result = result.map_err(|e| with_op_id(e, op_id));
     result
+}
+
+/// `record clip`: records for `--seconds`, then stops and returns the saved
+/// clip, in one command. The other options are `record start`'s.
+fn record_clip(mut args: Map<String, Value>, g: &Globals) -> Result<Value, Error> {
+    let seconds = args
+        .remove("seconds")
+        .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+        .filter(|s: &f64| s.is_finite() && *s > 0.0 && *s <= 3600.0)
+        .ok_or_else(|| usage("record clip needs --seconds, more than 0 and at most 3600"))?;
+    if args.contains_key("max_seconds") {
+        return Err(usage("record clip sets its length with --seconds"));
+    }
+    // Windows and macOS stop the recording at exactly that length, even if
+    // this command is interrupted; Linux is stopped after the wait.
+    #[cfg(any(windows, target_os = "macos"))]
+    args.insert("max_seconds".into(), json!(seconds));
+    let started = call("record.start", args, g)?;
+    let deadline = Instant::now() + Duration::from_secs_f64(seconds + 30.0);
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    #[cfg(any(windows, target_os = "macos"))]
+    while Instant::now() < deadline {
+        let status = call("record.status", Map::new(), g)?;
+        if status["active"] != json!(true) || status["ended"] == json!(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = deadline;
+    let mut stopped = call("record.stop", Map::new(), g)?;
+    if let Value::Object(fields) = &mut stopped {
+        fields.insert("requested_seconds".into(), json!(seconds));
+        if let Some(target) = started.get("target") {
+            fields.entry("target").or_insert_with(|| target.clone());
+        }
+    }
+    Ok(stopped)
 }
 
 /// Adds an `op_id` to input commands (returned so a lost reply can be
@@ -2002,6 +2098,86 @@ mod tests {
         match parse(&words(s), test_cwd()).unwrap() {
             Action::Call { command, args } => (command, Value::Object(args)),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn video_frames_take_an_optional_scene_threshold_and_absolute_paths() {
+        assert_eq!(
+            call_of("video frames rec.mp4 --scenes --out frames"),
+            (
+                "video.frames".into(),
+                json!({
+                    "path": test_path("rec.mp4").to_string_lossy(),
+                    "scenes": true,
+                    "out": test_path("frames").to_string_lossy(),
+                })
+            )
+        );
+        assert_eq!(
+            call_of("video frames rec.mp4 --scenes 0.02 --sheet sheet.png"),
+            (
+                "video.frames".into(),
+                json!({
+                    "path": test_path("rec.mp4").to_string_lossy(),
+                    "scenes": "0.02",
+                    "sheet": test_path("sheet.png").to_string_lossy(),
+                })
+            )
+        );
+        assert_eq!(
+            call_of("video frames rec.mp4 --from 10 --to 14 --fps 4 --max-width 640"),
+            (
+                "video.frames".into(),
+                json!({
+                    "path": test_path("rec.mp4").to_string_lossy(),
+                    "from": "10", "to": "14", "fps": "4", "max_width": "640",
+                })
+            )
+        );
+        // A positional after a bare --scenes is still the source path.
+        assert_eq!(
+            call_of("video frames --scenes rec.mp4").1["path"],
+            json!(test_path("rec.mp4").to_string_lossy())
+        );
+        assert_eq!(
+            call_of("video audio rec.mp4 --threshold-db -45"),
+            (
+                "video.audio".into(),
+                json!({
+                    "path": test_path("rec.mp4").to_string_lossy(),
+                    "threshold_db": "-45",
+                })
+            )
+        );
+        assert_eq!(
+            call_of("record clip --window 0x1234 --seconds 5"),
+            (
+                "record.clip".into(),
+                json!({ "window": "0x1234", "seconds": "5" })
+            )
+        );
+        assert!(default_timeout("video.frames", &Map::new()) >= Duration::from_secs(300));
+    }
+
+    #[test]
+    fn record_clip_requires_a_length() {
+        let g = Globals {
+            no_launch: true,
+            ..Globals::default()
+        };
+        for args in [
+            json!({}),
+            json!({"seconds": "0"}),
+            json!({"seconds": 5, "max_seconds": 9}),
+        ] {
+            let Value::Object(args) = args else {
+                unreachable!()
+            };
+            assert_eq!(
+                call("record.clip", args, &g).unwrap_err().code,
+                ErrorCode::InvalidRequest
+            );
         }
     }
 

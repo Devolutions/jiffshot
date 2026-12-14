@@ -205,6 +205,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("video.frame", "extract a video frame to PNG"),
     (
+        "video.frames",
+        "extract stills where the picture changed or at chosen times, with a contact sheet",
+    ),
+    (
+        "video.audio",
+        "report whether a video has an audio track and where it has sound",
+    ),
+    (
         "video.export",
         "trim, fit, resize and annotate a video; export MP4 or GIF",
     ),
@@ -4013,6 +4021,8 @@ mod tests {
         let joined = dir.join("joined.mp4");
         let planned_mp4 = dir.join("planned.mp4");
         let planned_gif = dir.join("planned.gif");
+        let frames = dir.join("frames");
+        let sheet = dir.join("sheet.png");
         struct FixtureFiles {
             files: Vec<PathBuf>,
             directory: PathBuf,
@@ -4022,6 +4032,7 @@ mod tests {
                 for file in &self.files {
                     let _ = std::fs::remove_file(file);
                 }
+                let _ = std::fs::remove_dir_all(self.directory.join("frames"));
                 let _ = std::fs::remove_dir(&self.directory);
             }
         }
@@ -4038,6 +4049,7 @@ mod tests {
                 joined.clone(),
                 planned_mp4.clone(),
                 planned_gif.clone(),
+                sheet.clone(),
             ],
             directory: dir.clone(),
         };
@@ -4089,7 +4101,9 @@ mod tests {
                 {"command":"video.export","args":{"path":joined,"out":gif,"fps":10}},
                 {"command":"video.info","args":{"path":edited}},
                 {"command":"video.edit","args":{"plan":plan}},
-                {"command":"video.verify","args":{"path":planned_mp4}}
+                {"command":"video.verify","args":{"path":planned_mp4}},
+                {"argv":["video","frames",edited,"--scenes","--out",frames,"--sheet",sheet]},
+                {"argv":["video","audio",source]}
             ],
             "finally": [
                 {"command":"doc.close","args":{"id":{"$ref":"document.id"}}},
@@ -4135,6 +4149,21 @@ mod tests {
             report["result"]["steps"][15]["result"]["constant_frame_rate"],
             true
         );
+        // The overlay leaves the edited video at 0.5 s: the first frame and
+        // the one after it are the scenes.
+        let scenes = &report["result"]["steps"][16]["result"];
+        assert_eq!(scenes["mode"], "scenes", "{scenes}");
+        assert_eq!(scenes["count"], 2, "{scenes}");
+        assert!(scenes["frames"][1]["changed_at"]
+            .as_f64()
+            .is_some_and(|at| (0.4..=0.6).contains(&at)));
+        for still in scenes["frames"].as_array().expect("stills") {
+            assert!(Path::new(still["file"].as_str().expect("file")).is_file());
+        }
+        assert!(frames.join("frames.json").is_file() && sheet.is_file());
+        let audio = &report["result"]["steps"][17]["result"];
+        assert_eq!(audio["track"], false);
+        assert_eq!(audio["has_sound"], false);
         let frame = jiffshot_doc::io::load_image(&still).expect("extracted video frame");
         assert_eq!((frame.width(), frame.height()), (160, 100));
         assert!(
@@ -4148,9 +4177,10 @@ mod tests {
         std::fs::remove_file(plan).expect("remove video edit plan");
         std::fs::remove_file(jsd).expect("remove document");
         std::fs::remove_file(png).expect("remove export");
-        for file in [source, edited, still, gif, joined, planned_mp4, planned_gif] {
+        for file in [source, edited, still, gif, joined, planned_mp4, planned_gif, sheet] {
             std::fs::remove_file(file).expect("remove media fixture");
         }
+        std::fs::remove_dir_all(frames).expect("remove extracted stills");
         std::fs::remove_dir(dir).expect("remove empty artifact directory");
     }
 
@@ -4318,5 +4348,102 @@ mod tests {
             marks.activities_complete(),
             "physical input tracking was available"
         );
+    }
+
+    #[test]
+    #[cfg(feature = "test-control")]
+    #[ignore = "requires an interactive Windows desktop and JIFFSHOT_CLI_E2E"]
+    fn cli_record_clip_records_the_requested_seconds_and_reads_back_its_scenes() {
+        let cli =
+            std::env::var_os("JIFFSHOT_CLI_E2E").expect("set JIFFSHOT_CLI_E2E to the test CLI");
+        let suffix = format!("clip-{}", std::process::id());
+        jiffshot_control::serve_with_test_suffix(&suffix, handle).expect("claim the test pipe");
+        let window = crate::selftest_scroll::RecordingTestWindow::open().expect("open test window");
+        let rect = window.rect;
+        let region = format!("{},{},{},{}", rect.x, rect.y, rect.width, rect.height);
+        let directory =
+            std::env::temp_dir().join(format!("jiffshot-cli-clip-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create clip fixture directory");
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = handle(Request::new("record.cancel", json!({})));
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _fixture = Fixture(directory.clone());
+        let clip = directory.join("clip.mp4");
+        let sheet = directory.join("sheet.png");
+        let run = |arguments: &[&str]| -> Value {
+            let output = std::process::Command::new(&cli)
+                .args(arguments)
+                .arg("--no-launch")
+                .env(jiffshot_control::TEST_PIPE_SUFFIX_ENV, &suffix)
+                .output()
+                .expect("run CLI command");
+            assert!(
+                output.status.success(),
+                "CLI {arguments:?} failed: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let response: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
+            assert_eq!(response["ok"], true, "{response}");
+            response["result"].clone()
+        };
+        let started = Instant::now();
+        let stopped = std::thread::scope(|scope| {
+            // Scroll the page mid-clip, so it holds two scenes. The frame
+            // count only grows when the picture changes: wait for the first.
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline {
+                    let status = handle(Request::new("record.status", json!({})));
+                    let frames = status.result.and_then(|result| result["frames"].as_u64());
+                    if frames.is_some_and(|frames| frames >= 1) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_millis(800));
+                window.scroll(800);
+            });
+            run(&[
+                "record",
+                "clip",
+                "--region",
+                &region,
+                "--seconds",
+                "2.5",
+                "--out",
+                clip.to_str().expect("clip path"),
+                "--fps",
+                "10",
+                "--audio",
+                "none",
+                "--no-cursor",
+            ])
+        });
+        assert!(started.elapsed() >= Duration::from_millis(2_500));
+        assert_eq!(stopped["requested_seconds"], 2.5);
+        assert_eq!(run(&["record", "status"])["active"], false);
+        let metadata = jiffshot_capture::media::post::verify(&clip).expect("verify clip");
+        assert!(
+            (2.0..=3.0).contains(&metadata.duration),
+            "a 2.5 s clip lasted {:.2}s",
+            metadata.duration
+        );
+        let scenes = run(&[
+            "video",
+            "frames",
+            clip.to_str().expect("clip path"),
+            "--sheet",
+            sheet.to_str().expect("sheet path"),
+        ]);
+        assert!(
+            scenes["count"].as_u64().unwrap_or(0) >= 2,
+            "the scroll is a scene: {scenes}"
+        );
+        assert!(sheet.is_file());
     }
 }

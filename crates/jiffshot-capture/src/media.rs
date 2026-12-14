@@ -15,6 +15,9 @@ pub use imp::{capture_audio, capture_audio_cancellable, startup, AudioCapture, R
 #[path = "media/post.rs"]
 pub mod post;
 
+#[path = "media/review.rs"]
+pub mod review;
+
 #[doc(hidden)]
 #[path = "media/mp4.rs"]
 pub mod mp4;

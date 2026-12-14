@@ -91,6 +91,7 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `record clear [--id ID]` | Remove live recording annotations |
 | `record mark --label NAME` / `record mark --discard` | Toggle a labeled keep range or discard range boundary |
 | `record stop` / `record cancel` | Finalize the MP4 and return its metadata / delete it |
+| `record clip [TARGET] --seconds N [record start options]` | Record N seconds, stop, and return the saved clip in one command |
 | `steps start [TITLE] [--restart]` | Begin a step-by-step guide |
 | `steps add [X,Y] [--description T] [--right]` | Add a step without clicking |
 | `steps status \| cancel` | The guide |
@@ -144,6 +145,8 @@ live recording annotations, markers and the shared video-editing commands. Use `
 | `video info PATH [--exact]` | Inspect metadata; optionally decode video for frame count and CFR |
 | `video verify PATH` | Decode every frame and return a verified frame count |
 | `video frame PATH --at SECONDS --out F.png` | Extract a decoded frame |
+| `video frames PATH [--out FOLDER] [--sheet F.png] [--scenes [SHARE] \| --at S[,S…] \| --fps N \| --count N] [--from S --to S] [--max N] [--max-width W] [--columns N] [--thumb-width W] [--force]` | Stills where the picture changed (default), at given times, or sampled, named by time and listed in `frames.json`; optionally a numbered contact sheet. See [Reading a recording](#reading-a-recording) |
+| `video audio PATH [--threshold-db DB]` | Whether the video has an audio track and where it has sound |
 | `video export PATH --out F.mp4\|gif [--from S --to S] [--duration S] [--keep-marked] [--drop-discarded] [--captions-from-recording] [--idle-after S --idle-mode speed\|cut] [--idle-speed N] [--min-pause S] [--fps N] [--width W --height H] [--palette-size N] [--max-bytes N] [--mute] [--overlays JSON]` | Trim, fit, select marked ranges, edit idle intervals, resize, caption and overlay |
 | `video join --segments JSON --out F.mp4 [--duration S] [--transition S] [--captions-from-recording] [--idle-after S --idle-mode speed\|cut] [--idle-speed N] [--min-pause S] [--fps N] [--width W --height H] [--mute] [--overlays JSON]` | Join, speed, edit idle intervals and fit segments; add timed captions and image overlays |
 | `video edit PLAN.json` | Run one JSON edit plan to one MP4 and up to seven derived GIFs |
@@ -481,6 +484,77 @@ edits are used. A `video edit` plan renders overlays on its joined MP4 canvas;
 the derived GIFs scale those overlays together with the video. Text and image
 positions use the respective canvas pixels; up to 256 segments and 256 total
 overlays/captions are accepted.
+
+## Reading a recording
+
+`video frames` and `video audio` turn a recording into what an agent can read:
+a few stills, their times, and where someone is talking. They use the same
+platform decoders as the rest of video post-production, so no ffmpeg install
+is needed.
+
+```powershell
+jiffshot-cli video frames C:\demo\raw.mp4 --sheet C:\demo\sheet.png --out C:\demo\frames
+jiffshot-cli video frames C:\demo\raw.mp4 --from 10 --to 14 --fps 4 --out C:\demo\zoom
+jiffshot-cli video frames C:\demo\raw.mp4 --at 12.5,13.25 --out C:\demo\moments
+jiffshot-cli video frames C:\demo\raw.mp4 --count 12 --sheet C:\demo\overview.png
+jiffshot-cli video audio C:\demo\raw.mp4
+```
+
+**Picking stills.** Exactly one way, scenes by default:
+
+- `--scenes [SHARE]` keeps the first frame, then each frame where at least
+  SHARE of the picture (0..1, default 0.005, i.e. 0.5%) changed from the last
+  kept still. A screen recording is mostly identical frames, so this keeps
+  only the moments that matter. The picture is compared on a coarse
+  brightness grid, so compression noise, a moving pointer or a blinking caret
+  do not count. A change is kept once the picture has been still for 0.3 s,
+  so a dialog is captured after its animation and not halfway in; while the
+  picture keeps changing (scrolling, typing, video) a still is kept every 2 s.
+  Each still reports `changed_at` (when the change began) and `changed` (the
+  share of the picture). Changes that came and went before settling, such as
+  a flicker, a tooltip or a single wrong frame, keep no still but are listed
+  in `brief_changes` with their `from`, `to` and peak `changed`.
+- `--at 12.5` or `--at 1,4.5,12.5` keeps the frame showing at each time.
+- `--fps N` samples N stills per second; with `--from`/`--to`, a dense sample
+  around a moment.
+- `--count N` spreads N stills evenly (the middle of N equal slices).
+
+`--from`/`--to` limit scenes, `--fps` and `--count` to a range. A time that
+lands on an already kept frame does not repeat it. `--max` caps the number of
+stills (100, up to 1000): `--fps`, `--count` and `--at` fail up front when they
+would exceed it, and a scene run stops at it with `"truncated":true` and a
+`next_from` time to continue with `--from`.
+
+**Outputs.** Give `--out FOLDER`, `--sheet FILE.png`, or both:
+
+- `--out` writes `frame-0001-0.000s.png`, `frame-0002-12.480s.png`… (number,
+  then source time in seconds) and `frames.json`, the same JSON as the
+  command's result: the source's size, frame rate, duration and audio format,
+  and for each still its `index`, `time`, `file`, `width`, `height` and, by
+  pick, `requested` or `changed_at`/`changed`. Stills are written to a
+  hidden staging folder first and only moved in once all of them were written.
+  A folder already holding stills or a `frames.json` from an earlier run is a
+  `conflict` unless `--force`, which replaces just those files.
+  `--max-width W` scales stills down (pixel-averaged, so screen text stays
+  legible).
+- `--sheet` lays out numbered thumbnails with their times in one PNG, with
+  the file name and still count on top, to find a moment before zooming in.
+  Numbers match the stills and `frames.json`. `--thumb-width` (320) and
+  `--columns` (up to 6 by default) set its layout.
+
+**Sound.** `video audio` reports `track` (whether the file has an audio
+track), its `sample_rate` and `channels`, and `ranges`: the stretches with
+sound, `{"from":1.2,"to":8.75,"level_db":-18.3}`, with `has_sound` and
+`sound_seconds`. Levels are measured every 50 ms; the threshold is 12 dB
+above the quiet parts (the 10th percentile level, `noise_floor_db`), kept
+between -50 and -30 dBFS, or `--threshold-db`. Pauses under 0.5 s join two
+stretches; blips under 0.2 s are ignored. It measures loudness, so it tells
+when someone may be narrating but not speech from music.
+
+**Short clips.** `record clip --window HWND --seconds 5 --out C:\demo\clip.mp4`
+starts a recording, waits, stops it and returns the saved MP4's metadata.
+Other `record start` options apply. A freeze or a flicker shows up in a clip
+(and in `video frames`' `brief_changes`) but not in single screenshots.
 
 ## Step-by-step guides
 
