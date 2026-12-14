@@ -22,14 +22,23 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetCursorPos, LoadImageW,
-    RegisterClassW, RegisterWindowMessageW, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
-    WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONDOWN, WNDCLASSW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetCursorPos, GetMessageTime,
+    LoadImageW, RegisterClassW, RegisterWindowMessageW, HICON, IMAGE_ICON, LR_DEFAULTSIZE,
+    LR_LOADFROMFILE, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
+    WS_POPUP,
 };
 
 const NOTIFY: u32 = WM_APP + 1;
 const ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1; // NINF_KEY from shellapi.h.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RightButton {
+    Idle,
+    Pressed,
+    Released(i32),
+    ContextHandled(i32),
+}
 
 pub(in crate::ui) struct Tray {
     hwnd: HWND,
@@ -38,7 +47,7 @@ pub(in crate::ui) struct Tray {
     dark_icon: Cell<bool>,
     taskbar_created: u32,
     registered: Cell<bool>,
-    right_down: Cell<bool>,
+    right_button: Cell<RightButton>,
     popup: TrayMenu,
 }
 
@@ -118,7 +127,7 @@ impl Tray {
             dark_icon: Cell::new(false),
             taskbar_created,
             registered: Cell::new(false),
-            right_down: Cell::new(false),
+            right_button: Cell::new(RightButton::Idle),
             popup,
         })
     }
@@ -199,19 +208,33 @@ fn add_icon(hwnd: HWND, icon: HICON) -> Result<()> {
 
 fn opens_menu(
     notification: u32,
-    right_down: &Cell<bool>,
+    message_time: i32,
+    right_button: &Cell<RightButton>,
     swap: impl FnOnce() -> bool,
 ) -> Option<bool> {
-    // Version 4 also sends WM_CONTEXTMENU for keyboard requests. Only swap
-    // the action when Explorer first sent a mouse press on this icon.
     match notification {
         WM_RBUTTONDOWN => {
-            right_down.set(true);
+            right_button.set(RightButton::Pressed);
             None
         }
-        WM_CONTEXTMENU => Some(!right_down.take() || !swap()),
+        WM_RBUTTONUP => {
+            let previous = right_button.replace(RightButton::Released(message_time));
+            (previous != RightButton::ContextHandled(message_time)).then(|| !swap())
+        }
+        WM_CONTEXTMENU => {
+            // Only suppress a companion notification for the same input time.
+            // A later keyboard context request must still open the menu.
+            match right_button.replace(RightButton::Idle) {
+                RightButton::Released(time) if time == message_time => None,
+                RightButton::Pressed => {
+                    right_button.set(RightButton::ContextHandled(message_time));
+                    Some(!swap())
+                }
+                _ => Some(true),
+            }
+        }
         WM_LBUTTONUP | NIN_KEYSELECT => {
-            right_down.set(false);
+            right_button.set(RightButton::Idle);
             Some(notification == WM_LBUTTONUP && swap())
         }
         _ => None,
@@ -233,9 +256,13 @@ unsafe extern "system" fn window_proc(
         let native = &tray.native;
         if message == NOTIFY {
             let notification = lparam as u32 & 0xffff;
-            if let Some(show_menu) = opens_menu(notification, &native.right_down, || {
-                tray.binding.sink.swap_tray_buttons.get_untracked()
-            }) {
+            // SAFETY: this reads the current thread's last dequeued message time.
+            let message_time = unsafe { GetMessageTime() };
+            if let Some(show_menu) =
+                opens_menu(notification, message_time, &native.right_button, || {
+                    tray.binding.sink.swap_tray_buttons.get_untracked()
+                })
+            {
                 let point = show_menu.then(|| menu_position(hwnd, wparam, notification));
                 let target = UiOnly::new(std::rc::Rc::downgrade(&tray));
                 let _ = native.scope.post(move || {
@@ -260,6 +287,7 @@ unsafe extern "system" fn window_proc(
         }
         if message == native.taskbar_created {
             native.registered.set(false);
+            native.right_button.set(RightButton::Idle);
             let dark = tray.binding.sink.dark_tray_icon.get_untracked();
             if let Err(error) = native
                 .set_dark_icon(dark)
@@ -444,20 +472,49 @@ fn menu_label(header: &str, has_mnemonic: bool) -> AnyEl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
+
+    #[test]
+    fn right_button_release_works_without_a_context_notification() {
+        for swap in [false, true] {
+            let button = Cell::new(RightButton::Idle);
+            let menu = |message, time| opens_menu(message, time, &button, || swap);
+            assert_eq!(menu(WM_RBUTTONUP, 10), Some(!swap));
+            assert_eq!(menu(WM_CONTEXTMENU, 20), Some(true), "later keyboard menu");
+        }
+    }
+
+    #[test]
+    fn right_button_release_and_context_at_the_same_time_dispatch_once() {
+        for swap in [false, true] {
+            for (first, second) in [
+                (WM_RBUTTONUP, WM_CONTEXTMENU),
+                (WM_CONTEXTMENU, WM_RBUTTONUP),
+            ] {
+                let button = Cell::new(RightButton::Idle);
+                let menu = |message, time| opens_menu(message, time, &button, || swap);
+                assert_eq!(menu(WM_RBUTTONDOWN, 10), None);
+                assert_eq!(menu(first, 20), Some(!swap));
+                assert_eq!(menu(second, 20), None, "duplicate right-click notification");
+                assert_eq!(menu(WM_CONTEXTMENU, 30), Some(true), "keyboard menu");
+            }
+        }
+    }
 
     #[test]
     fn swapping_buttons_reverses_the_default_tray_actions() {
         for swap in [false, true] {
-            let right_down = Cell::new(false);
-            let menu = |message| opens_menu(message, &right_down, || swap);
-            assert_eq!(menu(WM_LBUTTONUP), Some(swap));
-            assert_eq!(menu(NIN_SELECT), None, "avoid duplicate activation");
-            assert_eq!(menu(WM_RBUTTONDOWN), None);
-            assert_eq!(menu(WM_RBUTTONUP), None);
-            assert_eq!(menu(WM_CONTEXTMENU), Some(!swap));
-            assert_eq!(menu(WM_CONTEXTMENU), Some(true), "keyboard menu");
-            assert_eq!(menu(NIN_KEYSELECT), Some(false), "keyboard activation");
+            let button = Cell::new(RightButton::Idle);
+            let menu = |message, time| opens_menu(message, time, &button, || swap);
+            assert_eq!(menu(WM_LBUTTONUP, 10), Some(swap));
+            assert_eq!(menu(NIN_SELECT, 10), None, "avoid duplicate activation");
+            assert_eq!(menu(WM_RBUTTONDOWN, 20), None);
+            assert_eq!(
+                menu(WM_CONTEXTMENU, 30),
+                Some(!swap),
+                "context-only right click"
+            );
+            assert_eq!(menu(WM_CONTEXTMENU, 40), Some(true), "keyboard menu");
+            assert_eq!(menu(NIN_KEYSELECT, 50), Some(false), "keyboard activation");
         }
     }
 
@@ -525,8 +582,7 @@ mod tests {
                             if swap {
                                 notify(WM_LBUTTONUP);
                             } else {
-                                notify(WM_RBUTTONDOWN);
-                                notify(WM_CONTEXTMENU);
+                                notify(WM_RBUTTONUP);
                             }
                             owner_scope.delay(Duration::from_millis(200))?.await?;
                             let presenter = menu().flyout.popup()?.child()?.ok_or_else(|| {
