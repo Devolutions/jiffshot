@@ -54,6 +54,8 @@ pub fn publish(state: TrayState) {
         let _ = sink.set_can_repeat(state.can_repeat);
         let _ = sink.set_tray_click(state.tray_click);
         let _ = sink.set_dark_tray_icon(state.dark_tray_icon);
+        #[cfg(windows)]
+        let _ = sink.set_swap_tray_buttons(state.swap_tray_buttons);
     });
 }
 

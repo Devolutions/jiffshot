@@ -10,6 +10,7 @@ use serde_json::Value;
 /// platform has.
 const TRAY_CLICK_ROW: usize = 12;
 const DARK_TRAY_ICON_ROW: usize = if cfg!(windows) { TRAY_CLICK_ROW + 1 } else { TRAY_CLICK_ROW };
+const SWAP_TRAY_BUTTONS_ROW: usize = TRAY_CLICK_ROW + 2;
 
 const AUDIO: [(&str, &str); 4] = [
     ("system", "prefs.audio.system"),
@@ -84,8 +85,7 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
         )
         .with_id("draw_fade"),
     ];
-    // Windows only: its notification-area icon is where Jiffshot handles a
-    // left-click on the icon itself.
+    // Only Windows offers a choice of tray action and mouse button.
     #[cfg(windows)]
     {
         let labels: Vec<&str> = TrayClick::ALL.iter().map(|c| jiffshot_i18n::t(c.label_key())).collect();
@@ -97,6 +97,11 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
     rows.push(
         check_row(jiffshot_i18n::t("prefs.row.dark_tray_icon"), s.dark_tray_icon)
             .with_id("dark_tray_icon"),
+    );
+    #[cfg(windows)]
+    rows.push(
+        check_row(jiffshot_i18n::t("prefs.row.swap_tray_buttons"), s.swap_tray_buttons)
+            .with_id("swap_tray_buttons"),
     );
     rows
 }
@@ -121,6 +126,9 @@ pub fn apply_capture(s: &mut Settings, values: &[Value], runs_at_startup: bool) 
     }
     if let Some(dark) = values.get(DARK_TRAY_ICON_ROW).and_then(Value::as_bool) {
         s.dark_tray_icon = dark;
+    }
+    if let Some(swap) = values.get(SWAP_TRAY_BUTTONS_ROW).and_then(Value::as_bool) {
+        s.swap_tray_buttons = swap;
     }
     (on(values, 0) != runs_at_startup).then(|| on(values, 0))
 }
@@ -295,21 +303,26 @@ mod tests {
     #[test]
     fn the_tray_click_choice_is_applied_and_kept_when_absent() {
         let mut s = Settings::default();
-        let mut values = vec![Value::Null; TRAY_CLICK_ROW + 1];
+        let mut values = vec![Value::Null; SWAP_TRAY_BUTTONS_ROW + 1];
         values[TRAY_CLICK_ROW] = json!(TrayClick::Editor.index());
+        values[SWAP_TRAY_BUTTONS_ROW] = json!(true);
         apply_capture(&mut s, &values, false);
         assert_eq!(s.tray_click, TrayClick::Editor);
+        assert!(s.swap_tray_buttons);
         apply_capture(&mut s, &values[..TRAY_CLICK_ROW], false);
         assert_eq!(s.tray_click, TrayClick::Editor, "a dialog without the row leaves it alone");
+        assert!(s.swap_tray_buttons);
         values[TRAY_CLICK_ROW] = json!(99);
+        values[SWAP_TRAY_BUTTONS_ROW] = json!(false);
         apply_capture(&mut s, &values, false);
         assert_eq!(s.tray_click, TrayClick::CaptureWindow, "an out-of-range choice is the default");
+        assert!(!s.swap_tray_buttons);
     }
 
     #[cfg(windows)]
     #[test]
     fn the_capture_tab_offers_the_tray_click_choice_on_windows() {
-        let s = Settings { tray_click: TrayClick::Capture, ..Settings::default() };
+        let s = Settings { tray_click: TrayClick::Capture, swap_tray_buttons: true, ..Settings::default() };
         let rows = capture(&s, false);
         match &rows[TRAY_CLICK_ROW] {
             Row::Choice { id, choices, value, .. } => {
@@ -319,6 +332,10 @@ mod tests {
             }
             _ => panic!("the tray click row is not a choice"),
         }
+        assert!(matches!(
+            &rows[SWAP_TRAY_BUTTONS_ROW],
+            Row::Check { id, value: true, .. } if id.as_deref() == Some("swap_tray_buttons")
+        ));
     }
 
     #[test]
@@ -332,6 +349,7 @@ mod tests {
         let mut values = vec![Value::Null; row + 1];
         values[row] = json!(true);
         apply_capture(&mut settings, &values, false);
+        assert!(!settings.swap_tray_buttons, "the dark icon row does not swap buttons");
         apply_capture(&mut settings, &values[..row], false);
         let saved = serde_json::to_value(&settings).unwrap();
         assert!(serde_json::from_value::<Settings>(saved).unwrap().dark_tray_icon);

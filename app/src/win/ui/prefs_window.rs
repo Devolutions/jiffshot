@@ -143,6 +143,7 @@ fn row_subtitle(tab_id: &str, row: &parts::Row) -> Option<&'static str> {
         Some("draw_fade") => Some("prefs.sub.draw_fade"),
         Some("tray_icon") => Some("prefs.sub.tray_icon"),
         Some("tray_click") => Some("prefs.sub.tray_click"),
+        Some("swap_tray_buttons") => Some("prefs.sub.swap_tray_buttons"),
         Some("theme") => Some("prefs.sub.theme"),
         Some("language") => Some("prefs.language.subtitle"),
         Some("tool_labels") => Some("prefs.sub.tool_labels"),
@@ -210,7 +211,7 @@ fn group_tab_rows(tab_id: &str, rows: &[parts::Row]) -> Vec<CardGroup> {
         "capture" if len >= 12 => {
             // Run at startup and its optional detail note, then the widget and tray preferences.
             let (tray, details): (Vec<_>, Vec<_>) = (12..len).partition(|&index| {
-                matches!(rows[index].id(), Some("tray_click" | "dark_tray_icon"))
+                matches!(rows[index].id(), Some("tray_click" | "dark_tray_icon" | "swap_tray_buttons"))
             });
             let mut startup = vec![0];
             startup.extend(details);
@@ -618,18 +619,21 @@ mod grouping_tests {
     }
 
     #[test]
-    fn the_tray_click_row_follows_the_widget_after_the_startup_detail() {
+    fn the_tray_rows_follow_the_widget_after_the_startup_detail() {
         let mut rows: Vec<parts::Row> = (0..12).map(|i| check_row(&format!("row-{i}"))).collect();
         rows.push(parts::Row::Choice { id: Some("tray_click".into()), label: "Clic".into(), choices: vec![], value: 0 });
+        rows.push(parts::Row::Check { id: Some("dark_tray_icon".into()), label: "Dark icon".into(), value: false });
+        rows.push(parts::Row::Check { id: Some("swap_tray_buttons".into()), label: "Swap".into(), value: false });
         let groups = group_tab_rows("capture", &rows);
-        assert_eq!(groups[0].indices, vec![0, 1, 12]);
-        assert_bijection(&groups, 13);
+        assert_eq!(groups[0].indices, vec![0, 1, 12, 13, 14]);
+        assert_bijection(&groups, 15);
         assert!(row_subtitle("capture", &rows[12]).is_some());
+        assert!(row_subtitle("capture", &rows[14]).is_some());
 
         rows.push(note_row("Startup requires approval"));
         let groups = group_tab_rows("capture", &rows);
-        assert_eq!(groups[0].indices, vec![0, 13, 1, 12]);
-        assert_bijection(&groups, 14);
+        assert_eq!(groups[0].indices, vec![0, 15, 1, 12, 13, 14]);
+        assert_bijection(&groups, 16);
     }
 
     #[test]
