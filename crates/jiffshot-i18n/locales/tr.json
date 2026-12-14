@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Belirli bir süreden sonra canlı çizimleri otomatik olarak soldur",
   "prefs.row.tray_icon": "Sistem tepsisi simgesi göster",
   "prefs.sub.tray_icon": "Jiffshot'ı sistem bildirim alanından erişilebilir tut",
+  "prefs.row.dark_tray_icon": "Koyu sistem tepsisi simgesi kullan",
   "prefs.note.tray_restart": "Sistem tepsisi simgesi Jiffshot bir sonraki başlatıldığında uygulanır.",
 
   "prefs.row.theme": "Renk teması (tüm Jiffshot pencereleri)",

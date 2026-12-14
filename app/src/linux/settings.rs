@@ -19,6 +19,7 @@ const POINTER_EFFECTS_KEY: &str = "linux_pointer_effects";
 const GLOBAL_RECORDING_START_KEY: &str = "linux_global_recording_start";
 const GLOBAL_SHORTCUTS_ENABLED_KEY: &str = "linux_global_shortcuts_enabled";
 const TRAY_ENABLED_KEY: &str = "linux_tray_enabled";
+const DARK_TRAY_ICON_KEY: &str = "linux_dark_tray_icon";
 const COPY_CAPTURE_TO_CLIPBOARD_KEY: &str = "copy_to_clipboard";
 const OPEN_IN_EDITOR_KEY: &str = "open_in_editor";
 const AUTOMATIC_COPY_DIRECTORY_KEY: &str = "linux_auto_copy_directory";
@@ -127,6 +128,23 @@ pub(super) fn tray_enabled() -> Result<bool, String> {
 
 pub(super) fn set_tray_enabled(enabled: bool) -> Result<(), String> {
     set_tray_enabled_in(&settings_path()?, enabled)
+}
+
+pub(super) fn dark_tray_icon() -> Result<bool, String> {
+    match read_settings(&settings_path()?)?.get(DARK_TRAY_ICON_KEY) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "the dark tray icon preference must be a boolean".to_owned()),
+    }
+}
+
+pub(super) fn set_dark_tray_icon(dark: bool) -> Result<(), String> {
+    let path = settings_path()?;
+    let _lock = lock_settings(&path)?;
+    let mut settings = read_settings(&path)?;
+    settings.insert(DARK_TRAY_ICON_KEY.to_owned(), Value::Bool(dark));
+    write_settings(&path, &settings)
 }
 
 pub fn copy_capture_to_clipboard() -> Result<bool, String> {

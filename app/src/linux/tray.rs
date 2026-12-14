@@ -85,7 +85,7 @@ impl Session {
         initial_recording: RecordingMenuState,
         on_event: impl Fn(Event) + Send + 'static,
     ) -> Result<Self, String> {
-        let icons = tray_icons()?;
+        let icons = tray_icons(super::settings::dark_tray_icon().unwrap_or(false))?;
         let state = Arc::new(AtomicU8::new(STARTING));
         let recording = Arc::new(AtomicU8::new(initial_recording.as_u8()));
         let (sender, receiver) = mpsc::channel();
@@ -295,8 +295,8 @@ impl ksni::Tray for Item {
     }
 }
 
-fn tray_icons() -> Result<TrayIcons, String> {
-    let idle = tray_icon()?;
+fn tray_icons(dark: bool) -> Result<TrayIcons, String> {
+    let idle = tray_icon(dark)?;
     let recording = badge_tray_icon(&idle, RecordingMenuState::Recording);
     let paused = badge_tray_icon(&idle, RecordingMenuState::Paused);
     Ok(TrayIcons {
@@ -348,13 +348,15 @@ fn badge_tray_icon(base: &[u8], status: RecordingMenuState) -> Vec<u8> {
     pixels
 }
 
-fn tray_icon() -> Result<Vec<u8>, String> {
-    let image = image::load_from_memory_with_format(
-        include_bytes!("../../../assets/jiffshot-tray.png"),
-        image::ImageFormat::Png,
-    )
-    .map_err(|error| format!("could not load the tray icon: {error}"))?
-    .into_rgba8();
+fn tray_icon(dark: bool) -> Result<Vec<u8>, String> {
+    let bytes = if dark {
+        include_bytes!("../../../assets/jiffshot-tray-dark.png").as_slice()
+    } else {
+        include_bytes!("../../../assets/jiffshot-tray.png").as_slice()
+    };
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|error| format!("could not load the tray icon: {error}"))?
+        .into_rgba8();
     if image.dimensions() != (32, 32) {
         return Err("the tray icon must be 32 by 32 pixels".to_owned());
     }
@@ -571,7 +573,7 @@ mod tests {
             sender: sender.clone(),
         };
         let item = Item {
-            icons: tray_icons().expect("tray icons should build"),
+            icons: tray_icons(false).expect("tray icons should build"),
             state,
             recording,
             sender,
@@ -618,7 +620,7 @@ mod tests {
 
     #[test]
     fn tray_icon_matches_the_embedded_argb_pixels() {
-        let pixels = tray_icon().expect("the embedded icon should decode");
+        let pixels = tray_icon(false).expect("the embedded icon should decode");
         let source = image::load_from_memory_with_format(
             include_bytes!("../../../assets/jiffshot-tray.png"),
             image::ImageFormat::Png,
@@ -655,7 +657,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let recording = Arc::new(AtomicU8::new(RECORDING_IDLE));
         let mut item = Item {
-            icons: tray_icons().expect("tray icons should build"),
+            icons: tray_icons(false).expect("tray icons should build"),
             recording: Arc::clone(&recording),
             state: Arc::new(AtomicU8::new(ACTIVE)),
             sender,

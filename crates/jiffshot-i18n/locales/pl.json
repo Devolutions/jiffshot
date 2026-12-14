@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Automatycznie wygaszaj rysunki na żywo po określonym czasie",
   "prefs.row.tray_icon": "Pokazuj ikonę w zasobniku systemowym",
   "prefs.sub.tray_icon": "Utrzymuj dostęp do Jiffshot w obszarze powiadomień systemu",
+  "prefs.row.dark_tray_icon": "Używaj ciemnej ikony w zasobniku systemowym",
   "prefs.note.tray_restart": "Ustawienie ikony w zasobniku zadziała przy kolejnym uruchomieniu Jiffshot.",
 
   "prefs.row.theme": "Motyw kolorystyczny (wszystkie okna Jiffshot)",

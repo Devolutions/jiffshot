@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "经过设定时间后自动淡出实时手绘笔迹",
   "prefs.row.tray_icon": "显示托盘图标",
   "prefs.sub.tray_icon": "在系统通知区域保持 Jiffshot 可访问",
+  "prefs.row.dark_tray_icon": "使用深色托盘图标",
   "prefs.note.tray_restart": "托盘图标设置将在下次启动 Jiffshot 时生效。",
 
   "prefs.row.theme": "颜色主题（所有 Jiffshot 窗口）",

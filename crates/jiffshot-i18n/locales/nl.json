@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Live inktstreken automatisch laten vervagen na een ingestelde tijd",
   "prefs.row.tray_icon": "Pictogram in systeemvak tonen",
   "prefs.sub.tray_icon": "Jiffshot toegankelijk houden vanuit het systeemvak",
+  "prefs.row.dark_tray_icon": "Donker pictogram in het systeemvak gebruiken",
   "prefs.note.tray_restart": "Het systeemvakpictogram wordt toegepast wanneer Jiffshot opnieuw start.",
 
   "prefs.row.theme": "Kleurthema (alle Jiffshot-vensters)",

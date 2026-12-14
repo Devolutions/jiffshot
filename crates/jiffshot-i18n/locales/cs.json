@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Automaticky nechat živé tahy zmizet po nastavené době",
   "prefs.row.tray_icon": "Zobrazit ikonu v oznamovací oblasti",
   "prefs.sub.tray_icon": "Udržet Jiffshot dostupný v oznamovací oblasti systému",
+  "prefs.row.dark_tray_icon": "Použít tmavou ikonu v oznamovací oblasti",
   "prefs.note.tray_restart": "Ikona v oznamovací oblasti se projeví při příštím spuštění Jiffshot.",
 
   "prefs.row.theme": "Barevný motiv (všechna okna Jiffshot)",

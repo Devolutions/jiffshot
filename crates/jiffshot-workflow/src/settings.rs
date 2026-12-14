@@ -148,6 +148,7 @@ pub struct Settings {
     pub show_widget: bool,
     /// What a left-click on the tray icon does.
     pub tray_click: TrayClick,
+    pub dark_tray_icon: bool,
     /// Daily capture time, "HH:MM", when on.
     pub schedule: Option<String>,
     /// The time the Scheduled capture menu item turns on.
@@ -286,6 +287,7 @@ impl Default for Settings {
             repeat_hotkey: None,
             show_widget: false,
             tray_click: TrayClick::default(),
+            dark_tray_icon: false,
             schedule: None,
             schedule_default: None,
             schedule_area: None,

@@ -249,6 +249,8 @@ mod tests {
 
     #[test]
     fn cancelled_or_closed_previews_do_not_publish_in_flight_frames() {
+        const WORKER_TIMEOUT: Duration = Duration::from_secs(15);
+
         for close in [false, true] {
             let (started, decoding) = mpsc::channel();
             let (release, blocked) = mpsc::channel();
@@ -256,29 +258,46 @@ mod tests {
             let (published, result) = mpsc::channel();
             let preview = Preview::spawn(
                 move |time, current| {
-                    assert!(time.is_some());
-                    started.send(()).unwrap();
-                    blocked.recv().unwrap();
-                    assert!(!current(), "a stopped preview must cancel its decoder");
-                    finished.send(()).unwrap();
-                    Ok(Pixmap::new(1, 1))
+                    let time = time.expect("decode request");
+                    if time == 1 {
+                        started.send(()).unwrap();
+                        blocked.recv().unwrap();
+                        assert!(!current(), "a stopped preview must cancel its decoder");
+                        finished.send(()).unwrap();
+                    }
+                    Ok(Pixmap::new(time as u32, 1))
                 },
-                move |_, _, _| published.send(()).unwrap(),
+                move |_, _, frame| published.send(frame.unwrap().unwrap().width()).unwrap(),
             )
             .unwrap();
             preview.request(1);
-            decoding.recv_timeout(Duration::from_secs(2)).unwrap();
-            if close {
+            decoding
+                .recv_timeout(WORKER_TIMEOUT)
+                .expect("the preview worker should start decoding");
+            let preview = if close {
                 drop(preview);
+                None
             } else {
                 preview.cancel();
-            }
+                Some(preview)
+            };
             release.send(()).unwrap();
-            done.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert!(
-                result.recv_timeout(Duration::from_millis(50)).is_err(),
-                "cancelled frames must not replace the current editor frame"
-            );
+            done.recv_timeout(WORKER_TIMEOUT)
+                .expect("the in-flight decode should finish");
+            if let Some(preview) = preview {
+                preview.request(2);
+                assert_eq!(
+                    result.recv_timeout(WORKER_TIMEOUT).unwrap(),
+                    2,
+                    "the first published frame must be from the next request"
+                );
+            } else {
+                assert_eq!(
+                    result.recv_timeout(WORKER_TIMEOUT),
+                    Err(mpsc::RecvTimeoutError::Disconnected),
+                    "the closed worker must exit without publishing a frame"
+                );
+            }
         }
     }
 

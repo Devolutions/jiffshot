@@ -13,10 +13,19 @@ const TRAY_LOGO_SCALE: f32 = 1.4;
 enum IconStyle {
     Program,
     Tray,
+    DarkTray,
 }
 
-fn logo_tree() -> io::Result<Tree> {
-    Tree::from_str(LOGO_SVG, &Options::default()).map_err(|error| {
+fn logo_tree(style: IconStyle) -> io::Result<Tree> {
+    let dark_svg;
+    let svg = match style {
+        IconStyle::DarkTray => {
+            dark_svg = LOGO_SVG.replace("#F5EAFA", "#282030").replace("#9933CC", "#E3A6FA");
+            dark_svg.as_str()
+        }
+        IconStyle::Program | IconStyle::Tray => LOGO_SVG,
+    };
+    Tree::from_str(svg, &Options::default()).map_err(|error| {
         io::Error::new(
             ErrorKind::InvalidData,
             format!("invalid embedded logo SVG: {error}"),
@@ -44,7 +53,7 @@ fn render_png(tree: &Tree, size: u32, style: IconStyle) -> io::Result<Vec<u8>> {
     let scale = size as f32 / tree.size().width().max(tree.size().height());
     match style {
         IconStyle::Program => render_at_scale(tree, &mut pixmap, scale),
-        IconStyle::Tray => {
+        IconStyle::Tray | IconStyle::DarkTray => {
             let mut silhouette = Pixmap::new(size, size).ok_or_else(|| {
                 io::Error::other(format!("could not allocate a {size}x{size} mask"))
             })?;
@@ -71,18 +80,22 @@ fn render_png(tree: &Tree, size: u32, style: IconStyle) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn png(size: u32) -> io::Result<Vec<u8>> {
-    render_png(&logo_tree()?, size, IconStyle::Program)
+    render_png(&logo_tree(IconStyle::Program)?, size, IconStyle::Program)
 }
 
 pub(crate) fn tray_png(size: u32) -> io::Result<Vec<u8>> {
-    render_png(&logo_tree()?, size, IconStyle::Tray)
+    render_png(&logo_tree(IconStyle::Tray)?, size, IconStyle::Tray)
+}
+
+pub(crate) fn dark_tray_png(size: u32) -> io::Result<Vec<u8>> {
+    render_png(&logo_tree(IconStyle::DarkTray)?, size, IconStyle::DarkTray)
 }
 
 /// The sizes in the `.ico` files, so each display can pick the nearest.
 pub(crate) const ICO_SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 
 fn render_ico(style: IconStyle) -> io::Result<Vec<u8>> {
-    let tree = logo_tree()?;
+    let tree = logo_tree(style)?;
     let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
         .iter()
         .map(|&size| render_png(&tree, size, style).map(|png| (size, png)))
@@ -117,6 +130,10 @@ pub(crate) fn tray_ico() -> io::Result<Vec<u8>> {
     render_ico(IconStyle::Tray)
 }
 
+pub(crate) fn dark_tray_ico() -> io::Result<Vec<u8>> {
+    render_ico(IconStyle::DarkTray)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,7 +164,7 @@ mod tests {
         bounds
     }
 
-    fn assert_ico_contains_renders(icon: Vec<u8>, render: fn(u32) -> io::Result<Vec<u8>>) {
+    fn assert_ico_contains_renders(icon: &[u8], render: fn(u32) -> io::Result<Vec<u8>>) {
         let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
         assert_eq!(&icon[..6], &[0, 0, 1, 0, 9, 0]);
         let mut next_offset = 6 + 16 * sizes.len();
@@ -191,7 +208,7 @@ mod tests {
 
     #[test]
     fn tray_mark_is_larger_without_losing_the_rounded_silhouette() {
-        let tree = logo_tree().unwrap();
+        let tree = logo_tree(IconStyle::Tray).unwrap();
         for size in ICO_SIZES {
             let program = Pixmap::decode_png(&png(size).unwrap()).unwrap();
             let tray = Pixmap::decode_png(&tray_png(size).unwrap()).unwrap();
@@ -239,12 +256,33 @@ mod tests {
 
     #[test]
     fn ico_contains_all_nine_svg_renders() {
-        assert_ico_contains_renders(ico().unwrap(), png);
+        assert_ico_contains_renders(&ico().unwrap(), png);
     }
 
     #[test]
     fn tray_ico_contains_all_nine_enlarged_renders() {
-        assert_ico_contains_renders(tray_ico().unwrap(), tray_png);
+        assert_ico_contains_renders(&tray_ico().unwrap(), tray_png);
+    }
+
+    #[test]
+    fn dark_tray_assets_match_the_shared_artwork() {
+        let icon = dark_tray_ico().unwrap();
+        assert_ico_contains_renders(&icon, dark_tray_png);
+        assert_eq!(icon, include_bytes!("../../../assets/jiffshot-tray-dark.ico"));
+        assert_eq!(
+            dark_tray_png(32).unwrap(),
+            include_bytes!("../../../assets/jiffshot-tray-dark.png")
+        );
+        for size in ICO_SIZES {
+            let light = Pixmap::decode_png(&tray_png(size).unwrap()).unwrap();
+            let dark = Pixmap::decode_png(&dark_tray_png(size).unwrap()).unwrap();
+            assert!(light
+                .pixels()
+                .iter()
+                .zip(dark.pixels())
+                .all(|(a, b)| a.alpha() == b.alpha()));
+            assert_ne!(light.data(), dark.data());
+        }
     }
 
     #[test]

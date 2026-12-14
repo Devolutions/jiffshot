@@ -26,6 +26,8 @@
 //! jiffshot --write-logo SIZE OUT.png    render the logo as a square PNG
 //! jiffshot --write-tray-icon OUT.ico    write the notification-area icon
 //! jiffshot --write-tray-logo SIZE OUT.png  render the notification-area icon as a PNG
+//! jiffshot --write-dark-tray-icon OUT.ico  write the dark notification-area icon
+//! jiffshot --write-dark-tray-logo SIZE OUT.png  render the dark notification-area icon as a PNG
 //! ```
 //!
 //! The running instance also serves `jiffshot-cli` (scripts and AI agents)
@@ -1526,7 +1528,8 @@ pub fn run_command(args: &[String]) -> Option<i32> {
     {
         ["--write-icon", out] => icon::ico().and_then(|bytes| std::fs::write(out, bytes)),
         ["--write-tray-icon", out] => icon::tray_ico().and_then(|bytes| std::fs::write(out, bytes)),
-        [command @ ("--write-logo" | "--write-tray-logo"), size, out] => size
+        ["--write-dark-tray-icon", out] => icon::dark_tray_ico().and_then(|bytes| std::fs::write(out, bytes)),
+        [command @ ("--write-logo" | "--write-tray-logo" | "--write-dark-tray-logo"), size, out] => size
             .parse::<u32>()
             .map_err(|_| {
                 std::io::Error::new(
@@ -1536,10 +1539,11 @@ pub fn run_command(args: &[String]) -> Option<i32> {
             })
             .and_then(|size| match *command {
                 "--write-tray-logo" => icon::tray_png(size),
+                "--write-dark-tray-logo" => icon::dark_tray_png(size),
                 _ => icon::png(size),
             })
             .and_then(|bytes| std::fs::write(out, bytes)),
-        [command @ ("--write-logo" | "--write-tray-logo"), ..] => Err(std::io::Error::new(
+        [command @ ("--write-logo" | "--write-tray-logo" | "--write-dark-tray-logo"), ..] => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("usage: {command} SIZE OUT.png"),
         )),

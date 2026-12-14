@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Az élő rajzok automatikus elhalványítása megadott idő után",
   "prefs.row.tray_icon": "Tálcaikon megjelenítése",
   "prefs.sub.tray_icon": "A Jiffshot elérhető marad a rendszer értesítési területéről",
+  "prefs.row.dark_tray_icon": "Sötét tálcaikon használata",
   "prefs.note.tray_restart": "A tálcaikon beállítása a Jiffshot következő indításakor lép életbe.",
 
   "prefs.row.theme": "Színtéma (minden Jiffshot ablak)",

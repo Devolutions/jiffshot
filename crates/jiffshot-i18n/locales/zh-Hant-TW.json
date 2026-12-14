@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "經過設定時間後自動淡出即時手繪筆跡",
   "prefs.row.tray_icon": "顯示系統匣圖示",
   "prefs.sub.tray_icon": "在系統通知區域保留 Jiffshot 存取圖示",
+  "prefs.row.dark_tray_icon": "使用深色系統匣圖示",
   "prefs.note.tray_restart": "系統匣圖示設定將於下次啟動 Jiffshot 時套用。",
 
   "prefs.row.theme": "色彩主題（所有 Jiffshot 視窗）",

@@ -77,6 +77,7 @@ pub fn dialog(app: &App, tab: &str) -> String {
             {"id": "capture", "title": jiffshot_i18n::t_for(lang, "prefs.tab.capture"), "rows": [
                 {"kind": "check", "id": "tray_icon", "label": jiffshot_i18n::t_for(lang, "prefs.row.tray_icon"), "value": settings::tray_enabled().unwrap_or(false)},
                 {"kind": "check", "id": "copy_clipboard", "label": jiffshot_i18n::t_for(lang, "prefs.row.copy_clipboard_linux"), "value": settings::copy_capture_to_clipboard().unwrap_or(false)},
+                {"kind": "check", "id": "dark_tray_icon", "label": jiffshot_i18n::t_for(lang, "prefs.row.dark_tray_icon"), "value": settings::dark_tray_icon().unwrap_or(false)},
                 note(jiffshot_i18n::t_for(lang, "prefs.note.tray_restart")),
             ]},
             {"id": "editor", "title": jiffshot_i18n::t_for(lang, "prefs.tab.editor"), "rows": [
@@ -114,6 +115,9 @@ pub fn apply(app: &mut App, json: &str) {
     if !capture.is_empty() {
         errors.extend(settings::set_tray_enabled(on(&capture, 0)).err());
         errors.extend(settings::set_copy_capture_to_clipboard(on(&capture, 1)).err());
+        if let Some(dark) = capture.get(2).and_then(Value::as_bool) {
+            errors.extend(settings::set_dark_tray_icon(dark).err());
+        }
     }
 
     let editor = values("editor");

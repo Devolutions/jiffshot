@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Live-Markierungen nach einer festgelegten Dauer automatisch ausblenden",
   "prefs.row.tray_icon": "Symbol im Infobereich anzeigen",
   "prefs.sub.tray_icon": "Jiffshot über den System-Infobereich zugänglich halten",
+  "prefs.row.dark_tray_icon": "Dunkles Infobereichssymbol verwenden",
   "prefs.note.tray_restart": "Das Infobereich-Symbol wird beim nächsten Start von Jiffshot übernommen.",
 
   "prefs.row.theme": "Farbdesign (alle Jiffshot-Fenster)",

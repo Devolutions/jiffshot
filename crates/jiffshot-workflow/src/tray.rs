@@ -376,6 +376,7 @@ pub struct TrayState {
     pub capture_key: String,
     /// What a left-click on the tray icon does.
     pub tray_click: crate::settings::TrayClick,
+    pub dark_tray_icon: bool,
 }
 
 #[cfg(windows)]
@@ -428,6 +429,7 @@ pub(crate) fn publish_state() {
                 can_repeat: app.last_region.is_some(),
                 capture_key: app.capture_key.clone(),
                 tray_click: app.settings.tray_click,
+                dark_tray_icon: app.settings.dark_tray_icon,
             },
             app.settings.clone(),
         )

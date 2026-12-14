@@ -1405,6 +1405,7 @@ pub struct TrayViewModelSink {
     pub can_repeat: Signal<bool>,
     /// What a left-click on the icon does.
     pub tray_click: Signal<jiffshot_workflow::TrayClick>,
+    pub dark_tray_icon: Signal<bool>,
     pub recent_captures: Signal<Vec<String>>,
 }
 
@@ -1423,6 +1424,7 @@ impl TrayViewModelSink {
             schedule_paused: Signal::new(false),
             can_repeat: Signal::new(false),
             tray_click: Signal::new(jiffshot_workflow::TrayClick::default()),
+            dark_tray_icon: Signal::new(false),
             recent_captures: Signal::new(Vec::new()),
         }
     }
@@ -1459,6 +1461,9 @@ impl TrayViewModelSink {
     }
     pub fn set_tray_click(&self, value: jiffshot_workflow::TrayClick) -> Result<()> {
         publish(self.tray_click, value)
+    }
+    pub fn set_dark_tray_icon(&self, value: bool) -> Result<()> {
+        publish(self.dark_tray_icon, value)
     }
     pub fn add_recent_captures(&self, value: impl AsRef<str>) -> Result<()> {
         let value = value.as_ref().to_owned();

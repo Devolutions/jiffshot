@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Tona automatiskt bort streck på skärmen efter en angiven tid",
   "prefs.row.tray_icon": "Visa ikon i meddelandefältet",
   "prefs.sub.tray_icon": "Håll Jiffshot lättåtkomligt i systemets meddelandefält",
+  "prefs.row.dark_tray_icon": "Använd mörk ikon i meddelandefältet",
   "prefs.note.tray_restart": "Ikonen i meddelandefältet börjar gälla nästa gång Jiffshot startar.",
 
   "prefs.row.theme": "Färgtema (alla Jiffshot-fönster)",

@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Automatically fade live ink marks after a set duration",
   "prefs.row.tray_icon": "Show a tray icon",
   "prefs.sub.tray_icon": "Keep Jiffshot accessible from the system notification area",
+  "prefs.row.dark_tray_icon": "Use dark tray icon",
   "prefs.note.tray_restart": "The tray icon applies the next time Jiffshot starts.",
 
   "prefs.row.theme": "Color theme (every Jiffshot window)",

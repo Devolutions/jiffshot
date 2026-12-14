@@ -179,9 +179,13 @@ pub fn icon_file() -> String {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn tray_icon_file() -> Result<String> {
-    write_icon_file("jiffshot-tray.ico", include_bytes!("../../../../assets/jiffshot-tray.ico"))
-        .map_err(|error| rustolonia::Error::Load(format!("could not write the tray image: {error}")))
+fn tray_icon_file(dark: bool) -> Result<String> {
+    let (name, bytes): (_, &[u8]) = if dark {
+        ("jiffshot-tray-dark.ico", include_bytes!("../../../../assets/jiffshot-tray-dark.ico"))
+    } else {
+        ("jiffshot-tray.ico", include_bytes!("../../../../assets/jiffshot-tray.ico"))
+    };
+    write_icon_file(name, bytes).map_err(|error| rustolonia::Error::Load(format!("could not write the tray image: {error}")))
 }
 
 /// The display name for a recent file URI or plain path.

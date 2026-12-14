@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Desvanecer automáticamente los trazos en vivo pasado un tiempo",
   "prefs.row.tray_icon": "Mostrar icono en la bandeja del sistema",
   "prefs.sub.tray_icon": "Mantener Jiffshot accesible desde el área de notificaciones",
+  "prefs.row.dark_tray_icon": "Usar icono oscuro en la bandeja del sistema",
   "prefs.note.tray_restart": "El icono de la bandeja se aplicará la próxima vez que inicie Jiffshot.",
 
   "prefs.row.theme": "Tema de color (todas las ventanas de Jiffshot)",

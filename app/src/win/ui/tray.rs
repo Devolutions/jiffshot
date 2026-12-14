@@ -245,11 +245,19 @@ pub fn mount(scope: &AppScope, model: impl TrayViewModel) -> Result<TrayBinding>
         clicked(handler_binding.get(), event);
         Ok(())
     }).inspect_err(|error| eprintln!("could not create the tray icon: {error}"))?;
-    tray.set_icon(&super::tray_icon_file()?).inspect_err(|error| eprintln!("could not set the tray image: {error}"))?;
-    tray.set_tool_tip("Jiffshot").inspect_err(|error| eprintln!("could not set the tray tooltip: {error}"))?;
     let sink = binding.sink;
-    // Every value the menu shows: a change (including UI language) rebuilds it.
+    let initial_dark = sink.dark_tray_icon.get_untracked();
+    tray.set_icon(&super::tray_icon_file(initial_dark)?).inspect_err(|error| eprintln!("could not set the tray image: {error}"))?;
+    tray.set_tool_tip("Jiffshot").inspect_err(|error| eprintln!("could not set the tray tooltip: {error}"))?;
+    let current_dark = std::cell::Cell::new(initial_dark);
     Effect::new(move || {
+        let dark = sink.dark_tray_icon.get();
+        if current_dark.get() != dark {
+            tray.set_icon(&super::tray_icon_file(dark)?)
+                .inspect_err(|error| eprintln!("could not update the tray image: {error}"))?;
+            current_dark.set(dark);
+        }
+        // Menu changes, including UI language, rebuild the menu.
         let _ = crate::i18n::current();
         sink.recent_captures.with(|_| ());
         sink.can_repeat.get();

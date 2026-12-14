@@ -9,6 +9,7 @@ use serde_json::Value;
 /// The Capture tab's tray-click row (Windows), after the twelve rows every
 /// platform has.
 const TRAY_CLICK_ROW: usize = 12;
+const DARK_TRAY_ICON_ROW: usize = if cfg!(windows) { TRAY_CLICK_ROW + 1 } else { TRAY_CLICK_ROW };
 
 const AUDIO: [(&str, &str); 4] = [
     ("system", "prefs.audio.system"),
@@ -93,6 +94,10 @@ pub fn capture(s: &Settings, runs_at_startup: bool) -> Vec<Row> {
                 .with_id("tray_click"),
         );
     }
+    rows.push(
+        check_row(jiffshot_i18n::t("prefs.row.dark_tray_icon"), s.dark_tray_icon)
+            .with_id("dark_tray_icon"),
+    );
     rows
 }
 
@@ -113,6 +118,9 @@ pub fn apply_capture(s: &mut Settings, values: &[Value], runs_at_startup: bool) 
     // Absent (macOS, or a dialog built before this row existed): unchanged.
     if let Some(index) = values.get(TRAY_CLICK_ROW).and_then(Value::as_u64) {
         s.tray_click = TrayClick::from_index(index as usize);
+    }
+    if let Some(dark) = values.get(DARK_TRAY_ICON_ROW).and_then(Value::as_bool) {
+        s.dark_tray_icon = dark;
     }
     (on(values, 0) != runs_at_startup).then(|| on(values, 0))
 }
@@ -311,6 +319,25 @@ mod tests {
             }
             _ => panic!("the tray click row is not a choice"),
         }
+    }
+
+    #[test]
+    fn dark_tray_icon_is_opt_in_and_preserved_by_older_dialogs() {
+        let mut settings: Settings = serde_json::from_value(json!({})).unwrap();
+        let row = DARK_TRAY_ICON_ROW;
+        assert!(matches!(
+            &capture(&settings, false)[row],
+            Row::Check { id: Some(id), value: false, .. } if id == "dark_tray_icon"
+        ));
+        let mut values = vec![Value::Null; row + 1];
+        values[row] = json!(true);
+        apply_capture(&mut settings, &values, false);
+        apply_capture(&mut settings, &values[..row], false);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(serde_json::from_value::<Settings>(saved).unwrap().dark_tray_icon);
+        values[row] = json!(false);
+        apply_capture(&mut settings, &values, false);
+        assert!(!settings.dark_tray_icon);
     }
 
     #[test]

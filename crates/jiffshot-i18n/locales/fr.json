@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Estomper automatiquement les traits dessinés après une durée définie",
   "prefs.row.tray_icon": "Afficher une icône dans la zone de notification",
   "prefs.sub.tray_icon": "Garder Jiffshot accessible depuis la zone de notification du système",
+  "prefs.row.dark_tray_icon": "Utiliser une icône sombre dans la zone de notification",
   "prefs.note.tray_restart": "L’icône de la zone de notification s’appliquera au prochain démarrage de Jiffshot.",
 
   "prefs.row.theme": "Thème de couleurs (toutes les fenêtres)",

@@ -208,13 +208,14 @@ fn group_tab_rows(tab_id: &str, rows: &[parts::Row]) -> Vec<CardGroup> {
     }
     match tab_id {
         "capture" if len >= 12 => {
-            // Run at startup and its optional detail note, the widget, then
-            // what a tray-icon click does (Windows).
-            let tray_click = (12..len).find(|&index| rows[index].id() == Some("tray_click"));
+            // Run at startup and its optional detail note, then the widget and tray preferences.
+            let (tray, details): (Vec<_>, Vec<_>) = (12..len).partition(|&index| {
+                matches!(rows[index].id(), Some("tray_click" | "dark_tray_icon"))
+            });
             let mut startup = vec![0];
-            startup.extend((12..len).filter(|&index| Some(index) != tray_click));
+            startup.extend(details);
             startup.push(1);
-            startup.extend(tray_click);
+            startup.extend(tray);
             vec![
                 CardGroup { heading: jiffshot_i18n::t("prefs.group.startup_workspace"), indices: startup },
                 CardGroup { heading: jiffshot_i18n::t("prefs.group.screenshots_clipboard"), indices: (2..6).collect() },

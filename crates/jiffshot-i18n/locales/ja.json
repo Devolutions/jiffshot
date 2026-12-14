@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "指定した時間が経過すると画面上の手書きインクを自動的にフェードアウトします",
   "prefs.row.tray_icon": "トレイアイコンを表示する",
   "prefs.sub.tray_icon": "システム通知領域から Jiffshot にアクセスできるようにします",
+  "prefs.row.dark_tray_icon": "暗いトレイアイコンを使う",
   "prefs.note.tray_restart": "トレイアイコンの設定は次回の Jiffshot 起動時に反映されます。",
 
   "prefs.row.theme": "カラーテーマ（すべての Jiffshot ウィンドウ）",

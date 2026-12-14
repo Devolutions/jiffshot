@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Ton automatisk ut tegnede streker etter en angitt tid",
   "prefs.row.tray_icon": "Vis ikon i systemstatusfeltet",
   "prefs.sub.tray_icon": "Hold Jiffshot tilgjengelig fra systemstatusfeltet",
+  "prefs.row.dark_tray_icon": "Bruk mørkt ikon i systemstatusfeltet",
   "prefs.note.tray_restart": "Ikonet i systemstatusfeltet trer i kraft neste gang Jiffshot starter.",
 
   "prefs.row.theme": "Fargetema (alle Jiffshot-vinduer)",

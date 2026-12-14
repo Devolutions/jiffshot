@@ -643,6 +643,7 @@
   "prefs.sub.draw_fade": "Dissolvi automaticamente i tratti dal vivo dopo una durata impostata",
   "prefs.row.tray_icon": "Mostra icona nell’area di notifica",
   "prefs.sub.tray_icon": "Mantieni Jiffshot accessibile dall’area di notifica di sistema",
+  "prefs.row.dark_tray_icon": "Usa un’icona scura nell’area di notifica",
   "prefs.note.tray_restart": "L’icona nell’area di notifica verrà applicata al prossimo avvio di Jiffshot.",
 
   "prefs.row.theme": "Tema colore (tutte le finestre di Jiffshot)",
