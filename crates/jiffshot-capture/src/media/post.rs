@@ -2228,8 +2228,8 @@ fn check_cancelled(cancelled: &impl Fn() -> bool) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct Output {
-    staging: PathBuf,
+pub(crate) struct Output {
+    pub(crate) staging: PathBuf,
     destination: PathBuf,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     staging_dir: PathBuf,
@@ -2277,7 +2277,7 @@ impl PreparedOutput {
 }
 
 impl Output {
-    fn new(out: &Path, inputs: &[&Path], extension: &str) -> Result<Self> {
+    pub(crate) fn new(out: &Path, inputs: &[&Path], extension: &str) -> Result<Self> {
         if !out.is_absolute()
             || out
                 .extension()
@@ -2347,7 +2347,7 @@ impl Output {
         Err(ExportError("cannot reserve export staging file".into()))
     }
 
-    fn publish(self) -> Result<()> {
+    pub(crate) fn publish(self) -> Result<()> {
         fs::OpenOptions::new()
             .write(true)
             .open(&self.staging)?

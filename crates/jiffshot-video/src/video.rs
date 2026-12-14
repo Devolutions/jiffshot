@@ -5,6 +5,7 @@ use crate::{internal, invalid, not_found, Args, Reply};
 use jiffshot_capture::media::post::{
     self, Audio, Caption, CaptionTimeline, GifDither, GifOptions, Mp4Options, Overlay, Segment,
 };
+use jiffshot_capture::media::review;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -46,11 +47,298 @@ pub(super) fn dispatch(command: &str, a: &Args, should_cancel: &dyn Fn() -> bool
                 json!({"path":out, "format":"png", "width":width, "height":height, "at":time, "requested_at":at, "bytes":bytes}),
             )
         }
+        "video.frames" => frames(a, should_cancel),
+        "video.audio" => {
+            a.only(&["path", "threshold_db"])?;
+            let path = source(a)?;
+            let threshold = a.number("threshold_db")?;
+            if threshold.is_some_and(|db| !db.is_finite() || !(-120.0..=0.0).contains(&db)) {
+                return Err(invalid("threshold_db must be from -120 to 0 dBFS"));
+            }
+            serde_json::to_value(review::sound(&path, threshold, should_cancel).map_err(internal)?)
+                .map_err(internal)
+        }
         "video.export" => export(a, should_cancel),
         "video.join" => join(a, should_cancel),
         "video.edit" => edit(a, should_cancel),
         _ => Err(invalid(format!("unknown video command {command:?}"))),
     }
+}
+
+/// Stills from a video: scene changes (the default), chosen times, a dense
+/// sample or an even spread, into a folder with a `frames.json` index and/or
+/// onto a contact sheet.
+fn frames(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
+    a.only(&[
+        "path",
+        "out",
+        "sheet",
+        "scenes",
+        "at",
+        "from",
+        "to",
+        "fps",
+        "count",
+        "max",
+        "max_width",
+        "columns",
+        "thumb_width",
+        "force",
+    ])?;
+    let path = source(a)?;
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gif"))
+    {
+        return Err(invalid(
+            "video frames reads MP4 or MOV recordings; use video frame --at for a GIF",
+        ));
+    }
+    let out = match a.string("out")? {
+        None => None,
+        Some(text) => {
+            let dir = PathBuf::from(&text);
+            if !dir.is_absolute() {
+                return Err(invalid(format!(
+                    "out must be an absolute folder (the CLI makes paths absolute), not {text:?}"
+                )));
+            }
+            if dir.is_file() {
+                return Err(invalid(format!(
+                    "out is a folder for the stills, but {} is a file",
+                    dir.display()
+                )));
+            }
+            Some(dir)
+        }
+    };
+    let sheet = a.out("sheet", &["png"])?;
+    if out.is_none() && sheet.is_none() {
+        return Err(invalid(
+            "give --out FOLDER for the stills, --sheet FILE.png for a contact sheet, or both",
+        ));
+    }
+    let force = a.bool("force")?;
+    if let Some(dir) = &out {
+        let earlier = review::existing_outputs(dir);
+        if !earlier.is_empty() && !force {
+            return Err(jiffshot_control::Error::new(
+                jiffshot_control::ErrorCode::Conflict,
+                format!(
+                    "{} already holds {} stills or a frames.json from an earlier run; \
+                     pass --force to replace them or choose another folder",
+                    dir.display(),
+                    earlier.len()
+                ),
+            ));
+        }
+    }
+
+    let metadata = post::inspect(&path).map_err(internal)?;
+    let duration = metadata.duration;
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err(internal("the video has no duration"));
+    }
+    let max = a.int("max", 1, 1000)?.unwrap_or(100) as usize;
+    let max_width = a.int("max_width", 16, 16384)?.map(|w| w as u32);
+    let columns = a.int("columns", 1, 20)?.map(|c| c as u32);
+    let thumb_width = a.int("thumb_width", 64, 1920)?.unwrap_or(320) as u32;
+
+    let picks_by_time = ["fps", "count"]
+        .iter()
+        .filter(|key| a.has(key))
+        .copied()
+        .collect::<Vec<_>>();
+    let scenes = scene_threshold(a)?;
+    if a.has("at") {
+        if let Some(other) = ["scenes", "fps", "count", "from", "to"]
+            .iter()
+            .find(|key| a.has(key))
+        {
+            return Err(invalid(format!(
+                "at picks its own times; it cannot be combined with {other}"
+            )));
+        }
+    }
+    if picks_by_time.len() > 1 {
+        return Err(invalid("choose fps or count, not both"));
+    }
+    if scenes.is_some() && !picks_by_time.is_empty() {
+        return Err(invalid(format!(
+            "scenes and {} pick frames differently; choose one",
+            picks_by_time[0]
+        )));
+    }
+    let from = finite(a, "from", 0.0)?;
+    let to = finite(a, "to", duration)?.min(duration);
+    if a.has("from") || a.has("to") {
+        if from < 0.0 || from >= duration {
+            return Err(invalid(format!(
+                "from must satisfy 0 <= from < duration ({duration})"
+            )));
+        }
+        if to <= from {
+            return Err(invalid(format!("to must be after from ({from})")));
+        }
+    }
+
+    let (mode, pick) = if a.has("at") {
+        let times = at_times(a, duration)?;
+        ("at", review::Pick::Times(times))
+    } else if a.has("fps") {
+        let fps = finite(a, "fps", 1.0)?;
+        if !(fps > 0.0 && fps <= 120.0) {
+            return Err(invalid("fps must be more than 0 and at most 120"));
+        }
+        let count = ((to - from) * fps).ceil() as usize;
+        if count > max {
+            return Err(invalid(format!(
+                "{from}..{to} at {fps} fps is {count} stills, more than --max {max}; \
+                 narrow --from/--to, lower --fps or raise --max (up to 1000)"
+            )));
+        }
+        let times = (0..count)
+            .map(|i| from + i as f64 / fps)
+            .filter(|t| *t < to)
+            .collect();
+        ("fps", review::Pick::Times(times))
+    } else if a.has("count") {
+        let count = a.int("count", 1, 1000)?.unwrap_or(1) as usize;
+        if count > max {
+            return Err(invalid(format!(
+                "count {count} is more than --max {max}; raise --max (up to 1000)"
+            )));
+        }
+        // The middle of each equal slice, so the first and last are inside the range.
+        let step = (to - from) / count as f64;
+        let times = (0..count).map(|i| from + (i as f64 + 0.5) * step).collect();
+        ("count", review::Pick::Times(times))
+    } else {
+        (
+            "scenes",
+            review::Pick::Scenes {
+                threshold: scenes.unwrap_or(review::DEFAULT_SCENE_THRESHOLD),
+                from,
+                to,
+            },
+        )
+    };
+    let threshold = match &pick {
+        review::Pick::Scenes { threshold, .. } => Some(*threshold),
+        review::Pick::Times(_) => None,
+    };
+    let options = review::Options {
+        pick,
+        max_frames: max,
+        max_width,
+        frames: out.clone().map(|path| review::FramesDir {
+            path,
+            replace: force,
+        }),
+        sheet: sheet.clone().map(|path| review::Sheet {
+            path,
+            columns,
+            thumb_width,
+        }),
+    };
+    let extraction = review::extract(&path, &options, should_cancel).map_err(internal)?;
+    let mut result = json!({
+        "path": path,
+        "mode": mode,
+        "duration": duration,
+        "width": metadata.width,
+        "height": metadata.height,
+        "fps": metadata.fps,
+        "audio": metadata.audio,
+        "count": extraction.frames.len(),
+    });
+    if let Some(threshold) = threshold {
+        result["threshold"] = json!(threshold);
+    }
+    if let Value::Object(fields) = serde_json::to_value(&extraction).map_err(internal)? {
+        result.as_object_mut().expect("an object").extend(fields);
+    }
+    if let Some(dir) = &out {
+        let index = dir.join("frames.json");
+        write_index(&index, &result)?;
+        result["out"] = json!(dir);
+        result["index"] = json!(index);
+    }
+    Ok(result)
+}
+
+/// The scene threshold: `scenes` may be `true` or a share of the picture.
+fn scene_threshold(a: &Args) -> Result<Option<f64>, jiffshot_control::Error> {
+    match a.0.get("scenes") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(review::DEFAULT_SCENE_THRESHOLD)),
+        Some(Value::String(text)) if matches!(text.as_str(), "true" | "yes") => {
+            Ok(Some(review::DEFAULT_SCENE_THRESHOLD))
+        }
+        Some(_) => {
+            let threshold = a.number("scenes")?.unwrap_or(f64::NAN);
+            if threshold > 0.0 && threshold <= 1.0 {
+                Ok(Some(threshold))
+            } else {
+                Err(invalid(format!(
+                    "scenes takes the share of the picture that must change, \
+                     more than 0 and at most 1 (default {}), not {threshold}",
+                    review::DEFAULT_SCENE_THRESHOLD
+                )))
+            }
+        }
+    }
+}
+
+/// `at` as one number, `"1.5,3,12"`, or a JSON array of seconds, sorted.
+fn at_times(a: &Args, duration: f64) -> Result<Vec<f64>, jiffshot_control::Error> {
+    let values: Vec<f64> = match a.0.get("at") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_f64().ok_or_else(|| invalid("at must list seconds")))
+            .collect::<Result<_, _>>()?,
+        Some(Value::Number(number)) => vec![number.as_f64().unwrap_or(f64::NAN)],
+        Some(Value::String(text)) => text
+            .split(',')
+            .map(|part| {
+                part.trim()
+                    .parse::<f64>()
+                    .map_err(|_| invalid(format!("at must be seconds, not {part:?}")))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(invalid(
+                "at must be seconds, a comma-separated list or an array",
+            ))
+        }
+    };
+    if values.is_empty() || values.len() > 1000 {
+        return Err(invalid("at must list 1 to 1000 times"));
+    }
+    if let Some(bad) = values
+        .iter()
+        .find(|t| !t.is_finite() || **t < 0.0 || **t >= duration)
+    {
+        return Err(invalid(format!(
+            "each time must satisfy 0 <= at < duration ({duration}), not {bad}"
+        )));
+    }
+    let mut values = values;
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    Ok(values)
+}
+
+/// Writes `frames.json` through a temporary file so a reader never sees half of it.
+fn write_index(index: &Path, result: &Value) -> Result<(), jiffshot_control::Error> {
+    let staging = index.with_extension(format!("json.{}.tmp", std::process::id()));
+    let text = serde_json::to_vec_pretty(result).map_err(internal)?;
+    std::fs::write(&staging, text)
+        .and_then(|()| std::fs::rename(&staging, index))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&staging);
+            internal(format!("cannot write {}: {error}", index.display()))
+        })
 }
 
 fn edit(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
@@ -1211,6 +1499,129 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn frames_validate_their_picks_and_outputs() {
+        let fixtures = Fixtures::new();
+        let source = fixtures.video("source.mp4", None);
+        let out = fixtures.path("stills");
+        let code = |value: Value| fixtures.run("video.frames", value).unwrap_err().code;
+        for args in [
+            json!({"path": source}),
+            json!({"path": source, "out": out, "at": 0.5, "fps": 2}),
+            json!({"path": source, "out": out, "at": 0.5, "from": 0.1}),
+            json!({"path": source, "out": out, "fps": 2, "count": 3}),
+            json!({"path": source, "out": out, "scenes": true, "fps": 2}),
+            json!({"path": source, "out": out, "scenes": 2}),
+            json!({"path": source, "out": out, "scenes": 0}),
+            json!({"path": source, "out": out, "at": "0.1,x"}),
+            json!({"path": source, "out": out, "at": 1.0}),
+            json!({"path": source, "out": out, "fps": 120, "max": 10}),
+            json!({"path": source, "out": out, "count": 20, "max": 10}),
+            json!({"path": source, "out": out, "from": 0.6, "to": 0.2}),
+            json!({"path": source, "out": "relative"}),
+            json!({"path": source, "sheet": fixtures.path("sheet.jpg")}),
+            json!({"path": source, "out": out, "unknown": 1}),
+        ] {
+            assert_eq!(code(args.clone()), ErrorCode::InvalidRequest, "{args}");
+        }
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn frames_write_stills_an_index_and_a_sheet_and_protect_earlier_runs() {
+        let fixtures = Fixtures::new();
+        let source = fixtures.video("source.mp4", None);
+        let out = fixtures.path("stills");
+        let sheet = fixtures.path("sheet.png");
+        let result = fixtures
+            .run(
+                "video.frames",
+                json!({"path": source, "out": out, "sheet": sheet, "at": "0.75,0.25", "max_width": 32}),
+            )
+            .expect("frames at times");
+        assert_eq!(result["mode"], "at");
+        assert_eq!(result["count"], 2);
+        let frames = result["frames"].as_array().expect("frames");
+        assert!(frames[0]["time"].as_f64().unwrap() < frames[1]["time"].as_f64().unwrap());
+        assert_eq!(frames[0]["width"], 32);
+        for frame in frames {
+            assert!(Path::new(frame["file"].as_str().unwrap()).is_file());
+        }
+        let index: Value =
+            serde_json::from_slice(&fs::read(out.join("frames.json")).expect("index"))
+                .expect("index JSON");
+        assert_eq!(index["frames"], result["frames"]);
+        assert!(result["sheet"]["path"].is_string() && sheet.is_file());
+
+        let again = json!({"path": source, "out": out, "count": 3});
+        let conflict = fixtures.run("video.frames", again.clone()).unwrap_err();
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        let mut forced = again.as_object().unwrap().clone();
+        forced.insert("force".into(), json!(true));
+        let replaced = fixtures
+            .run("video.frames", Value::Object(forced))
+            .expect("replace earlier stills");
+        assert_eq!(replaced["mode"], "count");
+        let names: Vec<String> = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(names.contains(&"frames.json".to_string()));
+
+        let scenes = fixtures
+            .run(
+                "video.frames",
+                json!({"path": source, "sheet": sheet, "scenes": "0.02"}),
+            )
+            .expect("scenes on a sheet");
+        assert_eq!(scenes["mode"], "scenes");
+        assert_eq!(scenes["threshold"], 0.02);
+        assert_eq!(scenes["count"], 1);
+        assert!(scenes.get("out").is_none());
+    }
+
+    #[test]
+    fn audio_reports_a_missing_track_and_sound() {
+        let fixtures = Fixtures::new();
+        let silent = fixtures.video("silent.mp4", None);
+        let none = fixtures
+            .run("video.audio", json!({"path": silent}))
+            .expect("no track");
+        assert_eq!(none["track"], false);
+        assert_eq!(none["has_sound"], false);
+        let with_audio = fixtures.video(
+            "audio.mp4",
+            Some(AudioSpec {
+                sample_rate: 48_000,
+                channels: 2,
+            }),
+        );
+        let quiet = fixtures
+            .run("video.audio", json!({"path": with_audio}))
+            .expect("audio levels");
+        assert_eq!(quiet["track"], true);
+        assert_eq!(quiet["sample_rate"], 48_000);
+        assert!(quiet["ranges"].is_array() && quiet["threshold_db"].is_number());
+        let fixed = fixtures
+            .run(
+                "video.audio",
+                json!({"path": with_audio, "threshold_db": -40}),
+            )
+            .expect("audio with a threshold");
+        assert_eq!(fixed["threshold_db"], -40.0);
+        assert_eq!(
+            fixtures
+                .run(
+                    "video.audio",
+                    json!({"path": with_audio, "threshold_db": 5})
+                )
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
     }
 
     #[test]

@@ -108,6 +108,14 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("video.frame", "extract a video frame to PNG"),
     (
+        "video.frames",
+        "extract stills where the picture changed or at chosen times, with a contact sheet",
+    ),
+    (
+        "video.audio",
+        "report whether a video has an audio track and where it has sound",
+    ),
+    (
         "video.export",
         "trim, fit, resize and annotate a video; export MP4 or GIF",
     ),
