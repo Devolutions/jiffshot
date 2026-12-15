@@ -419,6 +419,7 @@ mod tests {
         let (commands, receiver) = async_channel::bounded(1);
         let (_done, finished) = mpsc::channel();
         *lock(&RECORDING) = Some(ActiveRecording {
+            id: 1,
             commands,
             state: Arc::new(Mutex::new(RecordingState::Recording)),
             finished,
