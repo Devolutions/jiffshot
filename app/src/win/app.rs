@@ -318,7 +318,6 @@ fn read_library(library: &Library) -> Vec<library::Entry> {
 }
 
 /// The UI thread's scope, once the app runs.
-#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn scope() -> Option<AppScope> {
     SCOPE.lock().unwrap().clone()
 }
