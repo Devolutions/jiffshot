@@ -10121,12 +10121,53 @@ fn capture_workflow_script() -> Script {
         crate::app::act(|app| app.show_capture_window()).unwrap();
         300
     });
-    script.step(|test| {
+    let close_reopen_rows = Rc::new(std::cell::Cell::new(0usize));
+    let expected_rows = close_reopen_rows.clone();
+    script.step(move |test| {
         let (open, confirmation, path) = capture_view::workflow_state_for_selftest().unwrap();
         assert!(open, "the auto-open default could not be restored");
         assert!(confirmation.is_empty() && path.is_none());
         assert!(capture_view::starting_capture(false).is_none());
-        test.line("capture workflow confirmation expired, Edit dismissed and opened the image, and interval captures stayed in the background");
+        let rows_before = capture_view::rendered_row_count_for_selftest().expect("Capture rows before close");
+        assert!(rows_before > 0, "Capture left-hand rows should be populated before closing to tray");
+        expected_rows.set(rows_before);
+        capture_view::close_to_tray_for_selftest();
+        assert_eq!(
+            capture_view::rendered_row_count_for_selftest().expect("Capture rows while hidden"),
+            0,
+            "closing Capture to tray should release dynamic rows while hidden"
+        );
+        crate::app::act(|app| app.show_capture_window()).unwrap();
+        test.line(format!("capture close_to_tray reopen check: rows_before={rows_before}"));
+        300
+    });
+    let expected_rows = close_reopen_rows.clone();
+    script.step(move |test| {
+        let rows_after = capture_view::rendered_row_count_for_selftest().expect("Capture rows after reopen");
+        assert_eq!(
+            rows_after,
+            expected_rows.get(),
+            "reopening Capture after close_to_tray with unchanged settings left the left-hand panel empty"
+        );
+        assert!(
+            crate::capture_window::window().unwrap().is_visible().unwrap(),
+            "Capture window should be visible after reopen"
+        );
+        // Also verify direct window.show() (without publish_view) rebuilds cleared rows.
+        capture_view::close_to_tray_for_selftest();
+        assert_eq!(
+            capture_view::rendered_row_count_for_selftest().expect("Capture rows before direct show"),
+            0
+        );
+        crate::capture_window::window().unwrap().show().unwrap();
+        assert_eq!(
+            capture_view::rendered_row_count_for_selftest().expect("Capture rows immediately after direct show"),
+            expected_rows.get(),
+            "direct window.show() after close_to_tray did not rebuild left-hand rows synchronously"
+        );
+        test.line(format!(
+            "capture workflow confirmation expired, Edit dismissed and opened the image, interval captures stayed in the background, and close_to_tray reopen restored {rows_after} left-hand rows"
+        ));
         0
     });
     script

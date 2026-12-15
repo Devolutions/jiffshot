@@ -400,6 +400,19 @@ pub(super) fn workflow_state_for_selftest() -> Option<(bool, String, Option<std:
     with_ui(|ui| (ui.open_in_editor.get_untracked(), ui.confirmation.get_untracked(), ui.captured_path.clone()))
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn close_to_tray_for_selftest() {
+    close_to_tray();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn rendered_row_count_for_selftest() -> Result<usize> {
+    let fields = with_ui(|ui| ui.fields.get())
+        .flatten()
+        .ok_or_else(|| rustolonia::Error::Load("the Capture fields panel is unavailable".into()))?;
+    fields.children()?.len()
+}
+
 /// Presents the most recently completed Capture-window image without loading the editor.
 pub(crate) fn image_finished(
     request_id: u64,
@@ -861,6 +874,7 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
 
     let theme_scope = scope.clone();
     let closing_scope = scope.clone();
+    let view_signal = binding.sink.view;
     #[cfg(windows)]
     let loaded_scope = scope.clone();
     let window = Window::el().title(if cfg!(target_os = "macos") { TITLE } else { "" });
@@ -910,6 +924,14 @@ pub fn build(scope: &AppScope, binding: &CaptureBinding) -> Result<Window> {
             let _ = super::theme_kit::refresh_active_theme(&theme_scope);
             dark.set_if_changed(super::theme_kit::active_theme().dark);
             post(&theme_scope, "Capture window menu theme", dismiss_menu);
+        })
+        .on_opened(move |_| {
+            if with_ui(|ui| ui.rendered.is_none()).unwrap_or(false) {
+                let json = view_signal.get_untracked();
+                if let Err(error) = apply_view(&json) {
+                    eprintln!("Capture window view: {error:?}");
+                }
+            }
         })
         .on_key_down(on_key)
         .on_closing(move |e| {
@@ -1150,6 +1172,7 @@ fn apply_view(json: &str) -> Result<()> {
         return Ok(());
     }
     let focused = rows.focused();
+    with_ui(|ui| ui.rendered = None);
     rows.clear();
 
     let list = fields.children()?;

@@ -10,7 +10,7 @@
 //! The model code (`app.rs`, `library.rs`, `tray.rs`, `capture_window.rs`)
 //! uses these names; keep them when adding members.
 
-use crate::vm_support::{publish, publish_update, watch, Element, ElementSink, ModelCell, Published as Signal};
+use crate::vm_support::{publish, publish_always, publish_update, watch, Element, ElementSink, ModelCell, Published as Signal};
 use rustolonia::Result;
 
 /// Linux has no workflow crate; this stands in for the names used from it.
@@ -1540,7 +1540,9 @@ impl CaptureViewModelSink {
     }
 
     pub fn set_view(&self, value: impl AsRef<str>) -> Result<()> {
-        publish(self.view, value.as_ref().to_owned())
+        // Closing to tray releases dynamic rows while hidden, so republishing
+        // an unchanged view on reopen must still notify the view to rebuild.
+        publish_always(self.view, value.as_ref().to_owned())
     }
     pub fn set_menu(&self, value: impl AsRef<str>) -> Result<()> {
         publish(self.menu, value.as_ref().to_owned())
