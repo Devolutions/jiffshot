@@ -157,8 +157,7 @@ fn menu(sink: &TrayViewModelSink, recent: &[String]) -> Vec<TrayMenuItem> {
         TrayMenuItem::command(OPEN_LIBRARY_FOLDER, jiffshot_i18n::t("tray.open_library")),
         TrayMenuItem::command(PREFERENCES, jiffshot_i18n::t("tray.preferences")),
     ];
-    #[cfg(windows)]
-    if crate::portable_update::is_portable() {
+    if crate::update_notice::enabled() {
         items.push(TrayMenuItem::command(CHECK_UPDATES, jiffshot_i18n::t("tray.check_updates")));
     }
     items.push(TrayMenuItem::Separator);

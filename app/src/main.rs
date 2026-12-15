@@ -56,6 +56,8 @@ mod share;
 mod shared_main;
 mod trace;
 mod ui_only;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod update_notice;
 
 #[cfg(target_os = "macos")]
 mod capture_engine_macos;
@@ -83,8 +85,6 @@ mod ui;
 
 #[cfg(windows)]
 pub(crate) use win::drag_out;
-#[cfg(windows)]
-pub(crate) use win::portable_update;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use win::{
     app, capture_window, library, ocr, prefs, settings, share, tray, video, vm, vm_support,
