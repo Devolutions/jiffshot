@@ -173,6 +173,11 @@ pub fn publish<T: PartialEq + Send + 'static>(signal: Published<T>, value: T) ->
     on_ui(move || as_publisher(|| signal.set_if_changed(value)))
 }
 
+/// Sets `signal` to `value` and notifies subscribers even when equal, from any thread.
+pub fn publish_always<T: Send + 'static>(signal: Published<T>, value: T) -> Result<()> {
+    on_ui(move || as_publisher(|| signal.set(value)))
+}
+
 /// Changes `signal`'s value in place, from any thread.
 pub fn publish_update<T: Send + 'static>(signal: Published<T>, f: impl FnOnce(&mut T) + Send + 'static) -> Result<()> {
     on_ui(move || as_publisher(|| signal.update(f)))
@@ -400,8 +405,10 @@ mod tests {
         }).unwrap();
         as_publisher(|| value.set_if_changed(String::from("after")));
         as_publisher(|| value.set_if_changed(String::from("after")));
+        as_publisher(|| value.set(String::from("after")));
         assert_eq!(&*seen.borrow(), &[
             (String::from("before"), false),
+            (String::from("after"), true),
             (String::from("after"), true),
         ]);
         assert!(!publishing());
