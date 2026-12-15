@@ -116,15 +116,13 @@ pub fn dialog(app: &App, tab: &str) -> String {
         Tab { id: "share", title: jiffshot_i18n::t_for(lang, "prefs.tab.share").to_owned(), rows: share },
         Tab { id: "hotkeys", title: jiffshot_i18n::t_for(lang, "prefs.tab.hotkeys").to_owned(), rows: prefs::hotkeys(&capture_settings, &crate::capture_window::capture_key()) },
     ];
-    // Only the portable build updates itself.
-    #[cfg(windows)]
-    if crate::portable_update::is_portable() {
+    if crate::update_notice::enabled() {
         tabs.push(Tab {
             id: "updates",
             title: jiffshot_i18n::t_for(lang, "prefs.tab.updates").to_owned(),
             rows: vec![
                 check_row(jiffshot_i18n::t_for(lang, "prefs.row.auto_update"), s.updates.automatic).with_id("auto_update"),
-                note(jiffshot_i18n::tf("prefs.note.updates", &[("version", env!("CARGO_PKG_VERSION"))])),
+                note(jiffshot_i18n::tf("update.current", &[("version", env!("CARGO_PKG_VERSION"))])),
             ],
         });
     }
@@ -164,22 +162,8 @@ pub fn apply(app: &mut App, json: &str) {
     apply_editor(app, &values("editor"), &values("library"));
     #[cfg(windows)]
     apply_share(app, &share);
-    #[cfg(windows)]
-    apply_updates(app, &values("updates"));
-}
-
-/// The Updates tab (portable Windows build): automatic checks on or off.
-#[cfg(windows)]
-fn apply_updates(app: &mut App, updates: &[Value]) {
-    let Some(automatic) = updates.first().and_then(Value::as_bool) else { return };
-    if automatic == app.settings.updates.automatic {
-        return;
-    }
-    app.settings.updates.automatic = automatic;
-    if let Err(error) = app.settings.try_save() {
-        let message = format!("The update setting applies only for this session: {error}");
-        app.set_status(&message);
-        app.toast("Could not save the update setting", &message, true);
+    if crate::update_notice::enabled() {
+        crate::update_notice::apply_preference(app, values("updates").first().and_then(Value::as_bool));
     }
 }
 

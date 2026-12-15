@@ -49,11 +49,11 @@ pub struct Settings {
     pub toolbar: Vec<String>,
     /// Files opened lately, newest first.
     pub recent: Vec<PathBuf>,
-    /// The portable build's update checks (Windows).
+    /// Application update notifications (not Windows App Installer).
     pub updates: UpdatePrefs,
 }
 
-/// The portable build's self-update choices, kept between sessions.
+/// Update notification preferences, kept between sessions.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatePrefs {
@@ -277,7 +277,6 @@ impl Settings {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn try_save(&self) -> std::io::Result<()> {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         jiffshot_capture::config::try_set_section("editor", value)

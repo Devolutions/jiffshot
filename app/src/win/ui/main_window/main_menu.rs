@@ -380,18 +380,14 @@ fn help_menu(ctx: &Ctx) -> MenuEntry {
     let shortcuts = ctx.scope.clone();
     #[cfg(not(target_os = "macos"))]
     let about = ctx.scope.clone();
-    #[allow(unused_mut)]
     let mut items = vec![
         item_key("menu.help.shortcuts", act(move || with_owner(&shortcuts, dialogs::keyboard_shortcuts)), Some("F1")),
         #[cfg(not(target_os = "macos"))]
         sep(),
     ];
-    // The portable build updates itself; installed copies update through
-    // their installer.
-    #[cfg(windows)]
-    if crate::portable_update::is_portable() {
+    if crate::update_notice::enabled() {
         let updates = ctx.scope.clone();
-        items.push(item_key("menu.help.check_updates", act(move || crate::portable_update::check_now(&updates)), None));
+        items.push(item_key("menu.help.check_updates", act(move || crate::update_notice::check_now(&updates)), None));
     }
     #[cfg(not(target_os = "macos"))]
     items.push(item_key("menu.help.about", act(move || with_owner(&about, dialogs::about)), None));

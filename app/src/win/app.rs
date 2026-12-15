@@ -3099,23 +3099,6 @@ impl App {
         self.autosave_checked()
     }
 
-    /// Readies the editor for the portable updater to replace Jiffshot's
-    /// files and restart: no narration or video export may be running, and
-    /// the document's edits are saved.
-    #[cfg(windows)]
-    pub(crate) fn prepare_for_portable_update(&mut self) -> std::result::Result<(), String> {
-        if self.exiting {
-            return Err("Jiffshot is closing.".into());
-        }
-        if self.narration.is_some() || self.narration_request.is_some() {
-            return Err("Finish or cancel narration, then update again.".into());
-        }
-        if self.opening.is_some() || crate::video::pending_work() {
-            return Err("Wait for the file being opened or the video export to finish, then update again.".into());
-        }
-        self.autosave_checked()
-    }
-
     /// Marks whether the editor window is hidden before it is mounted, so
     /// `--background` startup skips populating library tiles.
     pub fn set_editor_hidden(&mut self, hidden: bool) {

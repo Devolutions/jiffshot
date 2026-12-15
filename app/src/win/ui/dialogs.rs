@@ -622,16 +622,13 @@ pub fn unsaved_changes(scope: &AppScope, owner: &Window, name: &str, done: impl 
     Ok(window)
 }
 
-/// Offers the portable build's update to `latest` over `owner`; `done` runs
-/// on the UI thread with whether the user chose to update now.
-#[cfg(windows)]
+/// Shows a newer release and offers to open its page in the browser.
 pub fn update_available(
     scope: &AppScope,
     owner: &Window,
     current: &str,
     latest: &str,
     notes_url: &str,
-    done: impl FnOnce(bool) + 'static,
 ) -> Result<()> {
     let reactive = ReactiveScope::new();
     let subs = Subscriptions::default();
@@ -657,7 +654,6 @@ pub fn update_available(
                 .foreground(move || solid(surface_for(dark.get()).secondary_text))
                 .build(scope)?,
         )?;
-        children.add(note(scope, dark, jiffshot_i18n::t("update.available_detail"))?)?;
         let url = notes_url.to_owned();
         let content = StackPanel::el()
             .orientation(Orientation::Horizontal)
@@ -679,7 +675,7 @@ pub fn update_available(
             }
         })?);
         children.add(link)?;
-        frame(scope, jiffshot_i18n::t("update.title"), dark, &body, Some(jiffshot_i18n::t("update.install")), &subs)
+        frame(scope, jiffshot_i18n::t("update.title"), dark, &body, None, &subs)
     });
     let dialog = match built {
         Ok(dialog) => dialog,
@@ -689,7 +685,7 @@ pub fn update_available(
             return Err(error);
         }
     };
-    ask(scope, owner, &dialog, subs, reactive, done)
+    ask(scope, owner, &dialog, subs, reactive, |_| {})
 }
 
 /// Shows the About dialog over `owner`.

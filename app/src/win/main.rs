@@ -641,6 +641,7 @@ pub(crate) fn run(launch: crate::linux::launch::Launch) -> rustolonia::Result<()
         vm_support::install(scope);
         app::install(scope.clone(), opening);
         ui::mount_main_window(scope, Model, true)?;
+        crate::update_notice::start(scope);
         let window = ui::mount_capture_window(scope, crate::linux::capture_window::CaptureModel)?;
         crate::linux::capture_window::set_window(window);
         crate::linux::shared::install_launch_handler(scope.clone());
@@ -655,11 +656,6 @@ pub(crate) fn run(launch: crate::linux::launch::Launch) -> rustolonia::Result<()
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn run() -> rustolonia::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // A replaced portable executable restarting into its update.
-    #[cfg(windows)]
-    if let Some(code) = crate::portable_update::finish_update_command(&args) {
-        std::process::exit(code);
-    }
     #[cfg(target_os = "macos")]
     if args.as_slice() == ["--internal-check-host-discovery"] {
         use std::io::Write;
@@ -1019,6 +1015,7 @@ pub(crate) fn run() -> rustolonia::Result<()> {
             scope.set_shutdown_mode(rustolonia::ShutdownMode::OnExplicitShutdown)?;
         }
         ui::mount_main_window(scope, Model, show_editor)?;
+        crate::update_notice::start(scope);
         #[cfg(windows)]
         if let Some(error) = startup_error {
             app::post(move |app| app.startup_notice("Windows startup unavailable", &error, true));
@@ -1188,7 +1185,6 @@ pub(crate) fn run() -> rustolonia::Result<()> {
             #[cfg(windows)]
             if tray_available && !test_capture_engine {
                 crate::win::msix_update::start(scope.clone());
-                crate::portable_update::start(scope.clone());
             }
         }
         Ok(())

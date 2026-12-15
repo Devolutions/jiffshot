@@ -32,11 +32,9 @@ Where things go
 Updates
 - Jiffshot checks GitHub for a new release once a day and tells you when
   one is out (Preferences > Updates turns this off). "Check for updates"
-  in the tray menu or the editor's Help menu checks now. Updating
-  downloads the release, verifies its checksum and Devolutions signature,
-  replaces the files in this folder and restarts Jiffshot. The folder
-  must be writable; old files are kept in .jiffshot-update until the
-  next start.
+  in the tray menu or the editor's Help menu checks now and can open the
+  release page. Download the matching portable ZIP yourself, quit
+  Jiffshot, and extract the new files before starting it again.
 
 Notes
 - Windows may warn that the app is from an unknown publisher: the build

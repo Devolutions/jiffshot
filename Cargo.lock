@@ -1348,14 +1348,13 @@ dependencies = [
  "rustolonia-sys",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tiny-skia",
+ "ureq",
  "windows",
  "windows-sys 0.59.0",
  "x11rb",
  "zbus",
- "zip",
 ]
 
 [[package]]

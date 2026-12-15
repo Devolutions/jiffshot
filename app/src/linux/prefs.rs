@@ -100,6 +100,10 @@ pub fn dialog(app: &App, tab: &str) -> String {
                 check("Capture preset shortcuts (Ctrl+Alt+1 to 9 for the first presets)", settings::global_preset_shortcuts().unwrap_or(false)),
                 note("The desktop may ask you to confirm or change the keys; recording pause/stop shortcuts are also requested automatically while recording."),
             ]},
+            {"id": "updates", "title": jiffshot_i18n::t_for(lang, "prefs.tab.updates"), "rows": [
+                {"kind": "check", "id": "auto_update", "label": jiffshot_i18n::t_for(lang, "prefs.row.auto_update"), "value": s.updates.automatic},
+                note(&jiffshot_i18n::tf("update.current", &[("version", env!("CARGO_PKG_VERSION"))])),
+            ]},
         ],
     })
     .to_string()
@@ -110,6 +114,7 @@ pub fn apply(app: &mut App, json: &str) {
     let Ok(Value::Object(tabs)) = serde_json::from_str::<Value>(json) else { return };
     let values = |id: &str| -> Vec<Value> { tabs.get(id).and_then(Value::as_array).cloned().unwrap_or_default() };
     let mut errors = Vec::new();
+    crate::update_notice::apply_preference(app, values("updates").first().and_then(Value::as_bool));
 
     let capture = values("capture");
     if !capture.is_empty() {

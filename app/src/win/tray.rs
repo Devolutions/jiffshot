@@ -197,10 +197,9 @@ impl TrayViewModel for TrayModel {
         crate::app::post(|app| app.open_prefs("capture"));
         Ok(())
     }
-    #[cfg(windows)]
     fn check_for_updates(&mut self) -> Result<()> {
         if let Some(scope) = crate::app::scope() {
-            crate::portable_update::check_now(&scope);
+            crate::update_notice::check_now(&scope);
         }
         Ok(())
     }
