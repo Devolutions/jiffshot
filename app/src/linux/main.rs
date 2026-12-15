@@ -5457,6 +5457,7 @@ fn toggle_screen_recording(
                 webcam,
                 cursor,
                 frame_rate,
+                None,
                 move |state| {
                     sync_classic_recording_controls(Some(state), &state_actions);
                     let message = match state {

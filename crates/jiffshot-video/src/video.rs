@@ -120,7 +120,7 @@ fn frames(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
     }
     let force = a.bool("force")?;
     if let Some(dir) = &out {
-        let earlier = review::existing_outputs(dir);
+        let earlier = review::existing_outputs(dir).map_err(internal)?;
         if !earlier.is_empty() && !force {
             return Err(jiffshot_control::Error::new(
                 jiffshot_control::ErrorCode::Conflict,
@@ -241,7 +241,7 @@ fn frames(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
             thumb_width,
         }),
     };
-    let extraction = review::extract(&path, &options, should_cancel).map_err(internal)?;
+    let prepared = review::prepare(&path, &options, should_cancel).map_err(internal)?;
     let mut result = json!({
         "path": path,
         "mode": mode,
@@ -250,20 +250,25 @@ fn frames(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
         "height": metadata.height,
         "fps": metadata.fps,
         "audio": metadata.audio,
-        "count": extraction.frames.len(),
+        "count": prepared.metadata.frames.len(),
     });
     if let Some(threshold) = threshold {
         result["threshold"] = json!(threshold);
     }
-    if let Value::Object(fields) = serde_json::to_value(&extraction).map_err(internal)? {
+    if let Value::Object(fields) = serde_json::to_value(&prepared.metadata).map_err(internal)? {
         result.as_object_mut().expect("an object").extend(fields);
     }
-    if let Some(dir) = &out {
+    let index = if let Some(dir) = &out {
         let index = dir.join("frames.json");
-        write_index(&index, &result)?;
         result["out"] = json!(dir);
         result["index"] = json!(index);
-    }
+        Some(serde_json::to_vec_pretty(&result).map_err(internal)?)
+    } else {
+        None
+    };
+    prepared
+        .publish(index.as_deref(), should_cancel)
+        .map_err(internal)?;
     Ok(result)
 }
 
@@ -327,18 +332,6 @@ fn at_times(a: &Args, duration: f64) -> Result<Vec<f64>, jiffshot_control::Error
     values.sort_by(f64::total_cmp);
     values.dedup();
     Ok(values)
-}
-
-/// Writes `frames.json` through a temporary file so a reader never sees half of it.
-fn write_index(index: &Path, result: &Value) -> Result<(), jiffshot_control::Error> {
-    let staging = index.with_extension(format!("json.{}.tmp", std::process::id()));
-    let text = serde_json::to_vec_pretty(result).map_err(internal)?;
-    std::fs::write(&staging, text)
-        .and_then(|()| std::fs::rename(&staging, index))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&staging);
-            internal(format!("cannot write {}: {error}", index.display()))
-        })
 }
 
 fn edit(a: &Args, should_cancel: &dyn Fn() -> bool) -> Reply {
@@ -1552,7 +1545,7 @@ mod tests {
         let index: Value =
             serde_json::from_slice(&fs::read(out.join("frames.json")).expect("index"))
                 .expect("index JSON");
-        assert_eq!(index["frames"], result["frames"]);
+        assert_eq!(index, result);
         assert!(result["sheet"]["path"].is_string() && sheet.is_file());
 
         let again = json!({"path": source, "out": out, "count": 3});
@@ -1581,6 +1574,37 @@ mod tests {
         assert_eq!(scenes["threshold"], 0.02);
         assert_eq!(scenes["count"], 1);
         assert!(scenes.get("out").is_none());
+    }
+
+    #[test]
+    fn frames_restore_the_previous_export_when_sheet_publication_fails() {
+        let fixtures = Fixtures::new();
+        let source = fixtures.video("source.mp4", None);
+        let out = fixtures.path("stills");
+        let original = fixtures
+            .run(
+                "video.frames",
+                json!({"path": source, "out": out, "at": 0.25}),
+            )
+            .unwrap();
+        let still = Path::new(original["frames"][0]["file"].as_str().unwrap());
+        let before = fs::read(still).unwrap();
+        let index = fs::read(out.join("frames.json")).unwrap();
+        let blocked_sheet = fixtures.path("blocked.png");
+        fs::create_dir(&blocked_sheet).unwrap();
+
+        assert!(fixtures
+            .run(
+                "video.frames",
+                json!({
+                    "path": source, "out": out, "count": 3, "force": true, "sheet": blocked_sheet
+                })
+            )
+            .is_err());
+        assert_eq!(fs::read(still).unwrap(), before);
+        assert_eq!(fs::read(out.join("frames.json")).unwrap(), index);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+        assert!(blocked_sheet.is_dir());
     }
 
     #[test]
