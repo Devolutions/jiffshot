@@ -9,8 +9,9 @@ use jiffshot_doc::text::{self, Align, TextStyle};
 use jiffshot_doc::{Pixmap, Rgba};
 use serde::Serialize;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 type Result<T> = std::result::Result<T, ExportError>;
 
@@ -140,39 +141,54 @@ pub fn still_name(index: usize, time: f64) -> String {
 }
 
 /// Stills and an index written by an earlier run into `dir`.
-pub fn existing_outputs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+pub fn existing_outputs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    let mut found: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name == "frames.json"
-                || (name.starts_with("frame-")
-                    && name.len() > 10
-                    && name[name.len() - 4..].eq_ignore_ascii_case(".png"))
-        })
-        .map(|entry| entry.path())
-        .collect();
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if managed_name(&entry.file_name(), false) && entry.file_type()?.is_file() {
+            found.push(entry.path());
+        }
+    }
     found.sort();
-    found
+    Ok(found)
 }
 
-/// Decodes `source` and keeps the stills `options` pick, writing them into a
-/// folder and/or a contact sheet. Stills are staged and only appear in the
-/// folder once every one was written.
+fn managed_name(name: &std::ffi::OsStr, ignore_case: bool) -> bool {
+    let name = name.to_string_lossy();
+    let name = if ignore_case {
+        name.to_ascii_lowercase().into()
+    } else {
+        name
+    };
+    name == "frames.json"
+        || (name.starts_with("frame-")
+            && name.len() > 10
+            && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".png"))
+}
+
+pub struct PreparedExtraction {
+    pub metadata: Extraction,
+    source: PathBuf,
+    frames: Option<(FramesDir, tempfile::TempDir)>,
+    sheet: Option<Output>,
+}
+
+/// Decodes and stages the selected stills and contact sheet without replacing
+/// any existing outputs.
 ///
 /// # Errors
 /// Fails when the video cannot be decoded, an output cannot be written, or
 /// `cancelled` returns true.
-pub fn extract(
+pub fn prepare(
     source: &Path,
     options: &Options,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Extraction> {
+) -> Result<PreparedExtraction> {
     if options.frames.is_none() && options.sheet.is_none() {
         return Err(error(
             "give a folder for the stills, a contact sheet, or both",
@@ -188,7 +204,7 @@ pub fn extract(
     let staging = options
         .frames
         .as_ref()
-        .map(|dir| Staging::new(&dir.path))
+        .map(|dir| stage_frames(&dir.path))
         .transpose()?;
     let mut sink = Sink {
         options,
@@ -236,24 +252,20 @@ pub fn extract(
         Some(sheet) => Some(write_sheet(source, sheet, &sink.thumbs, duration)?),
         None => None,
     };
-    let Sink {
-        staging,
-        mut stills,
-        ..
-    } = sink;
-    if let (Some(staging), Some(dir)) = (staging, &options.frames) {
-        staging.publish(dir)?;
-        for still in &mut stills {
-            if let Some(file) = &mut still.file {
-                *file = dir.path.join(file.file_name().unwrap_or_default());
-            }
-        }
-    }
-    Ok(Extraction {
-        frames: stills,
-        brief_changes: brief,
-        truncated,
-        next_from,
+    let (sheet_info, sheet) = match sheet {
+        Some((info, output)) => (Some(info), Some(output)),
+        None => (None, None),
+    };
+    Ok(PreparedExtraction {
+        metadata: Extraction {
+            frames: sink.stills,
+            brief_changes: brief,
+            truncated,
+            next_from,
+            sheet: sheet_info,
+        },
+        source: source.to_path_buf(),
+        frames: options.frames.clone().zip(sink.staging),
         sheet,
     })
 }
@@ -286,7 +298,7 @@ fn check(cancelled: &dyn Fn() -> bool) -> Result<()> {
 /// Collects kept stills: saves each into staging and keeps a thumbnail.
 struct Sink<'a> {
     options: &'a Options,
-    staging: Option<Staging>,
+    staging: Option<tempfile::TempDir>,
     stills: Vec<Still>,
     thumbs: Vec<(Pixmap, usize, f64)>,
 }
@@ -309,11 +321,12 @@ impl Sink<'_> {
             }
             .ok_or_else(|| error("invalid decoded frame"))?;
             (width, height) = (still.width(), still.height());
-            let path = staging.dir.join(still_name(index, time));
+            let name = still_name(index, time);
+            let path = staging.path().join(&name);
             still
                 .save_png(&path)
                 .map_err(|e| error(format!("cannot write {}: {e}", path.display())))?;
-            file = Some(path);
+            file = self.options.frames.as_ref().map(|dir| dir.path.join(name));
         }
         if let Some(sheet) = &self.options.sheet {
             let thumb = scaled(frame, sheet.thumb_width.min(frame.width).max(1))
@@ -668,80 +681,134 @@ fn scaled(frame: &VideoFrame, width: u32) -> Option<Pixmap> {
     Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(dw as u32, dh as u32)?)
 }
 
-/// A private folder beside the destination where stills are written first.
-struct Staging {
-    dir: PathBuf,
+fn stage_frames(destination: &Path) -> Result<tempfile::TempDir> {
+    if !destination.is_absolute() {
+        return Err(error("the stills folder must be an absolute path"));
+    }
+    fs::create_dir_all(destination)
+        .map_err(|e| error(format!("cannot create {}: {e}", destination.display())))?;
+    Ok(tempfile::Builder::new()
+        .prefix(".jiffshot-frames-")
+        .tempdir_in(destination)?)
 }
 
-impl Staging {
-    fn new(destination: &Path) -> Result<Self> {
-        if !destination.is_absolute() {
-            return Err(error("the stills folder must be an absolute path"));
-        }
-        fs::create_dir_all(destination)
-            .map_err(|e| error(format!("cannot create {}: {e}", destination.display())))?;
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..100 {
-            let dir = destination.join(format!(
-                ".jiffshot-frames-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            #[cfg_attr(not(unix), allow(unused_mut))]
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
+impl PreparedExtraction {
+    /// Publishes an export with its serialized index, restoring prior stills
+    /// and index if any move or contact sheet replacement fails.
+    pub fn publish(self, index: Option<&[u8]>, cancelled: &dyn Fn() -> bool) -> Result<()> {
+        static PUBLISH: Mutex<()> = Mutex::new(());
+        let _guard = PUBLISH
+            .lock()
+            .map_err(|_| error("frame publication lock poisoned"))?;
+        check(cancelled)?;
+        let Some((dir, staging)) = self.frames else {
+            return self.sheet.map_or(Ok(()), Output::publish);
+        };
+        if let Some(sheet) = &self.metadata.sheet {
+            if sheet
+                .path
+                .file_name()
+                .is_some_and(|name| managed_name(name, cfg!(any(windows, target_os = "macos"))))
+                && sheet.path.parent().map(fs::canonicalize).transpose()?
+                    == Some(fs::canonicalize(&dir.path)?)
             {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+                return Err(error(
+                    "the contact sheet cannot use a still's name in the stills folder",
+                ));
             }
-            match builder.create(&dir) {
-                Ok(()) => return Ok(Self { dir }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+        }
+        let earlier = existing_outputs(&dir.path)?;
+        if !dir.replace && !earlier.is_empty() {
+            return Err(error(format!(
+                "{} already holds stills from an earlier run",
+                dir.path.display()
+            )));
+        }
+        let source = fs::canonicalize(&self.source)?;
+        for path in &earlier {
+            if fs::canonicalize(path)? == source {
+                return Err(error("output must not overwrite an input"));
+            }
+        }
+        let index_path = dir.path.join("frames.json");
+        fs::write(
+            staging.path().join("frames.json"),
+            index.ok_or_else(|| error("missing frame index"))?,
+        )?;
+        let destinations = self
+            .metadata
+            .frames
+            .iter()
+            .filter_map(|still| still.file.as_ref())
+            .chain(std::iter::once(&index_path));
+        for path in destinations.clone() {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if dir.replace && metadata.is_file() && earlier.contains(path) => {}
+                Ok(_) => return Err(error(format!("cannot replace {}", path.display()))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(error("cannot reserve a staging folder for the stills"))
-    }
-
-    /// Moves every staged still into the destination, after removing what an
-    /// earlier run left there when asked to.
-    fn publish(self, destination: &FramesDir) -> Result<()> {
-        let earlier = existing_outputs(&destination.path);
-        if !earlier.is_empty() {
-            if !destination.replace {
-                return Err(error(format!(
-                    "{} already holds stills from an earlier run",
-                    destination.path.display()
-                )));
+        let backup = staging.path().join("previous");
+        fs::create_dir(&backup)?;
+        let mut originals = Vec::new();
+        let mut published = Vec::new();
+        let outcome = (|| {
+            for path in earlier {
+                let saved = backup.join(path.file_name().expect("directory entry filename"));
+                move_output(&path, &saved)?;
+                originals.push((saved, path));
             }
-            for file in earlier {
-                fs::remove_file(&file)
-                    .map_err(|e| error(format!("cannot replace {}: {e}", file.display())))?;
+            for path in destinations {
+                let staged = staging
+                    .path()
+                    .join(path.file_name().expect("output filename"));
+                move_output(&staged, path)?;
+                published.push((path, staged));
             }
+            // The sheet is atomically replaced on its own volume and is the
+            // last operation that can fail.
+            self.sheet.map_or(Ok(()), Output::publish)
+        })();
+        if let Err(cause) = outcome {
+            let failures: Vec<_> = published
+                .into_iter()
+                .rev()
+                .map(|(from, to)| move_output(from, &to))
+                .chain(
+                    originals
+                        .into_iter()
+                        .rev()
+                        .map(|(from, to)| move_output(&from, &to)),
+                )
+                .filter_map(|result| result.err())
+                .map(|e| e.to_string())
+                .collect();
+            if failures.is_empty() {
+                return Err(cause);
+            }
+            let retained = staging.keep();
+            return Err(error(format!(
+                "{cause}; rollback incomplete: {}; recovery files retained at {}",
+                failures.join("; "),
+                retained.display()
+            )));
         }
-        let mut staged: Vec<PathBuf> = fs::read_dir(&self.dir)?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
-        staged.sort();
-        for file in staged {
-            let name = file.file_name().unwrap_or_default();
-            fs::rename(&file, destination.path.join(name))?;
-        }
+        staging
+            .close()
+            .unwrap_or_else(|e| eprintln!("could not clean up frame export staging: {e}"));
         Ok(())
     }
 }
 
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.dir) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "could not remove staging folder {}: {e}",
-                    self.dir.display()
-                );
-            }
-        }
-    }
+fn move_output(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to).map_err(|e| {
+        error(format!(
+            "cannot move {} to {}: {e}",
+            from.display(),
+            to.display()
+        ))
+    })
 }
 
 /// `m:ss.ss`, or `h:mm:ss.s` past an hour.
@@ -786,7 +853,7 @@ fn write_sheet(
     sheet: &Sheet,
     thumbs: &[(Pixmap, usize, f64)],
     duration: f64,
-) -> Result<SheetInfo> {
+) -> Result<(SheetInfo, Output)> {
     let columns = sheet_columns(thumbs.len(), sheet.columns);
     let rows = (thumbs.len() as u32).div_ceil(columns);
     let cell_width = thumbs.iter().map(|(t, ..)| t.width()).max().unwrap_or(1);
@@ -844,14 +911,16 @@ fn write_sheet(
         .save_png(&output.staging)
         .map_err(|e| error(format!("cannot write the contact sheet: {e}")))?;
     let bytes = fs::metadata(&output.staging)?.len();
-    output.publish()?;
-    Ok(SheetInfo {
-        path: sheet.path.clone(),
-        width,
-        height,
-        columns,
-        bytes,
-    })
+    Ok((
+        SheetInfo {
+            path: sheet.path.clone(),
+            width,
+            height,
+            columns,
+            bytes,
+        },
+        output,
+    ))
 }
 
 fn label(canvas: &mut Pixmap, value: &str, x: u32, y: u32, width: u32, size: f32, color: Rgba) {
@@ -1066,6 +1135,19 @@ fn sound_ranges(levels: &[f64], threshold: f64, start: f64, window: f64) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn extract(
+        source: &Path,
+        options: &Options,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Extraction> {
+        let prepared = prepare(source, options, cancelled)?;
+        let metadata = prepared.metadata.clone();
+        let index = options.frames.as_ref().map(|_| b"{}" as &[u8]);
+        prepared.publish(index, cancelled)?;
+        Ok(metadata)
+    }
 
     fn solid(time: f64, width: u32, height: u32, bgra: [u8; 4]) -> VideoFrame {
         VideoFrame {
@@ -1364,7 +1446,7 @@ mod tests {
             sheet: None,
         };
         assert!(extract(&source, &at, &|| false).is_err());
-        assert_eq!(existing_outputs(&out).len(), 2);
+        assert_eq!(existing_outputs(&out).unwrap().len(), 3);
         let at = Options {
             frames: Some(FramesDir {
                 path: out.clone(),
@@ -1377,7 +1459,7 @@ mod tests {
         // 0.5 and 0.52 land on the same frame.
         assert_eq!(times.len(), 3, "{times:?}");
         assert!((times[0] - 0.5).abs() < 0.06 && (times[1] - 2.0).abs() < 0.06);
-        assert_eq!(existing_outputs(&out).len(), 3);
+        assert_eq!(existing_outputs(&out).unwrap().len(), 4);
         assert!(picked.brief_changes.is_none());
 
         let truncated = extract(

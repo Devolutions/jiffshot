@@ -531,8 +531,10 @@ would exceed it, and a scene run stops at it with `"truncated":true` and a
   then source time in seconds) and `frames.json`, the same JSON as the
   command's result: the source's size, frame rate, duration and audio format,
   and for each still its `index`, `time`, `file`, `width`, `height` and, by
-  pick, `requested` or `changed_at`/`changed`. Stills are written to a
-  hidden staging folder first and only moved in once all of them were written.
+  pick, `requested` or `changed_at`/`changed`. Stills, the index, and any contact
+  sheet are staged before publication. If publishing fails, Jiffshot restores
+  the previous export or reports where it kept the recovery files if it could
+  not restore them.
   A folder already holding stills or a `frames.json` from an earlier run is a
   `conflict` unless `--force`, which replaces just those files.
   `--max-width W` scales stills down (pixel-averaged, so screen text stays
@@ -552,8 +554,10 @@ stretches; blips under 0.2 s are ignored. It measures loudness, so it tells
 when someone may be narrating but not speech from music.
 
 **Short clips.** `record clip --window HWND --seconds 5 --out C:\demo\clip.mp4`
-starts a recording, waits, stops it and returns the saved MP4's metadata.
-Other `record start` options apply. A freeze or a flicker shows up in a clip
+starts a recording, waits, and returns the finalized clip. The recorder applies
+the time limit even if the CLI exits early. On Linux, use `record clip --seconds 5`
+to select a source through the desktop portal. Other `record start` options
+apply. A freeze or a flicker shows up in a clip
 (and in `video frames`' `brief_changes`) but not in single screenshots.
 
 ## Step-by-step guides
@@ -712,7 +716,7 @@ not promises hidden behind a success response.
   `.deb`, and `.rpm` (`/usr/bin/jiffshot-cli`) packages.
 - The control socket is `$XDG_RUNTIME_DIR/jiffshot/control.sock`, owned by the running app.
 - Linux supports `status`, `screenshot`, `ocr`, `open`, `library list|search|tag|pin`,
-  `record start|status|pause|resume|annotate|clear|mark|stop|cancel`, manual
+  `record start|clip|status|pause|resume|annotate|clear|mark|stop|cancel`, manual
   `steps start|add|status|finish|cancel`, and the shared `video` commands.
   On Linux, `record pause` toggles the pause state; `record resume` resumes or
   leaves an already-running recording unchanged. If a recording command times out,
@@ -722,7 +726,9 @@ not promises hidden behind a success response.
   active recording, so the command can be retried after the queue drains.
   Screenshots and recordings go through the desktop portal, which may ask for
   consent; there is no window/element automation (Wayland forbids it).
-- Linux returns the saved MP4 path from `record stop`. If the marker sidecar
+- On Linux, `record start --max-seconds N` limits the recording after the portal
+  opens, including time spent paused. Use `record stop` to collect the saved MP4
+  path, even if the recorder has already stopped. If the marker sidecar
   cannot be written, the command reports the error and the saved MP4's path;
   the recording is not discarded.
 - `theme status` and `theme reload` inspect or immediately re-apply the active

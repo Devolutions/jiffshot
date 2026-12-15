@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -112,9 +113,24 @@ pub enum Instance {
 }
 
 struct ActiveRecording {
+    id: usize,
     commands: async_channel::Sender<RecordingCommand>,
     state: Arc<Mutex<RecordingState>>,
     finished: Receiver<Outcome>,
+}
+
+impl ActiveRecording {
+    fn finished_stopping(&self) -> bool {
+        self.commands.is_closed() && *lock(&self.state) == RecordingState::Stopping
+    }
+
+    fn status(&self) -> Value {
+        if self.commands.is_closed() {
+            json!({ "id": self.id, "active": false, "ended": true })
+        } else {
+            json!({ "id": self.id, "active": true, "state": state_name(*lock(&self.state)) })
+        }
+    }
 }
 
 type RecordingObserver = Arc<dyn Fn(Option<RecordingState>) + Send + Sync>;
@@ -407,7 +423,14 @@ fn dispatch(command: &str, args: &Value) -> Reply {
         }
         "record.start" => record_start(&Args::new(
             args,
-            &["audio", "fps", "cursor", "no_cursor", "webcam"],
+            &[
+                "audio",
+                "fps",
+                "cursor",
+                "no_cursor",
+                "webcam",
+                "max_seconds",
+            ],
         )?),
         "record.pause" => {
             Args::new(args, &[])?;
@@ -424,12 +447,12 @@ fn dispatch(command: &str, args: &Value) -> Reply {
         }
         "record.mark" => record_mark(&Args::new(args, &["label", "discard"])?),
         "record.stop" => {
-            Args::new(args, &[])?;
-            record_finish(RecordingCommand::Stop)
+            let args = Args::new(args, &["id"])?;
+            record_finish(RecordingCommand::Stop, args.count("id")?)
         }
         "record.cancel" => {
             Args::new(args, &[])?;
-            record_finish(RecordingCommand::Cancel)
+            record_finish(RecordingCommand::Cancel, None)
         }
         "steps.start" => guide::start(&Args::new(args, &["title", "restart"])?),
         "steps.add" => guide::add(&Args::new(args, &["at", "right", "description"])?),
@@ -684,9 +707,7 @@ fn library_pin(args: &Args) -> Reply {
 
 fn recording_status() -> Value {
     match lock(&RECORDING).as_ref() {
-        Some(recording) => {
-            json!({ "active": true, "state": state_name(*lock(&recording.state)) })
-        }
+        Some(recording) => recording.status(),
         None => json!({ "active": false }),
     }
 }
@@ -715,8 +736,10 @@ fn record_audio(name: Option<&str>) -> Result<RecordingAudio, Error> {
 }
 
 fn record_start(args: &Args) -> Reply {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
     let audio = record_audio(args.text("audio")?)?;
     let cursor = args.cursor()?;
+    let max_duration = recording_duration(args)?;
     let webcam = if args.flag("webcam")? {
         RecordingWebcam::Enabled(super::settings::webcam_configuration().map_err(internal)?)
     } else {
@@ -729,6 +752,12 @@ fn record_start(args: &Args) -> Reply {
     };
 
     let mut slot = lock(&RECORDING);
+    if slot
+        .as_ref()
+        .is_some_and(ActiveRecording::finished_stopping)
+    {
+        *slot = None;
+    }
     if slot.is_some() {
         return Err(Error::new(
             ErrorCode::Conflict,
@@ -743,11 +772,12 @@ fn record_start(args: &Args) -> Reply {
         .name("control-record".into())
         .spawn(move || {
             let outcome = futures_lite::future::block_on(capture::record_monitor_with_audio(
-                receiver,
+                receiver.clone(),
                 audio,
                 webcam,
                 cursor,
                 frame_rate,
+                max_duration,
                 move |next| {
                     *lock(&observed) = next;
                     notify_recording_state(Some(next));
@@ -755,9 +785,12 @@ fn record_start(args: &Args) -> Reply {
             ));
             let _ = done.send(outcome);
             notify_recording_state(None);
+            drop(receiver);
         })
         .map_err(internal)?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     *slot = Some(ActiveRecording {
+        id,
         commands,
         state: Arc::clone(&state),
         finished,
@@ -766,7 +799,21 @@ fn record_start(args: &Args) -> Reply {
 
     // The portal may ask for consent, so wait until recording really begins.
     wait_for_recording_start(&state, &RECORDING, RECORD_START_TIMEOUT)?;
-    Ok(recording_status())
+    let slot = lock(&RECORDING);
+    Ok(require_recording(slot.as_ref(), Some(id))?.status())
+}
+
+fn recording_duration(args: &Args) -> Result<Option<Duration>, Error> {
+    let seconds = match args.0.get("max_seconds") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(value)) => value.as_f64(),
+        Some(Value::String(value)) => value.parse::<f64>().ok(),
+        _ => None,
+    };
+    seconds
+        .filter(|seconds| (0.001..=86_400.0).contains(seconds))
+        .map(|seconds| Some(Duration::from_secs_f64(seconds)))
+        .ok_or_else(|| invalid("max_seconds must be finite and between 0.001 and 86400"))
 }
 
 fn wait_for_recording_start(
@@ -776,7 +823,10 @@ fn wait_for_recording_start(
 ) -> Result<(), Error> {
     let started = Instant::now();
     loop {
-        if *lock(state) == RecordingState::Recording {
+        if matches!(
+            *lock(state),
+            RecordingState::Recording | RecordingState::Stopping
+        ) {
             return Ok(());
         }
         let early = {
@@ -1036,8 +1086,26 @@ fn set_recording_pause(
         .map_err(internal)
 }
 
-fn record_finish(command: RecordingCommand) -> Reply {
-    let recording = enqueue_recording_finish(&mut lock(&RECORDING), command)?;
+fn require_recording(
+    recording: Option<&ActiveRecording>,
+    expected_id: Option<usize>,
+) -> Result<&ActiveRecording, Error> {
+    let recording = recording.ok_or_else(no_recording)?;
+    if expected_id.is_some_and(|id| id != recording.id) {
+        return Err(Error::new(
+            ErrorCode::Conflict,
+            "the requested recording is no longer current",
+        ));
+    }
+    Ok(recording)
+}
+
+fn record_finish(command: RecordingCommand, expected_id: Option<usize>) -> Reply {
+    let recording = {
+        let mut slot = lock(&RECORDING);
+        require_recording(slot.as_ref(), expected_id)?;
+        enqueue_recording_finish(&mut slot, command)?
+    };
     match recording.finished.recv_timeout(RECORD_FINISH_TIMEOUT) {
         Ok(Ok(Some(path))) => Ok(json!({ "path": absolute(&path) })),
         Ok(Ok(None)) => Ok(json!({ "cancelled": true })),
@@ -1053,6 +1121,7 @@ fn enqueue_recording_finish(
     slot: &mut Option<ActiveRecording>,
     command: RecordingCommand,
 ) -> Result<ActiveRecording, Error> {
+    let stopping = matches!(command, RecordingCommand::Stop);
     let result = slot
         .as_ref()
         .ok_or_else(no_recording)?
@@ -1061,6 +1130,14 @@ fn enqueue_recording_finish(
     match result {
         Ok(()) => slot.take().ok_or_else(no_recording),
         Err(error @ async_channel::TrySendError::Full(_)) => Err(recording_command_error(error)),
+        Err(async_channel::TrySendError::Closed(_))
+            if stopping
+                && slot
+                    .as_ref()
+                    .is_some_and(ActiveRecording::finished_stopping) =>
+        {
+            slot.take().ok_or_else(no_recording)
+        }
         Err(async_channel::TrySendError::Closed(_)) => {
             // The recorder already ended on its own (for example the desktop stopped the
             // screen share); report why instead of claiming nothing was recording.
@@ -1239,6 +1316,7 @@ mod tests {
         commands.try_send(RecordingCommand::TogglePause).unwrap();
         let (_done, finished) = mpsc::channel();
         let mut slot = Some(ActiveRecording {
+            id: 1,
             commands,
             state: Arc::new(Mutex::new(RecordingState::Recording)),
             finished,
@@ -1269,6 +1347,7 @@ mod tests {
         let (done, finished) = mpsc::channel();
         drop(done);
         let mut slot = Some(ActiveRecording {
+            id: 1,
             commands,
             state: Arc::new(Mutex::new(RecordingState::Recording)),
             finished,
@@ -1278,12 +1357,58 @@ mod tests {
     }
 
     #[test]
+    fn stop_collects_a_recording_finalized_by_its_deadline() {
+        let (commands, receiver) = async_channel::bounded(1);
+        drop(receiver);
+        let (done, finished) = mpsc::channel();
+        let path = PathBuf::from("/tmp/timed.mp4");
+        done.send(Ok(Some(path.clone()))).unwrap();
+        let mut slot = Some(ActiveRecording {
+            id: 1,
+            commands,
+            state: Arc::new(Mutex::new(RecordingState::Stopping)),
+            finished,
+        });
+        assert!(require_recording(slot.as_ref(), Some(2)).is_err());
+        assert!(require_recording(slot.as_ref(), Some(1)).is_ok());
+        let recording = enqueue_recording_finish(&mut slot, RecordingCommand::Stop).unwrap();
+        assert_eq!(recording.finished.try_recv().unwrap(), Ok(Some(path)));
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn recording_duration_accepts_native_and_cli_numbers_and_rejects_bad_limits() {
+        for value in [json!(0.5), json!("0.5")] {
+            let args = json!({"max_seconds": value});
+            let args = Args::new(&args, &["max_seconds"]).unwrap();
+            assert_eq!(
+                recording_duration(&args).unwrap(),
+                Some(Duration::from_millis(500))
+            );
+        }
+        for value in [
+            json!(0),
+            json!(0.0001),
+            json!(86_401),
+            json!("NaN"),
+            json!(true),
+        ] {
+            let args = json!({"max_seconds": value});
+            assert_eq!(
+                dispatch("record.start", &args).unwrap_err().code,
+                ErrorCode::InvalidRequest
+            );
+        }
+    }
+
+    #[test]
     fn forwarded_record_launch_toggles_active_recording_off() {
         let _guard = lock(&LAUNCH_HANDLER_TEST_LOCK);
         let (commands, receiver) = async_channel::bounded(2);
         let state = Arc::new(Mutex::new(RecordingState::Recording));
         let (done, finished) = mpsc::channel();
         let slot = Arc::new(Mutex::new(Some(ActiveRecording {
+            id: 1,
             commands,
             state,
             finished,
@@ -1331,6 +1456,7 @@ mod tests {
         let state = Arc::new(Mutex::new(RecordingState::Starting));
         let (_done, finished) = mpsc::channel();
         let slot = Arc::new(Mutex::new(Some(ActiveRecording {
+            id: 1,
             commands,
             state: Arc::clone(&state),
             finished,
@@ -1356,6 +1482,7 @@ mod tests {
             .unwrap();
         drop(done);
         let mut slot = Some(ActiveRecording {
+            id: 1,
             commands,
             state: Arc::new(Mutex::new(RecordingState::Recording)),
             finished,
@@ -1622,6 +1749,7 @@ mod tests {
         let worker_state = Arc::clone(&state);
         let (_done, finished) = mpsc::channel();
         *lock(&RECORDING) = Some(ActiveRecording {
+            id: 1,
             commands,
             state,
             finished,

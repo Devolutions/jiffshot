@@ -384,7 +384,8 @@ AVAILABLE ON LINUX
     library search [QUERY] [--filter all|images|videos|pinned|tagged] [--limit N]
     library tag PATH TAGS               replace a capture's tags (comma separated)
     library pin PATH                    toggle a capture's pin
-    record start [--audio none|system|microphone|both] [--fps source|15|24|30|60] [--cursor]
+    record start [--audio none|system|microphone|both] [--fps source|15|24|30|60]
+                 [--cursor] [--max-seconds N]
     record annotate --kind JSON [--style JSON] [--duration-ms N]
     record clear
     record mark --label NAME | --discard
@@ -1309,28 +1310,32 @@ fn record_clip(mut args: Map<String, Value>, g: &Globals) -> Result<Value, Error
     let seconds = args
         .remove("seconds")
         .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
-        .filter(|s: &f64| s.is_finite() && *s > 0.0 && *s <= 3600.0)
-        .ok_or_else(|| usage("record clip needs --seconds, more than 0 and at most 3600"))?;
+        .filter(|s| (0.001..=3600.0).contains(s))
+        .ok_or_else(|| usage("record clip needs --seconds between 0.001 and 3600"))?;
     if args.contains_key("max_seconds") {
         return Err(usage("record clip sets its length with --seconds"));
     }
-    // Windows and macOS stop the recording at exactly that length, even if
-    // this command is interrupted; Linux is stopped after the wait.
-    #[cfg(any(windows, target_os = "macos"))]
     args.insert("max_seconds".into(), json!(seconds));
     let started = call("record.start", args, g)?;
     let deadline = Instant::now() + Duration::from_secs_f64(seconds + 30.0);
     std::thread::sleep(Duration::from_secs_f64(seconds));
-    #[cfg(any(windows, target_os = "macos"))]
     while Instant::now() < deadline {
         let status = call("record.status", Map::new(), g)?;
+        #[cfg(target_os = "linux")]
+        if status["id"] != started["id"] {
+            break;
+        }
         if status["active"] != json!(true) || status["ended"] == json!(true) {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = deadline;
-    let mut stopped = call("record.stop", Map::new(), g)?;
+    let stop = Map::new();
+    #[cfg(target_os = "linux")]
+    let stop = started
+        .get("id")
+        .map_or(stop, |id| Map::from_iter([("id".to_owned(), id.clone())]));
+    let mut stopped = call("record.stop", stop, g)?;
     if let Value::Object(fields) = &mut stopped {
         fields.insert("requested_seconds".into(), json!(seconds));
         if let Some(target) = started.get("target") {
@@ -2169,6 +2174,7 @@ mod tests {
         for args in [
             json!({}),
             json!({"seconds": "0"}),
+            json!({"seconds": "0.0001"}),
             json!({"seconds": 5, "max_seconds": 9}),
         ] {
             let Value::Object(args) = args else {

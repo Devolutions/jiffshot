@@ -1012,6 +1012,7 @@ pub(super) async fn record_monitor_with_audio(
     webcam: RecordingWebcam,
     cursor: CaptureCursor,
     frame_rate: RecordingFrameRate,
+    max_duration: Option<Duration>,
     state_changed: impl FnMut(RecordingState),
 ) -> Result<Option<PathBuf>, String> {
     let _hidden = jiffshot_capture::visibility::hide().map_err(|error| error.to_string())?;
@@ -1029,7 +1030,7 @@ pub(super) async fn record_monitor_with_audio(
         commands,
         audio,
         cursor,
-        frame_rate,
+        (frame_rate, max_duration),
         move || match &webcam {
             RecordingWebcam::Disabled => Ok(None),
             RecordingWebcam::Enabled(configuration) => webcam_source(configuration).map(Some),
@@ -1053,7 +1054,7 @@ async fn record_portal_sources(
     commands: async_channel::Receiver<RecordingCommand>,
     audio: RecordingAudio,
     cursor: CaptureCursor,
-    frame_rate: RecordingFrameRate,
+    timing: (RecordingFrameRate, Option<Duration>),
     mut webcam_source: impl FnMut() -> Result<Option<gst::Element>, String>,
     webcam_layout: WebcamLayout,
     mut state_changed: impl FnMut(RecordingState),
@@ -1065,7 +1066,7 @@ async fn record_portal_sources(
         &stream,
         commands,
         audio,
-        frame_rate,
+        timing,
         &mut webcam_source,
         webcam_layout,
         &mut state_changed,
@@ -1078,7 +1079,7 @@ async fn record_opened_portal(
     stream: &RecordingPortalStream,
     commands: async_channel::Receiver<RecordingCommand>,
     audio: RecordingAudio,
-    frame_rate: RecordingFrameRate,
+    (frame_rate, max_duration): (RecordingFrameRate, Option<Duration>),
     webcam_source: &mut impl FnMut() -> Result<Option<gst::Element>, String>,
     webcam_layout: WebcamLayout,
     state_changed: &mut impl FnMut(RecordingState),
@@ -1105,7 +1106,12 @@ async fn record_opened_portal(
             &staged_path,
             stream.pointer_geometry,
         )?;
-        let result = run_recording(&pipeline, commands.clone(), &mut *state_changed)?;
+        let result = run_recording(
+            &pipeline,
+            commands.clone(),
+            max_duration,
+            &mut *state_changed,
+        )?;
         drop(pipeline);
         match result {
             RecordingRun::Finished(metadata) => {
@@ -1151,6 +1157,7 @@ async fn record_opened_portal(
 fn run_recording(
     pipeline: &gst::Pipeline,
     commands: async_channel::Receiver<RecordingCommand>,
+    max_duration: Option<Duration>,
     mut state_changed: impl FnMut(RecordingState),
 ) -> Result<RecordingRun, String> {
     let bus = pipeline
@@ -1193,6 +1200,7 @@ fn run_recording(
     if let Some(tracker) = input.as_mut() {
         tracker.resume(Instant::now());
     }
+    let deadline = max_duration.map(|duration| Instant::now() + duration);
     state_changed(RecordingState::Recording);
     let mut paused = false;
     loop {
@@ -1216,7 +1224,12 @@ fn run_recording(
                 }
             }
         }
-        match commands.try_recv() {
+        let next = if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Ok(RecordingCommand::Stop)
+        } else {
+            commands.try_recv()
+        };
+        match next {
             Ok(RecordingCommand::Stop) | Err(async_channel::TryRecvError::Closed) => {
                 state_changed(RecordingState::Stopping);
                 let video_received = timeline.lock().video_received;
@@ -1362,8 +1375,12 @@ fn run_recording(
             }
             Err(async_channel::TryRecvError::Empty) => {}
         }
+        let poll = Duration::from_millis(100);
+        let wait = deadline.map_or(poll, |deadline| {
+            poll.min(deadline.saturating_duration_since(Instant::now()))
+        });
         let Some(message) = bus.timed_pop_filtered(
-            gst::ClockTime::from_mseconds(100),
+            gst::ClockTime::from_nseconds(wait.as_nanos() as u64),
             &[gst::MessageType::Eos, gst::MessageType::Error],
         ) else {
             continue;
@@ -2301,6 +2318,7 @@ mod tests {
                 RecordingWebcam::Disabled,
                 CaptureCursor::Hidden,
                 RecordingFrameRate::Source,
+                None,
                 |_| {},
             ));
             assert_eq!(result, Err(MESSAGE.to_owned()));
@@ -2544,6 +2562,43 @@ mod tests {
     }
 
     #[test]
+    fn recording_duration_finalizes_without_a_stop_command() {
+        gst::init().unwrap();
+        if ["x264enc", "h264parse", "mp4mux"]
+            .iter()
+            .any(|plugin| gst::ElementFactory::find(plugin).is_none())
+        {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("timed.mp4");
+        let source = gst::ElementFactory::make("videotestsrc")
+            .property("is-live", true)
+            .property("num-buffers", 120i32)
+            .build()
+            .unwrap();
+        let pipeline = recording_pipeline(source, &path).unwrap();
+        let (_commands, receiver) = async_channel::bounded(1);
+        let mut states = Vec::new();
+        let outcome = run_recording(
+            &pipeline,
+            receiver,
+            Some(Duration::from_millis(700)),
+            |state| {
+                states.push(state);
+            },
+        )
+        .unwrap();
+        assert!(matches!(outcome, RecordingRun::Finished(_)));
+        assert_eq!(
+            states,
+            [RecordingState::Recording, RecordingState::Stopping]
+        );
+        let info = jiffshot_capture::media::post::inspect(&path).unwrap();
+        assert!((0.3..1.5).contains(&info.duration), "{info:?}");
+    }
+
+    #[test]
     fn recording_with_audio_finalizes_cleanly_with_fragmented_muxer() {
         gst::init().expect("GStreamer should initialize");
         let missing: Vec<_> = ["x264enc", "h264parse", "mp4mux", "audiomixer", "aacparse"]
@@ -2577,7 +2632,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1400));
             commands.send_blocking(RecordingCommand::Stop).unwrap();
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("audio recording with fragmented muxer should finalize cleanly");
@@ -2814,6 +2869,7 @@ mod tests {
                 RecordingWebcam::Disabled,
                 cursor,
                 RecordingFrameRate::Source,
+                None,
                 |_| {},
             ))
             .expect("portal recording should succeed")
@@ -2874,6 +2930,7 @@ mod tests {
             RecordingWebcam::Disabled,
             CaptureCursor::Included,
             RecordingFrameRate::Source,
+            None,
             |_| {},
         ));
         let stop_result = stopper.join().expect("recording stopper should finish");
@@ -2931,6 +2988,7 @@ mod tests {
             RecordingWebcam::Disabled,
             CaptureCursor::Hidden,
             RecordingFrameRate::Source,
+            None,
             move |state| {
                 states
                     .send(state)
@@ -2985,7 +3043,7 @@ mod tests {
             receiver,
             RecordingAudio::SystemAndMicrophone,
             CaptureCursor::Included,
-            RecordingFrameRate::Source,
+            (RecordingFrameRate::Source, None),
             || {
                 gst::ElementFactory::make("videotestsrc")
                     .property("is-live", true)
@@ -3132,6 +3190,7 @@ mod tests {
             RecordingWebcam::Disabled,
             CaptureCursor::Included,
             RecordingFrameRate::Source,
+            None,
             move |state| {
                 states
                     .send(state)
@@ -3191,7 +3250,7 @@ mod tests {
             stop,
             RecordingAudio::SystemAndMicrophone,
             CaptureCursor::Included,
-            RecordingFrameRate::Source,
+            (RecordingFrameRate::Source, None),
             || {
                 gst::ElementFactory::make("videotestsrc")
                     .property("is-live", true)
@@ -3258,7 +3317,7 @@ mod tests {
             stop,
             RecordingAudio::SystemAndMicrophone,
             CaptureCursor::Hidden,
-            RecordingFrameRate::Source,
+            (RecordingFrameRate::Source, None),
             || {
                 gst::ElementFactory::make("videotestsrc")
                     .property("is-live", true)
@@ -3344,6 +3403,7 @@ mod tests {
             RecordingWebcam::Disabled,
             CaptureCursor::Included,
             RecordingFrameRate::Source,
+            None,
             |_| {},
         ));
         let stop_result = stopper.join().expect("recording stopper should finish");
@@ -3547,7 +3607,7 @@ mod tests {
             tap();
             commands.send_blocking(RecordingCommand::Stop).unwrap();
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");
@@ -3685,7 +3745,7 @@ mod tests {
             commands.send_blocking(RecordingCommand::Stop).unwrap();
             (start, end, [before - first, during - first, after - first])
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");
@@ -3788,7 +3848,7 @@ mod tests {
             commands.send_blocking(RecordingCommand::Stop).unwrap();
             (start, paused_start, paused_end, end)
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");
@@ -3882,7 +3942,7 @@ mod tests {
             commands.send_blocking(RecordingCommand::Stop).unwrap();
             (first, paused_first, paused_last, resumed)
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");
@@ -4004,7 +4064,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(250));
             commands.send_blocking(RecordingCommand::Stop).unwrap();
         });
-        let result = run_recording(&pipeline, receiver, |state| {
+        let result = run_recording(&pipeline, receiver, None, |state| {
             let _ = states.send(state);
         })
         .expect("recording should finish");

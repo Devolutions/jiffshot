@@ -310,7 +310,7 @@ fn record_virtual_portal(case: PortalRecordingCase) -> PathBuf {
         receiver,
         RecordingAudio::SystemAndMicrophone,
         CaptureCursor::Hidden,
-        selected,
+        (selected, None),
         || {
             gst::ElementFactory::make("videotestsrc")
                 .property("is-live", true)
