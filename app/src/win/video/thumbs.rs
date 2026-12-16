@@ -4,8 +4,8 @@
 use super::frames::{Frames, PREVIEWING};
 use super::timeline::{source_time, Span};
 use super::{hns, VideoFrame};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,9 +27,18 @@ pub struct Thumbnail {
 }
 
 struct Strip {
-    stop: AtomicBool,
+    path: PathBuf,
+    /// The frame size the editor's own reader reports.
+    size: (u32, u32),
     /// The source duration, in media ticks.
     duration: i64,
+    /// Bumped to stop the decoding thread; a thread decodes only while the
+    /// generation it was started with is current.
+    generation: AtomicU64,
+    /// A decoding thread is running.
+    running: AtomicBool,
+    /// The video was closed: decoding never starts again.
+    closed: AtomicBool,
     /// The edited timeline, to map hovered times to the source.
     spans: Mutex<Vec<Span>>,
     /// Evenly spaced over the source; filled in as they are decoded.
@@ -47,8 +56,12 @@ impl Thumbnails {
         let count = ((super::seconds(duration) * PER_SECOND).ceil() as usize)
             .clamp(MIN_COUNT, MAX_COUNT);
         let strip = Arc::new(Strip {
-            stop: AtomicBool::new(false),
+            path: path.to_path_buf(),
+            size,
             duration,
+            generation: AtomicU64::new(0),
+            running: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             spans: Mutex::new(vec![Span {
                 start: 0,
                 end: duration,
@@ -56,25 +69,26 @@ impl Thumbnails {
             slots: Mutex::new(vec![None; count]),
         });
         *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(strip.clone());
-        let (worker, path) = (strip.clone(), path.to_path_buf());
-        // Without thumbnails the timeline still works; a failure only means
-        // no picture follows the pointer.
-        let _ = std::thread::Builder::new()
-            .name("video-thumbnails".into())
-            .spawn(move || {
-                let _ = decode_all(&worker, &path, size);
-            });
+        resume(&strip);
         Self(strip)
     }
 
     pub fn set_spans(&self, spans: &[Span]) {
         *self.0.spans.lock().unwrap_or_else(|e| e.into_inner()) = spans.to_vec();
     }
+
+    /// Stops decoding (and closes its reader) while the editor is hidden;
+    /// the thumbnails decoded so far stay, and the rest resume on the next
+    /// hover.
+    pub fn release(&self) {
+        stop(&self.0);
+    }
 }
 
 impl Drop for Thumbnails {
     fn drop(&mut self) {
-        self.0.stop.store(true, Ordering::Release);
+        self.0.closed.store(true, Ordering::Release);
+        stop(&self.0);
         let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
         if current.as_ref().is_some_and(|strip| Arc::ptr_eq(strip, &self.0)) {
             *current = None;
@@ -82,10 +96,48 @@ impl Drop for Thumbnails {
     }
 }
 
+fn stop(strip: &Strip) {
+    strip.generation.fetch_add(1, Ordering::AcqRel);
+    strip.running.store(false, Ordering::Release);
+}
+
+/// Starts decoding the missing thumbnails, unless that is under way, done,
+/// or the video was closed.
+fn resume(strip: &Arc<Strip>) {
+    let missing = strip
+        .slots
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(Option::is_none);
+    if !missing
+        || strip.closed.load(Ordering::Acquire)
+        || strip.running.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let generation = strip.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let worker = strip.clone();
+    // Without thumbnails the timeline still works; a failure only means no
+    // picture follows the pointer.
+    let spawned = std::thread::Builder::new()
+        .name("video-thumbnails".into())
+        .spawn(move || {
+            let _ = decode_all(&worker, generation);
+            if worker.generation.load(Ordering::Acquire) == generation {
+                worker.running.store(false, Ordering::Release);
+            }
+        });
+    if spawned.is_err() {
+        strip.running.store(false, Ordering::Release);
+    }
+}
+
 /// The thumbnail nearest `edited` seconds into the open video, if any has
 /// been decoded yet.
 pub fn hover_thumbnail(edited: f64) -> Option<Arc<Thumbnail>> {
     let strip = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    resume(&strip);
     let source = {
         let spans = strip.spans.lock().unwrap_or_else(|e| e.into_inner());
         source_time(&spans, hns(edited))
@@ -125,11 +177,14 @@ fn order(count: usize) -> Vec<usize> {
     spread.iter().copied().chain(rest).collect()
 }
 
-fn decode_all(strip: &Strip, path: &Path, size: (u32, u32)) -> Result<(), String> {
-    let mut frames = Frames::open(path, size)?;
+fn decode_all(strip: &Strip, generation: u64) -> Result<(), String> {
+    let mut frames = Frames::open(&strip.path, strip.size)?;
     let count = strip.slots.lock().unwrap_or_else(|e| e.into_inner()).len();
-    let running = || !strip.stop.load(Ordering::Acquire);
+    let running = || strip.generation.load(Ordering::Acquire) == generation;
     for index in order(count) {
+        if strip.slots.lock().unwrap_or_else(|e| e.into_inner())[index].is_some() {
+            continue;
+        }
         // The playhead preview comes first.
         while running() && PREVIEWING.load(Ordering::Acquire) > 0 {
             std::thread::sleep(Duration::from_millis(15));
@@ -138,7 +193,8 @@ fn decode_all(strip: &Strip, path: &Path, size: (u32, u32)) -> Result<(), String
             break;
         }
         let time = slot_time(index, count, strip.duration);
-        if let Some(frame) = frames.frame_at(time, &running, &mut |_| {})? {
+        // A frame that fails to decode leaves a gap: its neighbours stand in.
+        if let Ok(Some(frame)) = frames.frame_at(time, &running, &mut |_| {}) {
             let thumbnail = Arc::new(shrink(&frame));
             strip.slots.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(thumbnail);
         }
@@ -170,7 +226,7 @@ fn shrink(frame: &VideoFrame) -> Thumbnail {
             let mut sum = [0u32; 3];
             for y in y0..y1 {
                 let row = &frame.bgra[(y * width + x0) * 4..(y * width + x1) * 4];
-                for pixel in row.chunks_exact(4) {
+                for pixel in row.as_chunks::<4>().0 {
                     sum[0] += u32::from(pixel[2]);
                     sum[1] += u32::from(pixel[1]);
                     sum[2] += u32::from(pixel[0]);

@@ -50,13 +50,15 @@ impl Drag {
 }
 
 /// What a press at a point grabs, from the distances to the playhead and to
-/// the selection's nearest handle (when within reach).
+/// the selection's nearest handle (when within reach). A handle wins a tie:
+/// after a selection the playhead sits on its end handle, and the strip above
+/// the track (where the playhead's grip is) still grabs the playhead.
 fn grab_kind(in_strip: bool, playhead: f64, handle: Option<f64>) -> Grab {
     if in_strip {
         return Grab::Playhead;
     }
     match handle {
-        Some(handle) if handle < playhead || playhead > PLAYHEAD_HIT => Grab::Handle,
+        Some(handle) if handle <= playhead || playhead > PLAYHEAD_HIT => Grab::Handle,
         _ if playhead <= PLAYHEAD_HIT => Grab::Playhead,
         _ => Grab::Track,
     }
@@ -114,7 +116,11 @@ pub(super) fn timeline(sink: MainViewModelSink, theme: Theme) -> El<Border> {
                 cursor: Cell::new(None),
             });
             let _ = slot.set(UiOnly::new(view.clone()));
-            Effect::new(move || view.draw())?;
+            // The hover picture also goes when the video or mode changes.
+            Effect::new(move || {
+                view.draw()?;
+                view.draw_hover()
+            })?;
             Ok(())
         })
 }
@@ -455,14 +461,15 @@ mod tests {
     }
 
     #[test]
-    fn the_playhead_is_grabbed_along_its_line_unless_a_handle_is_closer() {
+    fn the_playhead_is_grabbed_along_its_line_unless_a_handle_is_as_close() {
         assert_eq!(grab_kind(true, 300.0, Some(0.0)), Grab::Playhead);
         assert_eq!(grab_kind(false, 0.0, None), Grab::Playhead);
         assert_eq!(grab_kind(false, PLAYHEAD_HIT, None), Grab::Playhead);
         assert_eq!(grab_kind(false, PLAYHEAD_HIT + 1.0, None), Grab::Track);
         assert_eq!(grab_kind(false, 3.0, Some(1.0)), Grab::Handle);
         assert_eq!(grab_kind(false, 1.0, Some(3.0)), Grab::Playhead);
-        assert_eq!(grab_kind(false, 2.0, Some(2.0)), Grab::Playhead);
+        assert_eq!(grab_kind(false, 2.0, Some(2.0)), Grab::Handle);
+        assert_eq!(grab_kind(false, 0.0, Some(0.0)), Grab::Handle);
         assert_eq!(grab_kind(false, 40.0, Some(7.0)), Grab::Handle);
     }
 }

@@ -22,6 +22,8 @@ pub(super) struct Frames {
     /// The time of the last decoded frame, when the reader is positioned
     /// right after it.
     at: Option<i64>,
+    /// The reader reached the end of the stream after `at`.
+    ended: bool,
     #[cfg(not(windows))]
     held: Option<VideoFrame>,
 }
@@ -43,6 +45,7 @@ impl Frames {
         Ok(Self {
             reader,
             at: None,
+            ended: false,
             #[cfg(not(windows))]
             held: None,
         })
@@ -66,12 +69,31 @@ impl Frames {
         keep_going: &dyn Fn() -> bool,
         progress: Progress<'_>,
     ) -> Result<Option<VideoFrame>, String> {
+        let result = self.decode_to(time, keep_going, progress);
+        if result.is_err() {
+            // Where the reader stopped is unknown: seek next time.
+            self.at = None;
+        }
+        result
+    }
+
+    fn decode_to(
+        &mut self,
+        time: i64,
+        keep_going: &dyn Fn() -> bool,
+        progress: Progress<'_>,
+    ) -> Result<Option<VideoFrame>, String> {
         let half = self.half();
         let ahead = self
             .at
             .is_some_and(|at| time > at + half && time - at <= FORWARD);
+        if ahead && self.ended {
+            // Nothing follows the last frame.
+            return self.held();
+        }
         if !ahead {
             self.at = None;
+            self.ended = false;
             self.seek(time)?;
         }
         loop {
@@ -80,6 +102,7 @@ impl Frames {
                 return Ok(None);
             }
             let Some(frame) = self.skip()? else {
+                self.ended = true;
                 break;
             };
             self.at = Some(frame);

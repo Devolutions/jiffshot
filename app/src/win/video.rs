@@ -254,6 +254,7 @@ pub(crate) fn release_for_idle(app: &mut App) {
         v.current = None;
         v.requested = false;
         v.preview.release_reader();
+        v.thumbnails.release();
         stopped
     } else {
         false
@@ -290,7 +291,11 @@ pub fn seek(app: &mut App, at: f64) {
     if (v.position - at).abs() < 1e-3 && v.player.is_none() && (v.current.is_some() || v.requested) {
         return;
     }
-    v.stop_playing();
+    // The new request supersedes a decode under way, which still shows how
+    // far it got; only playback's frames must stop.
+    if v.stop_player() {
+        v.preview.cancel();
+    }
     v.position = at;
     v.current = None;
     let source = v.timeline.source_time(hns(v.position));
@@ -2205,12 +2210,12 @@ pub fn action(app: &mut App, what: &str) {
             {
                 return app.set_status("Save the edited video (Ctrl+S) before editing a frame.");
             }
+            // Decoded again with the editor's reader, as export would: the
+            // preview's faster decoder may differ slightly.
             let frame = app.video.as_mut().and_then(|v| {
                 v.stop_playing();
-                v.current.clone().or_else(|| {
-                    let p = v.position;
-                    v.frame_at(p)
-                })
+                let p = v.position;
+                v.frame_at(p)
             });
             if let Some(pm) = frame {
                 app.stop_video();

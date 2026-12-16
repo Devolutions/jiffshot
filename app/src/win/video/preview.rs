@@ -50,6 +50,15 @@ enum Shown {
     Exact(Result<Option<Pixmap>, String>),
 }
 
+/// Marks the in-between frame on its way to the UI as handled when dropped.
+struct Handled(Arc<AtomicBool>);
+
+impl Drop for Handled {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub(super) struct Preview {
     state: Arc<State>,
 }
@@ -67,6 +76,9 @@ impl Preview {
         let mut frames: Option<Frames> = None;
         // The exact frame last decoded, for a request that lands on it again.
         let mut last: Option<(i64, Pixmap)> = None;
+        // When an in-between frame was last sent, across requests: a fast
+        // drag supersedes requests far more often than frames are shown.
+        let mut last_interim: Option<Instant> = None;
         Self::spawn(
             move |time, current, interim| {
                 let Some(time) = time else {
@@ -94,13 +106,12 @@ impl Preview {
                 }
                 let _done = Done;
                 let started = Instant::now();
-                let mut shown = started;
                 let frame = frames.frame_at(time, current, &mut |copy| {
                     let now = Instant::now();
-                    let due = now - started >= INTERIM && now - shown >= INTERIM;
-                    if due || !current() {
+                    let slow = now - started >= INTERIM || !current();
+                    if slow && last_interim.is_none_or(|at| now - at >= INTERIM) {
                         if let Some(pm) = copy().as_ref().and_then(to_pixmap) {
-                            shown = now;
+                            last_interim = Some(now);
                             interim(pm);
                         }
                     }
@@ -114,8 +125,11 @@ impl Preview {
             },
             |state, revision, shown| {
                 let interim = matches!(shown, Shown::Interim(_));
+                // Clears `showing` once the frame is handled, or if the UI
+                // drops it unrun, so in-between frames never stop for good.
+                let handled = interim.then(|| Handled(state.showing.clone()));
                 app::post(move |app| {
-                    let showing = state.showing.clone();
+                    let _handled = handled;
                     let accepted = if interim {
                         revision > state.cancelled.load(Ordering::Acquire)
                     } else {
@@ -149,9 +163,6 @@ impl Preview {
                                 }
                             }
                         }
-                    }
-                    if interim {
-                        showing.store(false, Ordering::Release);
                     }
                 });
             },
