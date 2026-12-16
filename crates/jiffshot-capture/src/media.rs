@@ -69,6 +69,7 @@ pub struct AudioBlock {
 }
 
 /// A decoded video frame.
+#[derive(Clone)]
 pub struct VideoFrame {
     pub time: i64,
     pub width: u32,

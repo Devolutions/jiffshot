@@ -1,18 +1,38 @@
 //! A draggable video selection with independent playhead and visible cut joins.
+//!
+//! The playhead can be grabbed anywhere along its line (or anywhere in the
+//! strip above the track) and dragged to scrub. While the pointer is over the
+//! timeline, a small frame from under it floats above.
 
 use super::main_common::{Theme, Tone};
 use crate::ui::UiOnly;
 use crate::vm::MainViewModelSink;
 use rustolonia::pixel_surface::{
-    Interpolation, MouseButton, PixelFormat, Placement, PointerKind, SurfaceInput, SurfaceMetrics,
+    Cursor, Interpolation, MouseButton, PixelFormat, Placement, PointerKind, SurfaceInput,
+    SurfaceMetrics,
 };
 use rustolonia::{Border, Effect, El, PixelSurface, Result};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 const INSET: f64 = 10.0;
 const HANDLE_HIT: f64 = 8.0;
+/// How close to the playhead line a press grabs it.
+const PLAYHEAD_HIT: f64 = 6.0;
+/// Above the track, a press anywhere grabs the playhead.
+const SCRUB_STRIP: f64 = 12.0;
+/// The hover picture's largest size and its gap above the timeline, in
+/// device-independent pixels.
+const HOVER_WIDTH: f64 = 160.0;
+const HOVER_HEIGHT: f64 = 100.0;
+const HOVER_GAP: f64 = 6.0;
+/// The playback and editing buttons above the timeline, which the hover
+/// picture stays clear of.
+const BUTTON_ROW: f64 = 40.0;
+const THUMBNAIL_LAYER: usize = 1;
+const HOVER_LINE_LAYER: usize = 2;
+const ACCENT: u32 = 0xFF37A9F5;
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -21,9 +41,32 @@ enum Drag {
 }
 
 impl Drag {
+    /// Whether the frame under the pointer is shown: the playhead always
+    /// follows the pointer; a selection shows where it was started (a plain
+    /// click) and where it ends.
     fn previews(self, kind: PointerKind) -> bool {
-        matches!(self, Self::Playhead) || kind == PointerKind::Released
+        matches!(self, Self::Playhead) || matches!(kind, PointerKind::Pressed | PointerKind::Released)
     }
+}
+
+/// What a press at a point grabs, from the distances to the playhead and to
+/// the selection's nearest handle (when within reach).
+fn grab_kind(in_strip: bool, playhead: f64, handle: Option<f64>) -> Grab {
+    if in_strip {
+        return Grab::Playhead;
+    }
+    match handle {
+        Some(handle) if handle < playhead || playhead > PLAYHEAD_HIT => Grab::Handle,
+        _ if playhead <= PLAYHEAD_HIT => Grab::Playhead,
+        _ => Grab::Track,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grab {
+    Playhead,
+    Handle,
+    Track,
 }
 
 struct TimelineView {
@@ -33,12 +76,19 @@ struct TimelineView {
     metrics: Cell<SurfaceMetrics>,
     layer: Cell<(u32, u32)>,
     drag: Cell<Option<Drag>>,
+    /// The pointer's x over the timeline.
+    hover: Cell<Option<f64>>,
+    /// The thumbnail in [`THUMBNAIL_LAYER`].
+    thumbnail: RefCell<Option<Arc<crate::video::Thumbnail>>>,
+    hover_line: Cell<bool>,
+    cursor: Cell<Option<Cursor>>,
 }
 
 pub(super) fn timeline(sink: MainViewModelSink, theme: Theme) -> El<Border> {
     Border::el()
         .height(54.0)
-        .tool_tip_tip("Drag the track to select a section; drag the top strip to scrub. Delete cuts the selection; Ctrl+Z undoes a cut.")
+        .clip_to_bounds(false)
+        .tool_tip_tip("Click to jump; drag the playhead (or the strip above the track) to scrub; drag the track to select a section. Delete cuts the selection; Ctrl+Z undoes a cut.")
         .with_op(move |scope, border| {
             let slot: Arc<OnceLock<UiOnly<Rc<TimelineView>>>> = Arc::default();
             let input = slot.clone();
@@ -48,6 +98,8 @@ pub(super) fn timeline(sink: MainViewModelSink, theme: Theme) -> El<Border> {
                     None => Ok(false),
                 }
             })?;
+            // The hover picture is drawn above the control.
+            surface.control().set_clip_to_bounds(false)?;
             border.set_child(surface.control())?;
             let view = Rc::new(TimelineView {
                 surface,
@@ -56,6 +108,10 @@ pub(super) fn timeline(sink: MainViewModelSink, theme: Theme) -> El<Border> {
                 metrics: Cell::new(SurfaceMetrics::default()),
                 layer: Cell::new((0, 0)),
                 drag: Cell::new(None),
+                hover: Cell::new(None),
+                thumbnail: RefCell::new(None),
+                hover_line: Cell::new(false),
+                cursor: Cell::new(None),
             });
             let _ = slot.set(UiOnly::new(view.clone()));
             Effect::new(move || view.draw())?;
@@ -74,11 +130,39 @@ impl TimelineView {
         ((x - INSET) / width).clamp(0.0, 1.0) * self.sink.video_duration.get()
     }
 
+    /// What a press at (`x`, `y`) grabs, and the drag it starts.
+    fn grab(&self, x: f64, y: f64) -> (Grab, Drag) {
+        let at = self.time(x);
+        let start = self.sink.trim_start.get().min(self.sink.trim_end.get());
+        let end = self.sink.trim_start.get().max(self.sink.trim_end.get());
+        let duration = self.sink.video_duration.get();
+        let playhead = (x - self.x(self.sink.video_position.get())).abs();
+        let to_start = (x - self.x(start)).abs();
+        let to_end = (x - self.x(end)).abs();
+        let handle = (end > start)
+            .then(|| to_start.min(to_end))
+            .filter(|distance| *distance <= HANDLE_HIT);
+        let kind = if duration > 0.0 {
+            grab_kind(y < SCRUB_STRIP, playhead, handle)
+        } else {
+            Grab::Track
+        };
+        let drag = match kind {
+            Grab::Playhead => Drag::Playhead,
+            // Dragging one handle keeps the other end.
+            Grab::Handle if to_start <= to_end => Drag::Selection(end),
+            Grab::Handle => Drag::Selection(start),
+            Grab::Track => Drag::Selection(at),
+        };
+        (kind, drag)
+    }
+
     fn input(&self, input: &SurfaceInput) -> Result<bool> {
         match input {
             SurfaceInput::Resize(metrics) => {
                 self.metrics.set(*metrics);
                 self.draw()?;
+                self.draw_hover()?;
                 Ok(true)
             }
             SurfaceInput::Pointer(pointer) => {
@@ -86,39 +170,51 @@ impl TimelineView {
                     // The release is not seen: forget the drag, or later hover
                     // moves would keep selecting and seeking.
                     self.drag.set(None);
+                    self.set_hover(None)?;
                     return Ok(false);
                 }
                 let at = self.time(pointer.x);
+                let metrics = self.metrics.get();
+                let inside = (0.0..=metrics.width).contains(&pointer.x)
+                    && (0.0..=metrics.height).contains(&pointer.y);
                 match pointer.kind {
                     PointerKind::Pressed if pointer.button == MouseButton::Left => {
-                        let start = self.sink.trim_start.get().min(self.sink.trim_end.get());
-                        let end = self.sink.trim_start.get().max(self.sink.trim_end.get());
-                        let drag = if pointer.y < 12.0 {
-                            Drag::Playhead
-                        } else if end > start && (pointer.x - self.x(start)).abs() <= HANDLE_HIT {
-                            Drag::Selection(end)
-                        } else if end > start && (pointer.x - self.x(end)).abs() <= HANDLE_HIT {
-                            Drag::Selection(start)
-                        } else {
-                            Drag::Selection(at)
-                        };
+                        let (_, drag) = self.grab(pointer.x, pointer.y);
                         self.drag.set(Some(drag));
                         self.move_to(drag, at, pointer.kind);
+                        self.set_hover(Some(pointer.x))?;
                         Ok(true)
                     }
                     PointerKind::Moved | PointerKind::Released => {
-                        if let Some(drag) = self.drag.get() {
+                        let dragging = self.drag.get();
+                        if let Some(drag) = dragging {
                             self.move_to(drag, at, pointer.kind);
                             if pointer.kind == PointerKind::Released {
                                 self.drag.set(None);
                             }
-                            Ok(true)
-                        } else {
-                            Ok(false)
                         }
+                        // A drag keeps its picture even outside the timeline.
+                        let keep = inside || (dragging.is_some() && pointer.kind == PointerKind::Moved);
+                        self.set_hover(keep.then_some(pointer.x))?;
+                        if inside && self.drag.get().is_none() {
+                            let (kind, _) = self.grab(pointer.x, pointer.y);
+                            self.set_cursor(if kind == Grab::Track {
+                                Cursor::Arrow
+                            } else {
+                                Cursor::SizeWestEast
+                            })?;
+                        }
+                        Ok(dragging.is_some())
+                    }
+                    PointerKind::Exited => {
+                        if self.drag.get().is_none() {
+                            self.set_hover(None)?;
+                        }
+                        Ok(false)
                     }
                     PointerKind::CaptureLost => {
                         self.drag.set(None);
+                        self.set_hover(None)?;
                         Ok(true)
                     }
                     _ => Ok(false),
@@ -126,6 +222,99 @@ impl TimelineView {
             }
             _ => Ok(false),
         }
+    }
+
+    fn set_cursor(&self, cursor: Cursor) -> Result<()> {
+        if self.cursor.get() != Some(cursor) {
+            self.surface.set_cursor(cursor)?;
+            self.cursor.set(Some(cursor));
+        }
+        Ok(())
+    }
+
+    fn set_hover(&self, x: Option<f64>) -> Result<()> {
+        if self.hover.get() != x {
+            self.hover.set(x);
+            self.draw_hover()?;
+        }
+        Ok(())
+    }
+
+    /// The frame under the pointer above the timeline, and a line on the
+    /// track where it is.
+    fn draw_hover(&self) -> Result<()> {
+        let metrics = self.metrics.get();
+        let duration = self.sink.video_duration.get();
+        let video_mode = self.sink.mode.with(|m| m == "Video");
+        let x = self
+            .hover
+            .get()
+            .filter(|_| video_mode && duration > 0.0 && metrics.width > 2.0 * INSET)
+            .map(|x| x.clamp(INSET, metrics.width - INSET));
+        let Some(x) = x else {
+            if self.thumbnail.borrow_mut().take().is_some() {
+                self.surface.set_layer(THUMBNAIL_LAYER, 0, 0, PixelFormat::Rgba8)?;
+            }
+            if self.hover_line.replace(false) {
+                self.surface.set_layer(HOVER_LINE_LAYER, 0, 0, PixelFormat::Rgba8)?;
+            }
+            return Ok(());
+        };
+        if !self.hover_line.replace(true) {
+            self.surface
+                .set_layer_pixels(HOVER_LINE_LAYER, 1, 1, PixelFormat::Rgba8, &[255, 255, 255, 255])?;
+        }
+        self.surface.place_layer(
+            HOVER_LINE_LAYER,
+            Placement::Rect {
+                x: x - 0.5,
+                y: 15.0,
+                width: 1.0,
+                height: 24.0,
+            },
+            Interpolation::None,
+            0.6,
+        )?;
+        let Some(thumbnail) = crate::video::hover_thumbnail(self.time(x)) else {
+            if self.thumbnail.borrow_mut().take().is_some() {
+                self.surface.set_layer(THUMBNAIL_LAYER, 0, 0, PixelFormat::Rgba8)?;
+            }
+            return Ok(());
+        };
+        let changed = !self
+            .thumbnail
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, &thumbnail));
+        let (w, h) = (thumbnail.width, thumbnail.height);
+        if changed {
+            // A one-pixel accent frame around the picture.
+            let (bw, bh) = (w as usize + 2, h as usize + 2);
+            let accent = [(ACCENT >> 16) as u8, (ACCENT >> 8) as u8, ACCENT as u8, 255];
+            let mut pixels = accent.repeat(bw * bh);
+            for y in 0..h as usize {
+                let row = &thumbnail.rgba[y * w as usize * 4..(y + 1) * w as usize * 4];
+                let at = ((y + 1) * bw + 1) * 4;
+                pixels[at..at + row.len()].copy_from_slice(row);
+            }
+            self.surface
+                .set_layer_pixels(THUMBNAIL_LAYER, bw as u32, bh as u32, PixelFormat::Rgba8, &pixels)?;
+            *self.thumbnail.borrow_mut() = Some(thumbnail);
+        }
+        let scale = (HOVER_WIDTH / f64::from(w)).min(HOVER_HEIGHT / f64::from(h));
+        let (width, height) = (f64::from(w + 2) * scale, f64::from(h + 2) * scale);
+        let left = (x - width / 2.0).clamp(0.0, (metrics.width - width).max(0.0));
+        self.surface.place_layer(
+            THUMBNAIL_LAYER,
+            Placement::Rect {
+                x: left,
+                y: -(height + HOVER_GAP + BUTTON_ROW),
+                width,
+                height,
+            },
+            Interpolation::High,
+            1.0,
+        )
     }
 
     fn move_to(&self, drag: Drag, at: f64, kind: PointerKind) {
@@ -213,7 +402,9 @@ impl TimelineView {
             }
             let playhead = self.x(position);
             rect(playhead - 1.0, 3.0, 2.0, 40.0, text_fg);
-            rect(playhead - 4.0, 3.0, 8.0, 5.0, text_fg);
+            // A grip to grab.
+            rect(playhead - 5.0, 2.0, 10.0, 7.0, text_fg);
+            rect(playhead - 3.0, 9.0, 6.0, 2.0, text_fg);
             for tick in 0..=10 {
                 rect(
                     INSET + track_width * f64::from(tick) / 10.0,
@@ -241,10 +432,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_handles_only_request_a_preview_on_release() {
+    fn selections_preview_where_they_start_and_end_but_not_in_between() {
         for anchor in [0.0, 5.0, 10.0] {
             let drag = Drag::Selection(anchor);
-            assert!(!drag.previews(PointerKind::Pressed));
+            assert!(drag.previews(PointerKind::Pressed));
             for _ in 0..200 {
                 assert!(!drag.previews(PointerKind::Moved));
             }
@@ -261,5 +452,17 @@ mod tests {
         ] {
             assert!(Drag::Playhead.previews(kind));
         }
+    }
+
+    #[test]
+    fn the_playhead_is_grabbed_along_its_line_unless_a_handle_is_closer() {
+        assert_eq!(grab_kind(true, 300.0, Some(0.0)), Grab::Playhead);
+        assert_eq!(grab_kind(false, 0.0, None), Grab::Playhead);
+        assert_eq!(grab_kind(false, PLAYHEAD_HIT, None), Grab::Playhead);
+        assert_eq!(grab_kind(false, PLAYHEAD_HIT + 1.0, None), Grab::Track);
+        assert_eq!(grab_kind(false, 3.0, Some(1.0)), Grab::Handle);
+        assert_eq!(grab_kind(false, 1.0, Some(3.0)), Grab::Playhead);
+        assert_eq!(grab_kind(false, 2.0, Some(2.0)), Grab::Playhead);
+        assert_eq!(grab_kind(false, 40.0, Some(7.0)), Grab::Handle);
     }
 }
