@@ -262,6 +262,54 @@ jobs:
           } | Set-Content release\SHA256SUMS.txt -Encoding ascii
           Get-ChildItem release | Format-Table Name, Length
 
+      - name: Prepare release download notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\package\MsixAppInstaller.ps1
+          $repositoryUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $downloadUrl = "$repositoryUrl/releases/download/$env:RELEASE_TAG"
+          $version = $env:RELEASE_VERSION
+          $winX64 = "Devolutions.Jiffshot-windows-x64-$version"
+          $winArm64 = "Devolutions.Jiffshot-windows-arm64-$version"
+          $linuxX64 = "Devolutions.Jiffshot-linux-x64-$version"
+          $linuxArm64 = "Devolutions.Jiffshot-linux-arm64-$version"
+          $assetNames = (Get-ChildItem -LiteralPath release -File).Name
+
+          function Get-AssetLink([string]$Label, [string]$Name) {
+            if ($Name -cnotin $assetNames) {
+              throw "Release notes refer to a missing asset: $Name"
+            }
+            "[$Label]($downloadUrl/$Name)"
+          }
+
+          @"
+          ## Downloads
+
+          | Windows | x64 (Intel / AMD) | ARM64 |
+          | --- | --- | --- |
+          | **App Installer with automatic updates** (recommended) | $(Get-AssetLink 'App Installer' (Get-MsixAppInstallerName -Architecture x64)) | $(Get-AssetLink 'App Installer' (Get-MsixAppInstallerName -Architecture arm64)) |
+          | MSI installer (all users) | $(Get-AssetLink '.msi' "$winX64.msi") | $(Get-AssetLink '.msi' "$winArm64.msi") |
+          | Portable ZIP (unzip and run) | $(Get-AssetLink '.zip' "$winX64.zip") | $(Get-AssetLink '.zip' "$winArm64.zip") |
+          | Standalone MSIX package | $(Get-AssetLink '.msix' "$winX64.msix") | $(Get-AssetLink '.msix' "$winArm64.msix") |
+
+          | macOS | Apple Silicon | Intel |
+          | --- | --- | --- |
+          | Disk image | $(Get-AssetLink '.dmg' "Devolutions.Jiffshot-macos-arm64-$version.dmg") | $(Get-AssetLink '.dmg' "Devolutions.Jiffshot-macos-x86_64-$version.dmg") |
+
+          | Linux | x64 | ARM64 |
+          | --- | --- | --- |
+          | Ubuntu 24.04 | $(Get-AssetLink '.deb' "$linuxX64.deb") | $(Get-AssetLink '.deb' "$linuxArm64.deb") |
+          | Fedora 43 | $(Get-AssetLink '.rpm' "$linuxX64.rpm") | $(Get-AssetLink '.rpm' "$linuxArm64.rpm") |
+          | Portable archive | $(Get-AssetLink '.tar.gz' "$linuxX64.tar.gz") | $(Get-AssetLink '.tar.gz' "$linuxArm64.tar.gz") |
+
+          Checksums: $(Get-AssetLink 'All assets' 'SHA256SUMS.txt'), $(Get-AssetLink 'Linux x64' 'SHA256SUMS-linux-x64.txt'), $(Get-AssetLink 'Linux ARM64' 'SHA256SUMS-linux-arm64.txt').
+
+          Windows debug symbols: $(Get-AssetLink 'x64' "$winX64-symbols.zip"), $(Get-AssetLink 'ARM64' "$winArm64-symbols.zip").
+
+          See the [installation instructions]($repositoryUrl#download--installation).
+          "@ | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'release-notes.md') -Encoding utf8
+
       - uses: actions/upload-artifact@v7
         with:
           name: release-assets
@@ -281,7 +329,8 @@ jobs:
           $assets = @(Get-ChildItem release -File | ForEach-Object { $_.FullName })
           gh release create "$env:RELEASE_TAG" @assets `
             --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" `
-            --title "Devolutions Jiffshot $env:RELEASE_VERSION" --generate-notes --latest
+            --title "Devolutions Jiffshot $env:RELEASE_VERSION" --latest `
+            --generate-notes --notes-file (Join-Path $env:RUNNER_TEMP 'release-notes.md')
           if ($LASTEXITCODE -ne 0) { throw 'Failed to create the release and its tag.' }
 
       - name: Dry-run summary
