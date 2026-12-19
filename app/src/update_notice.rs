@@ -54,20 +54,26 @@ fn newer_release(json: &[u8], current: [u32; 3]) -> Result<Option<String>, Strin
 }
 
 fn fetch() -> Result<Option<String>, String> {
-    let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(30))
-        .redirects(0)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .max_redirects(0)
         .user_agent(concat!("Jiffshot/", env!("CARGO_PKG_VERSION")))
         .build()
+        .into();
+    let response = agent
         .get(LATEST_RELEASE)
-        .set("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|error| error.to_string())?;
     if response.status() != 200 {
-        return Err(format!("GitHub returned HTTP {}", response.status()));
+        return Err(format!(
+            "GitHub returned HTTP {}",
+            response.status().as_u16()
+        ));
     }
     let mut json = Vec::new();
     response
+        .into_body()
         .into_reader()
         .take(MAX_JSON + 1)
         .read_to_end(&mut json)
