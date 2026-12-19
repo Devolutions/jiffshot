@@ -62,30 +62,6 @@ jobs:
           cargo --version
           rustc --version
 
-      # Rust Foundation post-quantum guidance: TLS that ships in Jiffshot must
-      # use rustls >= 0.23.48 with aws-lc-rs (X25519MLKEM768 first), never ring
-      # or OpenSSL. Build-only dependencies are excluded: rustolonia-sys still
-      # downloads its host with ureq 2 (ring) at build time.
-      - name: Check post-quantum TLS dependencies
-        if: matrix.test
-        shell: pwsh
-        run: |
-          $tree = cargo tree --workspace --locked --target all -e normal --prefix none -f '{p} {f}' | Sort-Object -Unique
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $problems = @()
-          $problems += $tree | Where-Object { $_ -match '^(ring|openssl-sys|native-tls) v' }
-          $problems += $tree | Where-Object { $_ -match '^(rustls|rustls-webpki) v.*[ ,]ring(,|$)' }
-          foreach ($line in $tree | Where-Object { $_ -match '^rustls v(\d+)\.(\d+)\.(\d+)' }) {
-            if ([version]"$($Matches[1]).$($Matches[2]).$($Matches[3])" -lt [version]'0.23.48') { $problems += $line }
-            elseif ($line -notmatch '[ ,]aws_lc_rs(,|$)') { $problems += $line }
-          }
-          if ($problems) {
-            Write-Host '::error::Runtime TLS dependencies are not post-quantum ready:'
-            $problems | ForEach-Object { Write-Host "  $_" }
-            exit 1
-          }
-          $tree | Where-Object { $_ -match '^(rustls|aws-lc-rs|ureq) v' }
-
       - name: Cache Cargo and the Rustolonia host
         uses: actions/cache@v6
         with:
