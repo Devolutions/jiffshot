@@ -16,6 +16,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
+#[path = "video/frames.rs"]
+mod frames;
+#[cfg(not(target_os = "linux"))]
+mod frames;
+#[cfg(target_os = "linux")]
+#[path = "video/thumbs.rs"]
+mod thumbs;
+#[cfg(not(target_os = "linux"))]
+mod thumbs;
+#[cfg(target_os = "linux")]
 #[path = "video/preview.rs"]
 mod preview;
 #[cfg(not(target_os = "linux"))]
@@ -26,6 +36,8 @@ mod timeline;
 #[cfg(not(target_os = "linux"))]
 mod timeline;
 use preview::Preview;
+pub use thumbs::{hover_thumbnail, Thumbnail};
+use thumbs::Thumbnails;
 use timeline::{Span, Timeline};
 
 /// Rounded, so a time read back from [`seconds`] is the same tick (the
@@ -86,7 +98,12 @@ pub struct Session {
     saved_path: Option<PathBuf>,
     saving: bool,
     player: Option<Player>,
+    /// The exact frame at `position`, once decoded.
     current: Option<Pixmap>,
+    /// The preview is decoding the frame at `position`.
+    requested: bool,
+    /// Small frames along the video, for hovering over the timeline.
+    thumbnails: Thumbnails,
     /// Playback volume as 0..=0xFFFF, read by the sound thread.
     volume: Arc<AtomicU32>,
 }
@@ -95,7 +112,9 @@ impl Session {
     pub fn open(path: &Path) -> Result<Session, String> {
         let reader = Reader::open(path)?;
         let timeline = Timeline::new(reader.duration)?;
-        let preview = Preview::new(path)?;
+        let size = (reader.width, reader.height);
+        let preview = Preview::new(path, size)?;
+        let thumbnails = Thumbnails::start(path, size, reader.duration);
         Ok(Session {
             path: path.to_path_buf(),
             reader,
@@ -107,6 +126,8 @@ impl Session {
             saving: false,
             player: None,
             current: None,
+            requested: false,
+            thumbnails,
             volume: Arc::new(AtomicU32::new(0xFFFF)),
         })
     }
@@ -153,6 +174,7 @@ impl Session {
 
     pub fn frame_at(&mut self, at: f64) -> Option<Pixmap> {
         self.preview.cancel();
+        self.requested = false;
         let source = self.timeline.source_time(hns(at));
         let frame = self
             .reader
@@ -166,6 +188,12 @@ impl Session {
 
     fn stop_playing(&mut self) -> bool {
         self.preview.cancel();
+        self.requested = false;
+        self.stop_player()
+    }
+
+    /// Stops playback, leaving a frame being decoded for the playhead.
+    fn stop_player(&mut self) -> bool {
         match self.player.take() {
             Some(p) => {
                 p.stop.store(true, Ordering::Release);
@@ -210,6 +238,7 @@ pub(crate) fn publish(app: &mut App) {
             if v.is_dirty() { " · Unsaved cuts" } else { "" },
         ));
         let _ = sink.set_video_joins(v.timeline.joins());
+        v.thumbnails.set_spans(v.timeline.spans());
         let _ = sink.set_cut_selection_enabled(v.can_cut());
         let _ = sink.set_undo_enabled(v.can_undo());
         let _ = sink.set_redo_enabled(v.can_redo());
@@ -223,7 +252,9 @@ pub(crate) fn release_for_idle(app: &mut App) {
     let changed = if let Some(v) = app.video.as_mut() {
         let stopped = v.stop_playing();
         v.current = None;
+        v.requested = false;
         v.preview.release_reader();
+        v.thumbnails.release();
         stopped
     } else {
         false
@@ -239,7 +270,12 @@ pub fn select(app: &mut App, from: f64, to: f64) {
     if !from.is_finite() || !to.is_finite() {
         return app.set_status("The video selection must contain finite times.");
     }
-    v.stop_playing();
+    // A frame being decoded for the playhead (from the press that started
+    // this selection) is still wanted.
+    if v.stop_player() {
+        v.preview.cancel();
+        v.requested = false;
+    }
     v.trim = (from.clamp(0.0, v.duration()), to.clamp(0.0, v.duration()));
     publish(app);
 }
@@ -250,15 +286,22 @@ pub fn seek(app: &mut App, at: f64) {
         return app.set_status("The video position must be finite.");
     }
     let Some(v) = app.video.as_mut() else { return };
-    if (v.position - at).abs() < 1e-3 && v.current.is_some() {
+    let at = at.clamp(0.0, v.duration());
+    // Already showing, or decoding, this frame.
+    if (v.position - at).abs() < 1e-3 && v.player.is_none() && (v.current.is_some() || v.requested) {
         return;
     }
-    v.stop_playing();
-    v.position = at.clamp(0.0, v.duration());
+    // The new request supersedes a decode under way, which still shows how
+    // far it got; only playback's frames must stop.
+    if v.stop_player() {
+        v.preview.cancel();
+    }
+    v.position = at;
     v.current = None;
     let source = v.timeline.source_time(hns(v.position));
     v.preview
         .request(source.min(v.reader.duration.saturating_sub(1)));
+    v.requested = true;
     publish(app);
 }
 
@@ -2167,12 +2210,12 @@ pub fn action(app: &mut App, what: &str) {
             {
                 return app.set_status("Save the edited video (Ctrl+S) before editing a frame.");
             }
+            // Decoded again with the editor's reader, as export would: the
+            // preview's faster decoder may differ slightly.
             let frame = app.video.as_mut().and_then(|v| {
                 v.stop_playing();
-                v.current.clone().or_else(|| {
-                    let p = v.position;
-                    v.frame_at(p)
-                })
+                let p = v.position;
+                v.frame_at(p)
             });
             if let Some(pm) = frame {
                 app.stop_video();
