@@ -1417,7 +1417,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny-skia",
- "ureq 3.6.0",
+ "ureq",
  "windows",
  "windows-sys 0.59.0",
  "x11rb",
@@ -2479,7 +2479,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -2509,9 +2508,9 @@ dependencies = [
 
 [[package]]
 name = "rustolonia"
-version = "12.2.3"
+version = "12.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8d369e749dad45bb10411e433e142316302ba552f4b83ba779db7821562c93c"
+checksum = "13e6c6b214a418619c7af2731980c67af7da28b39ad5d6c673271eaf5b135c6b"
 dependencies = [
  "rustolonia-macros",
  "rustolonia-sys",
@@ -2519,22 +2518,22 @@ dependencies = [
 
 [[package]]
 name = "rustolonia-macros"
-version = "12.2.3"
+version = "12.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61a8db093e0629d1dcbc3fe9dbf1560148515f754d47127a8c126df7021c99b6"
+checksum = "e17fd609533a6123a4a9aa0d79a0c6ee729c9e60987c291f33e67bd9a90076c3"
 
 [[package]]
 name = "rustolonia-sys"
-version = "12.2.3"
+version = "12.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9eec0d229a4307660aba89b4afc5b872cbe2ec99e2757f04a6055f2383fbc86"
+checksum = "b79c44fa129709d9d5f46d2a4878c61ca9a30e37228090d78b7c9155202e06ae"
 dependencies = [
  "dirs",
  "flate2",
  "libloading",
  "sha2",
  "tar",
- "ureq 2.12.1",
+ "ureq",
 ]
 
 [[package]]
@@ -3011,21 +3010,6 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "2.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
-dependencies = [
- "base64 0.22.1",
- "log",
- "once_cell",
- "rustls",
- "rustls-pki-types",
- "url",
- "webpki-roots 0.26.11",
-]
-
-[[package]]
-name = "ureq"
 version = "3.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
@@ -3037,7 +3021,7 @@ dependencies = [
  "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots 1.0.11",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3258,15 +3242,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be"
 dependencies = [
  "pkg-config",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.11",
 ]
 
 [[package]]

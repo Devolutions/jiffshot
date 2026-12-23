@@ -479,7 +479,7 @@ workflow engine remains in `jiffshot-workflow`; Linux workflows live under
 
 ### Compiling
 
-Jiffshot requires **Rust 1.88+** and pins the Rustolonia `12.2.3` release
+Jiffshot requires **Rust 1.88+** and pins the Rustolonia `12.2.5` release
 published on crates.io. Cargo downloads the matching shared host automatically for local
 development; release builds use the version-matched static host. CI verifies
 the upstream release `SHA256SUMS` and the host archive's version, target,
