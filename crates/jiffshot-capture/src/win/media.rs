@@ -266,6 +266,8 @@ pub struct Reader {
     pub codec: Option<String>,
     pub audio: Option<AudioSpec>,
     audio_error: Option<String>,
+    /// The last frame read by [`Reader::skip_video`], not yet copied out.
+    held: Option<(i64, IMFSample)>,
 }
 
 // SAFETY: as for `Writer`.
@@ -276,15 +278,31 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
 impl Reader {
     pub fn open(path: &Path) -> Result<Reader> {
+        Self::open_with(path, false)
+    }
+
+    /// Like [`Reader::open`], with Media Foundation's advanced video
+    /// processor: frames convert several times faster, which makes seeking
+    /// for display much quicker. Its timestamps can differ by a fraction of a
+    /// frame, and its size may differ for unusual sources, so it is for
+    /// previews only: export and playback use [`Reader::open`].
+    pub fn open_fast(path: &Path) -> Result<Reader> {
+        Self::open_with(path, true)
+    }
+
+    fn open_with(path: &Path, fast: bool) -> Result<Reader> {
         startup()?;
         // SAFETY: Media Foundation calls with valid arguments.
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 1).map_err(e)?;
             let attrs = attrs.unwrap();
-            attrs
-                .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-                .map_err(e)?;
+            let processing = if fast {
+                &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING
+            } else {
+                &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING
+            };
+            attrs.SetUINT32(processing, 1).map_err(e)?;
             let reader =
                 MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?;
             Self::with_reader(reader)
@@ -392,6 +410,7 @@ impl Reader {
                 codec,
                 audio,
                 audio_error,
+                held: None,
             };
             r.select_audio(false)?;
             Ok(r)
@@ -420,6 +439,7 @@ impl Reader {
     }
 
     pub fn seek(&mut self, time: i64) -> Result<()> {
+        self.held = None;
         let position = PROPVARIANT::from(time.max(0));
         // SAFETY: a PROPVARIANT holding a VT_I8 position, as required.
         unsafe {
@@ -483,13 +503,37 @@ impl Reader {
 
     /// The next frame in decode order.
     pub fn next_video(&mut self) -> Result<Option<VideoFrame>> {
+        self.held = None;
         let Some((time, sample)) = self.read(VIDEO)? else {
             return Ok(None);
         };
+        self.copy_frame(time, &sample).map(Some)
+    }
+
+    /// Decodes the next frame without copying its pixels out, returning its
+    /// time; [`Reader::held_video`] copies it when it is the one wanted. At
+    /// the end of the stream the last frame stays held.
+    pub fn skip_video(&mut self) -> Result<Option<i64>> {
+        let Some((time, sample)) = self.read(VIDEO)? else {
+            return Ok(None);
+        };
+        self.held = Some((time, sample));
+        Ok(Some(time))
+    }
+
+    /// The frame last decoded by [`Reader::skip_video`].
+    pub fn held_video(&self) -> Result<Option<VideoFrame>> {
+        self.held
+            .as_ref()
+            .map(|(time, sample)| self.copy_frame(*time, sample))
+            .transpose()
+    }
+
+    fn copy_frame(&self, time: i64, sample: &IMFSample) -> Result<VideoFrame> {
         let (w, h) = (self.width as usize, self.height as usize);
         let row = w * 4;
         let mut bgra = vec![0u8; row * h];
-        let raw = Self::bytes(&sample)?;
+        let raw = Self::bytes(sample)?;
         let stride = self.stride.unsigned_abs() as usize;
         for y in 0..h {
             // A negative stride means the buffer is bottom-up.
@@ -499,12 +543,12 @@ impl Reader {
                 bgra[y * row..(y + 1) * row].copy_from_slice(&raw[start..start + row]);
             }
         }
-        Ok(Some(VideoFrame {
+        Ok(VideoFrame {
             time,
             width: self.width,
             height: self.height,
             bgra,
-        }))
+        })
     }
 
     /// The next block of interleaved 16-bit audio.
@@ -521,19 +565,17 @@ impl Reader {
         )))
     }
 
-    /// The frame showing at `time`.
+    /// The frame showing at `time`. Frames before it are decoded but not
+    /// copied out.
     pub fn frame_at(&mut self, time: i64) -> Result<Option<VideoFrame>> {
         self.seek(time)?;
         let half = (HNS_PER_SECOND as f64 / self.fps.max(1.0) / 2.0) as i64;
-        let mut last = None;
-        while let Some(frame) = self.next_video()? {
-            let done = frame.time + half >= time;
-            last = Some(frame);
-            if done {
+        while let Some(frame) = self.skip_video()? {
+            if frame + half >= time {
                 break;
             }
         }
-        Ok(last)
+        self.held_video()
     }
 }
 

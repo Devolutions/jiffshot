@@ -1,9 +1,21 @@
 //! Latest-request-only frame decoding, off the UI thread.
+//!
+//! A request that takes a while shows the frames passed on the way (first
+//! the keyframe the decoder starts from), so clicking far along the
+//! timeline or dragging the playhead shows a picture at once and the exact
+//! frame a moment later. A request superseded mid-decode still shows how
+//! far it got, which keeps a fast drag moving.
 
-use super::{app, show, to_pixmap, Pixmap, Reader, HNS_PER_SECOND};
+use super::frames::{Frames, PREVIEWING};
+use super::{app, show, to_pixmap, Pixmap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a decode runs before the frames it passes are shown, and how
+/// often after that.
+const INTERIM: Duration = Duration::from_millis(45);
 
 #[derive(Clone, Copy)]
 struct Request {
@@ -23,6 +35,28 @@ struct State {
     pending: Mutex<Pending>,
     wake: Condvar,
     revision: AtomicU64,
+    /// Requests up to this revision were cancelled: their in-between
+    /// frames must not be shown either.
+    cancelled: AtomicU64,
+    /// An in-between frame is on its way to the UI thread.
+    showing: Arc<AtomicBool>,
+}
+
+/// A decoded picture on its way to the canvas.
+enum Shown {
+    /// On the way to a requested frame.
+    Interim(Pixmap),
+    /// The requested frame (or why there is none).
+    Exact(Result<Option<Pixmap>, String>),
+}
+
+/// Marks the in-between frame on its way to the UI as handled when dropped.
+struct Handled(Arc<AtomicBool>);
+
+impl Drop for Handled {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 pub(super) struct Preview {
@@ -36,59 +70,99 @@ enum WorkerAction {
 }
 
 impl Preview {
-    pub fn new(path: &Path) -> Result<Self, String> {
+    /// `size` is the frame size the editor's reader reports for `path`.
+    pub fn new(path: &Path, size: (u32, u32)) -> Result<Self, String> {
         let path = path.to_path_buf();
-        let mut reader = None;
+        let mut frames: Option<Frames> = None;
+        // The exact frame last decoded, for a request that lands on it again.
+        let mut last: Option<(i64, Pixmap)> = None;
+        // When an in-between frame was last sent, across requests: a fast
+        // drag supersedes requests far more often than frames are shown.
+        let mut last_interim: Option<Instant> = None;
         Self::spawn(
-            move |time, current| {
+            move |time, current, interim| {
                 let Some(time) = time else {
-                    reader = None;
+                    frames = None;
+                    last = None;
                     return Ok(None);
                 };
-                if reader.is_none() {
-                    reader = Some(Reader::open(&path)?);
+                if frames.is_none() {
+                    frames = Some(Frames::open(&path, size)?);
                 }
-                let reader = reader.as_mut().expect("the preview reader was opened");
-                reader.seek(time)?;
-                let half = (HNS_PER_SECOND as f64 / reader.fps.max(1.0) / 2.0) as i64;
-                let mut last = None;
-                while current() {
-                    let Some(frame) = reader.next_video()? else {
-                        break;
-                    };
-                    let done = frame.time + half >= time;
-                    last = Some(frame);
-                    if done {
-                        break;
+                let frames = frames.as_mut().expect("the preview reader was opened");
+                let half = frames.half();
+                let time = time.min(frames.duration().saturating_sub(1)).max(0);
+                if let Some((at, pm)) = &last {
+                    if *at - half < time && time <= *at + half {
+                        return Ok(Some(pm.clone()));
                     }
                 }
-                if !current() {
+                PREVIEWING.fetch_add(1, Ordering::AcqRel);
+                struct Done;
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        PREVIEWING.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _done = Done;
+                let started = Instant::now();
+                let frame = frames.frame_at(time, current, &mut |copy| {
+                    let now = Instant::now();
+                    let slow = now - started >= INTERIM || !current();
+                    if slow && last_interim.is_none_or(|at| now - at >= INTERIM) {
+                        if let Some(pm) = copy().as_ref().and_then(to_pixmap) {
+                            last_interim = Some(now);
+                            interim(pm);
+                        }
+                    }
+                })?;
+                let Some(frame) = frame else {
                     return Ok(None);
-                }
-                last.map(|frame| {
-                    to_pixmap(&frame).ok_or("Could not display the video frame.".into())
-                })
-                .transpose()
+                };
+                let pm = to_pixmap(&frame).ok_or("Could not display the video frame.")?;
+                last = Some((frame.time, pm.clone()));
+                Ok(Some(pm))
             },
-            |state, revision, result| {
+            |state, revision, shown| {
+                let interim = matches!(shown, Shown::Interim(_));
+                // Clears `showing` once the frame is handled, or if the UI
+                // drops it unrun, so in-between frames never stop for good.
+                let handled = interim.then(|| Handled(state.showing.clone()));
                 app::post(move |app| {
-                    if state.revision.load(Ordering::Acquire) != revision {
-                        return;
-                    }
-                    let Some(video) = app
+                    let _handled = handled;
+                    let accepted = if interim {
+                        revision > state.cancelled.load(Ordering::Acquire)
+                    } else {
+                        state.revision.load(Ordering::Acquire) == revision
+                    };
+                    let video = app
                         .video
                         .as_mut()
-                        .filter(|video| Arc::ptr_eq(&video.preview.state, &state))
-                    else {
-                        return;
-                    };
-                    match result {
-                        Ok(Some(frame)) => {
-                            video.current = Some(frame.clone());
-                            show(app, frame);
+                        .filter(|video| accepted && Arc::ptr_eq(&video.preview.state, &state));
+                    if let Some(video) = video {
+                        match shown {
+                            // Not over playback or the exact frame once shown.
+                            Shown::Interim(frame) => {
+                                if video.player.is_none() && video.current.is_none() {
+                                    show(app, frame);
+                                }
+                            }
+                            Shown::Exact(result) => {
+                                video.requested = false;
+                                match result {
+                                    Ok(Some(frame)) => {
+                                        video.current = Some(frame.clone());
+                                        show(app, frame);
+                                    }
+                                    Ok(None) => app.set_status(
+                                        "No video frame is available at this position.",
+                                    ),
+                                    Err(error) => {
+                                        app.set_status(format!("Video preview failed: {error}"))
+                                    }
+                                }
+                            }
                         }
-                        Ok(None) => app.set_status("No video frame is available at this position."),
-                        Err(error) => app.set_status(format!("Video preview failed: {error}")),
                     }
                 });
             },
@@ -96,10 +170,14 @@ impl Preview {
     }
 
     fn spawn(
-        mut decode: impl FnMut(Option<i64>, &dyn Fn() -> bool) -> Result<Option<Pixmap>, String>
+        mut decode: impl FnMut(
+                Option<i64>,
+                &dyn Fn() -> bool,
+                &mut dyn FnMut(Pixmap),
+            ) -> Result<Option<Pixmap>, String>
             + Send
             + 'static,
-        publish: impl Fn(Arc<State>, u64, Result<Option<Pixmap>, String>) + Send + 'static,
+        publish: impl Fn(Arc<State>, u64, Shown) + Send + 'static,
     ) -> Result<Self, String> {
         let state = Arc::<State>::default();
         let worker = state.clone();
@@ -132,7 +210,7 @@ impl Preview {
                 match action {
                     WorkerAction::Exit => break,
                     WorkerAction::ReleaseReader => {
-                        let _ = decode(None, &|| false);
+                        let _ = decode(None, &|| false, &mut |_| {});
                     }
                     WorkerAction::Decode(request) => {
                         let current =
@@ -140,9 +218,16 @@ impl Preview {
                         if !current() {
                             continue;
                         }
-                        let result = decode(Some(request.time), &current);
+                        let mut interim = |pm: Pixmap| {
+                            // One at a time: a frame the UI has not shown yet
+                            // is not followed by another.
+                            if !worker.showing.swap(true, Ordering::AcqRel) {
+                                publish(worker.clone(), request.revision, Shown::Interim(pm));
+                            }
+                        };
+                        let result = decode(Some(request.time), &current, &mut interim);
                         if current() {
-                            publish(worker.clone(), request.revision, result);
+                            publish(worker.clone(), request.revision, Shown::Exact(result));
                         }
                     }
                 }
@@ -169,7 +254,8 @@ impl Preview {
             .pending
             .lock()
             .expect("preview request lock poisoned");
-        self.state.revision.fetch_add(1, Ordering::AcqRel);
+        let revision = self.state.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.state.cancelled.store(revision, Ordering::Release);
         pending.request = None;
     }
 
@@ -181,7 +267,8 @@ impl Preview {
             .pending
             .lock()
             .expect("preview request lock poisoned");
-        self.state.revision.fetch_add(1, Ordering::AcqRel);
+        let revision = self.state.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.state.cancelled.store(revision, Ordering::Release);
         pending.request = None;
         pending.release_reader = true;
         self.state.wake.notify_one();
@@ -195,7 +282,8 @@ impl Drop for Preview {
             .pending
             .lock()
             .expect("preview request lock poisoned");
-        self.state.revision.fetch_add(1, Ordering::AcqRel);
+        let revision = self.state.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.state.cancelled.store(revision, Ordering::Release);
         pending.closed = true;
         self.state.wake.notify_one();
     }
@@ -207,13 +295,20 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    fn exact(shown: Shown) -> Pixmap {
+        match shown {
+            Shown::Exact(frame) => frame.unwrap().unwrap(),
+            Shown::Interim(_) => panic!("only exact frames are expected here"),
+        }
+    }
+
     #[test]
     fn dragging_does_not_wait_for_decoding_and_only_the_latest_frame_is_published() {
         let (started, decoding) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
         let (published, result) = mpsc::channel();
         let preview = Preview::spawn(
-            move |time, current| {
+            move |time, current, _| {
                 let time = time.expect("decode request");
                 started.send(time).unwrap();
                 if time == 0 {
@@ -222,7 +317,7 @@ mod tests {
                 }
                 Ok(Pixmap::new(u32::try_from(time).unwrap() + 1, 1))
             },
-            move |_, _, frame| published.send(frame.unwrap().unwrap()).unwrap(),
+            move |_, _, shown| published.send(exact(shown)).unwrap(),
         )
         .unwrap();
         preview.request(0);
@@ -248,6 +343,44 @@ mod tests {
     }
 
     #[test]
+    fn a_superseded_decode_still_shows_how_far_it_got_but_only_the_latest_is_exact() {
+        let (started, decoding) = mpsc::channel();
+        let (release, blocked) = mpsc::channel::<()>();
+        let (published, result) = mpsc::channel();
+        let preview = Preview::spawn(
+            move |time, current, interim| {
+                let time = time.expect("decode request");
+                if time == 0 {
+                    started.send(()).unwrap();
+                    blocked.recv().unwrap();
+                    assert!(!current());
+                    interim(Pixmap::new(50, 1).unwrap());
+                    return Ok(None);
+                }
+                Ok(Pixmap::new(u32::try_from(time).unwrap() + 1, 1))
+            },
+            move |state, revision, shown| {
+                let shown = match shown {
+                    Shown::Interim(pm) => ("interim", pm.width()),
+                    Shown::Exact(frame) => ("exact", frame.unwrap().unwrap().width()),
+                };
+                // The UI shows interim frames one at a time.
+                state.showing.store(false, Ordering::Release);
+                published.send((revision, shown)).unwrap();
+            },
+        )
+        .unwrap();
+        preview.request(0);
+        decoding.recv_timeout(Duration::from_secs(2)).unwrap();
+        preview.request(9);
+        release.send(()).unwrap();
+        let wait = Duration::from_secs(2);
+        assert_eq!(result.recv_timeout(wait).unwrap(), (1, ("interim", 50)));
+        assert_eq!(result.recv_timeout(wait).unwrap(), (2, ("exact", 10)));
+        assert!(result.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
     fn cancelled_or_closed_previews_do_not_publish_in_flight_frames() {
         const WORKER_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -257,7 +390,7 @@ mod tests {
             let (finished, done) = mpsc::channel();
             let (published, result) = mpsc::channel();
             let preview = Preview::spawn(
-                move |time, current| {
+                move |time, current, _| {
                     let time = time.expect("decode request");
                     if time == 1 {
                         started.send(()).unwrap();
@@ -267,7 +400,7 @@ mod tests {
                     }
                     Ok(Pixmap::new(time as u32, 1))
                 },
-                move |_, _, frame| published.send(frame.unwrap().unwrap().width()).unwrap(),
+                move |_, _, shown| published.send(exact(shown).width()).unwrap(),
             )
             .unwrap();
             preview.request(1);
@@ -306,14 +439,14 @@ mod tests {
         let (released_tx, released_rx) = mpsc::channel();
         let (published_tx, published_rx) = mpsc::channel();
         let preview = Preview::spawn(
-            move |time, _| match time {
+            move |time, _, _| match time {
                 None => {
                     released_tx.send(()).unwrap();
                     Ok(None)
                 }
                 Some(t) => Ok(Pixmap::new(u32::try_from(t).unwrap() + 1, 1)),
             },
-            move |_, _, frame| published_tx.send(frame.unwrap().unwrap().width()).unwrap(),
+            move |_, _, shown| published_tx.send(exact(shown).width()).unwrap(),
         )
         .unwrap();
         preview.release_reader();

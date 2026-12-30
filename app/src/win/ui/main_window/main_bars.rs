@@ -164,6 +164,8 @@ pub fn video_bar(ctx: &Ctx) -> El<Border> {
         .child(TextBlock::el().text(s.video_info).font_size(11.0).foreground(theme.brush(Tone::Muted)));
     Border::el()
         .dock_panel_dock(Dock::Bottom)
+        // Over the canvas, so the timeline's hover picture can float above it.
+        .z_index(1)
         .background(theme.brush(Tone::Panel))
         .padding((10.0, 6.0))
         .border_brush(theme.brush(Tone::Border))

@@ -63,17 +63,7 @@ impl Timeline {
 
     /// Maps the edited playhead to the original, choosing the next clip at a join.
     pub fn source_time(&self, edited: i64) -> i64 {
-        let mut offset = edited.clamp(0, self.duration());
-        for span in &self.spans {
-            if offset < span.duration() {
-                return span.start + offset;
-            }
-            offset -= span.duration();
-        }
-        self.spans
-            .last()
-            .expect("a timeline retains at least one clip")
-            .end
+        source_time(&self.spans, edited)
     }
 
     /// Source ranges for a selection on the edited timeline.
@@ -136,6 +126,19 @@ impl Timeline {
         self.undo.push(std::mem::replace(&mut self.spans, spans));
         true
     }
+}
+
+/// [`Timeline::source_time`] for a copy of a timeline's retained spans.
+pub(super) fn source_time(spans: &[Span], edited: i64) -> i64 {
+    let total = spans.iter().map(|span| span.duration()).sum();
+    let mut offset = edited.clamp(0, total);
+    for span in spans {
+        if offset < span.duration() {
+            return span.start + offset;
+        }
+        offset -= span.duration();
+    }
+    spans.last().map_or(0, |span| span.end)
 }
 
 #[cfg(test)]
