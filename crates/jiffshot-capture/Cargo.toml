@@ -14,8 +14,8 @@ serde_json.workspace = true
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi"] }
-windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
+windows = { workspace = true, features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
+windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_Devices_Display"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc.workspace = true

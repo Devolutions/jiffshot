@@ -26,6 +26,9 @@ pub mod frame;
 #[path = "win/gdi.rs"]
 pub mod gdi;
 pub mod geom;
+#[cfg(windows)]
+#[path = "win/hdr.rs"]
+pub mod hdr;
 #[cfg(any(windows, target_os = "macos"))]
 #[cfg_attr(windows, path = "win/ipc.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/ipc.rs")]

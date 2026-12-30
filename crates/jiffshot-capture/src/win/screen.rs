@@ -3,10 +3,14 @@
 //! GDI `BitBlt` is used for now: it is fast enough to freeze the whole desktop
 //! before the overlay opens. Content that GDI cannot read (some
 //! hardware-overlay video) needs Windows.Graphics.Capture, planned later.
+//! On displays in HDR mode, GDI reads some windows far too bright; there the
+//! pixels come from Windows.Graphics.Capture instead (see [`crate::hdr`]).
 
 use crate::gdi::Dib;
+use crate::hdr::HdrSession;
 use crate::{from_wide, Frame, Rect};
 use std::io;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{BOOL, LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetObjectW,
@@ -137,28 +141,28 @@ pub fn grab(r: Rect) -> io::Result<Frame> {
         ));
     }
     let _hidden = crate::visibility::hide()?;
-    let dib = Dib::new(r.width, r.height)?;
-    // SAFETY: the screen DC is released before returning; `dib` owns its DC.
-    unsafe {
-        let screen = GetDC(std::ptr::null_mut());
-        let copied = BitBlt(
-            dib.dc(),
-            0,
-            0,
-            r.width,
-            r.height,
-            screen,
-            r.x,
-            r.y,
-            SRCCOPY | CAPTUREBLT,
-        );
-        ReleaseDC(std::ptr::null_mut(), screen);
-        if copied == 0 {
-            return Err(io::Error::last_os_error());
+    let mut dib = Dib::new(r.width, r.height)?;
+    // Displays in HDR mode are read through Windows.Graphics.Capture; GDI
+    // fills in the rest, or everything when that fails.
+    let mut hdr = HdrSession::new(r).ok().flatten();
+    let gdi = hdr.as_ref().is_none_or(|hdr| !hdr.covers_area());
+    if gdi {
+        copy_screen(&mut dib, r)?;
+    }
+    if let Some(hdr) = &mut hdr {
+        if hdr.correct(dib.pixels_mut(), HDR_FIRST_FRAME_MS, false).is_err() && !gdi {
+            copy_screen(&mut dib, r)?;
         }
     }
     Ok(dib.to_frame())
 }
+
+/// How long a capture may wait for an HDR display's first image.
+const HDR_FIRST_FRAME_MS: u32 = 500;
+
+/// How long a recording waits before trying Windows.Graphics.Capture again
+/// after it failed (another desktop, a display change).
+const HDR_RETRY: Duration = Duration::from_secs(1);
 
 /// Repeated grabs of one rectangle into a reusable bitmap (screen
 /// recording).
@@ -166,6 +170,13 @@ pub struct Grabber {
     rect: Rect,
     dib: Dib,
     desktop_unavailable: bool,
+    /// Captures of the HDR displays the rectangle overlaps.
+    hdr: Option<HdrSession>,
+    /// When to look for HDR displays next; `None` once that is settled.
+    hdr_check: Option<Instant>,
+    /// Whether `dib` lacks the HDR displays' current image (new bitmap, or
+    /// GDI drew over it).
+    hdr_stale: bool,
 }
 
 impl Grabber {
@@ -174,6 +185,9 @@ impl Grabber {
             rect,
             dib: Dib::new(rect.width, rect.height)?,
             desktop_unavailable: false,
+            hdr: None,
+            hdr_check: Some(Instant::now()),
+            hdr_stale: true,
         })
     }
 
@@ -182,7 +196,53 @@ impl Grabber {
     /// Returns [`io::ErrorKind::WouldBlock`] while another desktop, such as
     /// the UAC secure desktop, receives input. Retry when that desktop closes.
     pub fn grab(&mut self) -> io::Result<&[u8]> {
-        self.grab_with(input_desktop_available, copy_recording_frame)
+        self.start_hdr();
+        // GDI is skipped when the HDR displays cover the whole rectangle.
+        let gdi = self.hdr.as_ref().is_none_or(|hdr| !hdr.covers_area());
+        self.grab_with(input_desktop_available, |dib, rect| {
+            if gdi {
+                copy_screen(dib, rect)
+            } else {
+                Ok(())
+            }
+        })?;
+        if let Some(hdr) = &mut self.hdr {
+            // An unchanged display keeps the pixels converted last time.
+            let only_changed = !gdi && !self.hdr_stale;
+            match hdr.correct(self.dib.pixels_mut(), HDR_FIRST_FRAME_MS, only_changed) {
+                Ok(()) => self.hdr_stale = false,
+                Err(_) => {
+                    self.hdr = None;
+                    self.hdr_check = Some(Instant::now() + HDR_RETRY);
+                    self.hdr_stale = true;
+                    if !gdi {
+                        copy_screen(&mut self.dib, self.rect)?;
+                    }
+                }
+            }
+        }
+        Ok(self.dib.pixels())
+    }
+
+    /// Opens the captures of the HDR displays the rectangle overlaps, when
+    /// that is due.
+    fn start_hdr(&mut self) {
+        // Not from another desktop: nothing is captured there, and the
+        // capture objects would tie this thread to it.
+        if self.hdr_check.is_none_or(|at| Instant::now() < at)
+            || !input_desktop_available().unwrap_or(false)
+        {
+            return;
+        }
+        match HdrSession::new(self.rect) {
+            Ok(session) => {
+                // Displays that switch to HDR mid-recording are not picked up.
+                self.hdr = session;
+                self.hdr_check = None;
+                self.hdr_stale = true;
+            }
+            Err(_) => self.hdr_check = Some(Instant::now() + HDR_RETRY),
+        }
     }
 
     fn grab_with(
@@ -195,6 +255,7 @@ impl Grabber {
         }
         if self.desktop_unavailable {
             self.dib = Dib::new(self.rect.width, self.rect.height)?;
+            self.hdr_stale = true;
             self.desktop_unavailable = false;
         }
         let mut retried = false;
@@ -211,6 +272,7 @@ impl Grabber {
             }
             // A desktop switch can invalidate the display-backed memory DC.
             self.dib = Dib::new(self.rect.width, self.rect.height)?;
+            self.hdr_stale = true;
             retried = true;
         }
         Ok(self.dib.pixels())
@@ -248,7 +310,8 @@ fn input_desktop_available() -> io::Result<bool> {
     }
 }
 
-fn copy_recording_frame(dib: &mut Dib, rect: Rect) -> io::Result<()> {
+/// Copies `rect` of the screen into `dib` with GDI.
+fn copy_screen(dib: &mut Dib, rect: Rect) -> io::Result<()> {
     // SAFETY: the screen DC is checked and released; the bitmap owns its DC.
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
